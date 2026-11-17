@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "mcaicore",
+  "version": "${version}",
+  "name": "Minecraft AI Core (Stage B skeleton)",
+  "description": "Client-only experimental safety supervisor; no AI bridge or auto-mining templates.",
+  "environment": "client",
+  "mixins": ["mcaicore.mixins.json"],
+  "entrypoints": {
+    "main": ["dev.mcaicore.fabric.server.IntegratedServerProvenance"],
+    "client": ["dev.mcaicore.fabric.MinecraftAiCoreClient"]
+  },
+  "depends": {
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "baritone": "~1.20.0"
+  }
+}

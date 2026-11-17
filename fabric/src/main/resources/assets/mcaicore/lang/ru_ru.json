@@ -1,0 +1,7 @@
+{
+  "key.mcaicore.start": "AI Core: начать тестовую задачу",
+  "key.mcaicore.set_home": "AI Core: сохранить безопасный дом",
+  "key.mcaicore.emergency_stop": "AI Core: ЭКСТРЕННАЯ ОСТАНОВКА",
+  "key.mcaicore.clear_emergency": "AI Core: локально снять экстренную остановку",
+  "key.mcaicore.return_home": "AI Core: вернуться домой"
+}

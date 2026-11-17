@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "package": "dev.mcaicore.fabric.server.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "ServerPlayerBreakMixin",
+    "BlockResourceMixin",
+    "ItemEntityProofMixin",
+    "ServerPlayerConsumeMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}
