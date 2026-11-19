@@ -1,0 +1,409 @@
+package dev.mcaicore.fabric;
+
+import baritone.api.BaritoneAPI;
+import baritone.api.IBaritone;
+import dev.mcaicore.CoreEngine;
+import dev.mcaicore.GuardV1;
+import dev.mcaicore.InventoryProvenanceGate;
+import dev.mcaicore.ProvenanceProofBatch;
+import dev.mcaicore.SessionContinuity;
+import dev.mcaicore.fabric.server.IntegratedServerProvenance;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.multiplayer.ClientLevel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import dev.mcaicore.GuardPlan;
+
+/**
+ * Stage B manual test harness: no MCP, shell, Codex or remote stop API.
+ * F6: start mock mining accounting (does NOT command Baritone to mine)
+ * F7: save local home; F8: emergency stop; F9: local emergency reset; F10: local return home.
+ * Exercises real tick and sensor plumbing on a throwaway test world.
+ */
+public final class MinecraftAiCoreClient implements ClientModInitializer {
+    private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
+    private ClientLevel lastLevel;
+    private IBaritone baritone;
+    private BaritonePauseProcess pauseProcess;
+    private FabricWorldPort world;
+    private CoreEngine engine;
+    private GuardV1 guard;
+    private SessionContinuity session;
+    private String worldIdentity;
+    private boolean worldWasDisconnected;
+    private dev.mcaicore.FabricAdapterPolicy.ConnectionCapability capability =
+            dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
+    private InventoryProvenanceGate attribution;
+    private ClientDropObserver observedDrops;
+    private KeyMapping startKey, homeKey, emergencyKey, clearEmergencyKey, returnHomeKey;
+    private boolean physicalEmergencyWasDown;
+    private final List<PendingPickup> pendingProofs = new ArrayList<>();
+    private final List<PendingConsumption> pendingConsumptions = new ArrayList<>();
+    private record PendingConsumption(IntegratedServerProvenance.ConsumptionProof proof, long firstSeenTick) { }
+    private record PendingPickup(IntegratedServerProvenance.PickupProof proof, long firstSeenTick)
+            implements ProvenanceProofBatch.TimedReceipt {
+        public String itemId() { return proof.itemId(); }
+        public CoreEngine.Token taskToken() { return proof.taskToken(); }
+        public int quantity() { return proof.quantity(); }
+        public int serverInventoryBefore() { return proof.serverInventoryBefore(); }
+        public int serverInventoryAfter() { return proof.serverInventoryAfter(); }
+    }
+    private long clientTicks;
+    private CoreEngine.Status previousStatus;
+    private long previousEpoch = -1;
+    private GuardPlan previousPlan;
+
+    @Override public void onInitializeClient() {
+        // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
+        // Only the physical F8 emergency fallback bypasses normal key mappings
+        // so an open inventory/screen cannot prevent a local safety stop.
+        startKey = bind("start", InputConstants.KEY_F6);
+        homeKey = bind("set_home", InputConstants.KEY_F7);
+        emergencyKey = bind("emergency_stop", InputConstants.KEY_F8);
+        clearEmergencyKey = bind("clear_emergency", InputConstants.KEY_F9);
+        returnHomeKey = bind("return_home", InputConstants.KEY_F10);
+        ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
+        ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+            if (level == lastLevel && observedDrops != null) observedDrops.onEntityLoaded(entity);
+        });
+        ClientEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
+            if (level == lastLevel && observedDrops != null) observedDrops.onEntityUnloaded(entity);
+        });
+    }
+
+    private static KeyMapping bind(String action, int scancode) {
+        return KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.mcaicore." + action, InputConstants.Type.KEYBOARD, scancode,
+                KeyMapping.Category.MISC));
+    }
+
+    private static boolean consumeAll(KeyMapping mapping) {
+        boolean pressed = false;
+        while (mapping.consumeClick()) pressed = true;
+        return pressed;
+    }
+
+    /** Endpoint+dimension is a local session continuity key, NOT server authentication.
+     *  Unknown identities fail closed; no cross-world automatic resume.
+     */
+    private static String worldIdentity(Minecraft client) {
+        if (client.level == null) return null;
+        String dimension = client.level.dimension().identifier().toString();
+        if (client.getSingleplayerServer() != null) {
+            return "integrated:" + client.getSingleplayerServer().getWorldData().getLevelName()
+                    + ":" + dimension;
+        }
+        if (client.getCurrentServer() != null) {
+            return "remote:" + client.getCurrentServer().ip + ":" + dimension;
+        }
+        return null;
+    }
+
+    private void newSession(Minecraft client, String identity) {
+        IntegratedServerProvenance.resetSession();
+        pendingProofs.clear();
+        pendingConsumptions.clear();
+        if (world != null) world.stopAllMovement();
+        lastLevel = client.level;
+        worldIdentity = identity;
+        worldWasDisconnected = false;
+        capability = client.getSingleplayerServer() != null
+                ? dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.INTEGRATED_SERVER
+                : dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
+        if (pauseProcess == null) {
+            baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
+            pauseProcess = new BaritonePauseProcess(baritone);
+        }
+        world = new FabricWorldPort(client, baritone, pauseProcess);
+        engine = new CoreEngine(world);
+        guard = new GuardV1(engine, world);
+        session = new SessionContinuity(engine, guard, world);
+        attribution = new InventoryProvenanceGate(engine, world);
+        observedDrops = new ClientDropObserver();
+        previousPlan = null;
+        previousStatus = null;
+        previousEpoch = -1;
+    }
+
+    private void onTick(Minecraft client) {
+        clientTicks++;
+        if (client.player == null || client.level == null) {
+            IntegratedServerProvenance.clearPendingProofsOnDisconnect();
+            capability = dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
+            pendingProofs.clear();
+            pendingConsumptions.clear();
+            if (session != null) {
+                if (!worldWasDisconnected) {
+                    LOG.warn("MCAICORE world_disconnected preserve_task={} elapsedTicks={} confirmed={}",
+                            engine.report().taskId(), engine.elapsedTicks(),
+                            engine.report().confirmedTargetCount());
+                    world.clearLevelScopedState();
+                }
+                session.disconnectedTick();
+            }
+            worldWasDisconnected = true;
+            lastLevel = null;
+            observedDrops = null;
+            // Keep engine/guard/world/attribution: an offline menu does NOT erase
+            // the task or spend its tick budget. Guard remains in HARD_HANDOFF.
+            return;
+        }
+        String identity = worldIdentity(client);
+        if (session == null) {
+            newSession(client, identity);
+        } else if (worldWasDisconnected && identity != null && identity.equals(worldIdentity)) {
+            lastLevel = client.level;
+            worldWasDisconnected = false;
+            capability = client.getSingleplayerServer() != null
+                    ? dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.INTEGRATED_SERVER
+                    : dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
+            world.clearLevelScopedState();
+            observedDrops = new ClientDropObserver();
+            pendingProofs.clear();
+            pendingConsumptions.clear();
+            while (IntegratedServerProvenance.poll() != null) { /* old-world receipts */ }
+            while (IntegratedServerProvenance.pollConsumption() != null) { /* old-world consumptions */ }
+            session.resumed();
+            LOG.info("MCAICORE world_reconnected task={} elapsedTicks={} confirmed={} controlEpoch={} route_replan_required=true",
+                    engine.report().taskId(), engine.elapsedTicks(), engine.report().confirmedTargetCount(),
+                    engine.report().controlEpoch());
+        } else if (worldWasDisconnected || client.level != lastLevel) {
+            // Different/unknown world identity: cannot prove the previous task
+            // still refers to the same inventory and world. Fail closed.
+            LOG.warn("MCAICORE world_changed_or_unverified old_task={} retained_ticks={} action=abort_session",
+                    engine.report().taskId(), engine.elapsedTicks());
+            newSession(client, identity);
+        }
+        // InputConstants reads physical SDL keys. The fallback intentionally
+        // preserves F8 even when a screen consumes regular KeyMapping clicks.
+        boolean physicalEmergencyDown = InputConstants.isKeyDown(InputConstants.KEY_F8);
+        boolean stopPressed = consumeAll(emergencyKey)
+                || (physicalEmergencyDown && !physicalEmergencyWasDown);
+        physicalEmergencyWasDown = physicalEmergencyDown;
+        boolean clearPressed = consumeAll(clearEmergencyKey);
+        boolean setHomePressed = consumeAll(homeKey);
+        boolean returnPressed = consumeAll(returnHomeKey);
+        boolean startPressed = consumeAll(startKey);
+        // Emergency always takes precedence over all other local key actions.
+        if (stopPressed) engine.onLocalUserEmergencyStop();
+        else if (clearPressed) engine.onLocalUserClearEmergencyStop();
+        else if (engine.status() != CoreEngine.Status.EMERGENCY_STOPPED) {
+            if (setHomePressed) {
+                if (world.setHomeFromLocalUser()) LOG.info("MCAICORE local_home_recorded");
+                else LOG.warn("MCAICORE local_home_rejected");
+            }
+            if (returnPressed) world.requestLocalReturnHome();
+            if (startPressed) {
+                var startResult = engine.tryStartMining("minecraft:diamond", 10, 2400);
+                if (startResult.outcome() == CoreEngine.StartOutcome.ACCEPTED) {
+                    attribution.onTaskAccepted();
+                    // No path request here: this hotkey is a domain/safety test ONLY.
+                } else {
+                    LOG.warn("MCAICORE start_rejected outcome={} status={} controlEpoch={}",
+                            startResult.outcome(), engine.status(), engine.report().controlEpoch());
+                }
+            }
+        } else if (startPressed) {
+            LOG.warn("MCAICORE start_rejected outcome=EMERGENCY_STOPPED status={} controlEpoch={}",
+                    engine.status(), engine.report().controlEpoch());
+        }
+        world.onConnectedTick();
+        GuardPlan plan;
+        try {
+            plan = session.connectedTick();
+        } catch (RuntimeException ex) {
+            engine.onLocalUserEmergencyStop();
+            world.stopAllMovement();
+            LOG.error("MCAICORE sensor_containment_emergency transition=fault->emergency latch={} trace={}",
+                    guard.isSeekAirLatchActive(), world.recentTrace(8), ex);
+            return;
+        }
+        var report = engine.report();
+        boolean planChanged = plan != previousPlan && !plan.equals(previousPlan);
+        boolean statusOrEpochChanged = engine.status() != previousStatus || report.controlEpoch() != previousEpoch;
+        if (planChanged || statusOrEpochChanged
+                || (engine.guardMode() != CoreEngine.GuardMode.NONE && (clientTicks % 20 == 0))) {
+            String diag = world.recordDiagnosticSnapshot(report.controlEpoch(), plan);
+            if (planChanged || statusOrEpochChanged) {
+                LOG.info("MCAICORE guard_diag from={} to={} reason={} latch={} attempts={} {}",
+                        previousPlan == null ? "NONE" : previousPlan.action(),
+                        plan.action(), plan.reason(),
+                        guard.isSeekAirLatchActive(),
+                        world.seekAirAttempts(), diag);
+            }
+        }
+        if (planChanged) {
+            LOG.info("MCAICORE guard_mode={} action={} reason={}",
+                    plan.mode(), plan.action(), plan.reason());
+            previousPlan = plan;
+        }
+        if (statusOrEpochChanged) {
+            LOG.info("MCAICORE status={} elapsedTicks={} mined={} controlEpoch={} reason={}",
+                    engine.status(), engine.elapsedTicks(), report.confirmedTargetCount(),
+                    report.controlEpoch(), engine.blockReason());
+            if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
+                LOG.error("MCAICORE emergency_stopped controlEpoch={} reason={}",
+                        report.controlEpoch(), engine.blockReason());
+            }
+            previousStatus = engine.status();
+            previousEpoch = report.controlEpoch();
+        }
+        // The server is in the same process only in singleplayer. No external
+        // network message can call the trusted ledger or arm this evidence source.
+        CoreEngine.Token liveToken = dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
+                && client.getSingleplayerServer() != null
+                ? engine.currentToken() : null;
+        // Already spawned drops keep their task binding through the vanilla
+        // pickup delay even after Baritone's MineProcess becomes inactive.
+        // Guard, timeout and local F8 yield no liveToken: receipts fail closed.
+        IntegratedServerProvenance.setActiveTask(liveToken,
+                liveToken == null ? null : client.player.getUUID());
+        if (liveToken != null && baritone.getMineProcess().isActive()) {
+            IntegratedServerProvenance.arm(liveToken, client.player.getUUID());
+        } else {
+            IntegratedServerProvenance.arm(null,null);
+        }
+        if (dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
+                && client.getSingleplayerServer() != null) {
+            processServerProofs(client);
+            processServerConsumptions(client);
+        }
+
+        // Reconcile ONLY while RUNNING. During GUARD_HANDOFF and offline,
+        // no pickups can be trusted/credited; the first subsequent reconcile
+        // quarantines unknown deltas rather than treating them as mining.
+        // Without a provenance event source all deltas remain untrusted.
+        if (engine.status() == CoreEngine.Status.RUNNING) {
+            Set<String> pendingItems = new HashSet<>();
+            for (PendingPickup p : pendingProofs) pendingItems.add(p.proof().itemId());
+            for (PendingConsumption c : pendingConsumptions) pendingItems.add(c.proof().itemId());
+            int changes = attribution.reconcileUnattributedChanges(pendingItems);
+            if (changes > 0) LOG.warn("MCAICORE inventory_anomaly changed_item_types={} trusted_mining=0", changes);
+        }
+    }
+
+    private void processServerProofs(Minecraft client) {
+        IntegratedServerProvenance.PickupProof proof;
+        while ((proof = IntegratedServerProvenance.poll()) != null) {
+            // Do not count cross-world/player/task or expired-control-epoch receipts.
+            if (engine.currentToken() != null && engine.currentToken().equals(proof.taskToken())
+                    && client.player.getUUID().equals(proof.playerId())) {
+                pendingProofs.add(new PendingPickup(proof, clientTicks));
+            } else {
+                LOG.warn("MCAICORE proof_rejected reason=token_or_player_mismatch entity={}",proof.entityId());
+            }
+        }
+        // Discard expired/foreign-epoch receipts across the ENTIRE queue,
+        // including tails behind an item whose inventory sync is still late.
+        while (!pendingProofs.isEmpty()) {
+            List<Integer> expired = ProvenanceProofBatch.expiredIndices(
+                    pendingProofs, clientTicks, 40, engine.currentToken());
+            for (int i = expired.size()-1; i >= 0; i--) {
+                PendingPickup old = pendingProofs.remove((int) expired.get(i));
+                LOG.warn("MCAICORE proof_quarantined reason=expired_or_guard entity={}",
+                        old.proof().entityId());
+            }
+            // Malformed receipts cannot be a head-of-line blocker either.
+            for (int i = pendingProofs.size()-1; i >= 0; i--) {
+                var queuedProof = pendingProofs.get(i).proof();
+                if (queuedProof.itemId() == null || queuedProof.itemId().isBlank()
+                        || queuedProof.quantity() <= 0 || queuedProof.serverInventoryBefore() < 0
+                        || queuedProof.serverInventoryAfter() < queuedProof.serverInventoryBefore()
+                        || (long) queuedProof.serverInventoryAfter() - queuedProof.serverInventoryBefore()
+                                != queuedProof.quantity()) {
+                    pendingProofs.remove(i);
+                    LOG.warn("MCAICORE proof_quarantined reason=malformed_receipt entity={}",
+                            queuedProof.entityId());
+                }
+            }
+            if (pendingProofs.isEmpty()) break;
+            Map<String, Integer> observed = new HashMap<>();
+            for (PendingPickup receipt : pendingProofs)
+                observed.computeIfAbsent(receipt.itemId(), world::inventoryCount);
+            // Select a ready item-head, not simply pendingProofs[0]. An unready
+            // diamond does not block a ready stone in the same server tick.
+            var next = ProvenanceProofBatch.nextReady(pendingProofs, observed);
+            if (next.isEmpty()) break; // all item heads still await their sync
+            var ready = next.get();
+            var batch = ready.selection();
+            var pickupToken = pendingProofs.get(batch.indices().getFirst()).proof().taskToken();
+            var entityIds = batch.indices().stream()
+                    .map(index -> pendingProofs.get(index).proof().entityId())
+                    .toList();
+            for (int i = batch.indices().size()-1; i >= 0; i--)
+                pendingProofs.remove((int) batch.indices().get(i));
+            if (ready.matches()) {
+                var result = attribution.onVerifiedMiningPickup(
+                        ready.itemId(), batch.before(), batch.quantity());
+                LOG.info("MCAICORE integrated_pickup entityIds={} taskId={} controlEpoch={} itemId={} count={} confirmedTargetCount={} attribution={}",
+                        entityIds, pickupToken.taskId(), pickupToken.controlEpoch(), ready.itemId(),
+                        batch.quantity(), engine.report().confirmedTargetCount(), result.name());
+            } else {
+                attribution.onNonMiningChange(ready.itemId());
+                LOG.warn("MCAICORE proof_quarantined reason=client_inventory_disagrees item={}",
+                        ready.itemId());
+            }
+            // At least one receipt was consumed. Repeat until no item can
+            // progress, while preserving original per-item chain order.
+        }
+
+    }
+
+    private void processServerConsumptions(Minecraft client) {
+        var server = client.getSingleplayerServer();
+        if (server == null) return;
+        IntegratedServerProvenance.ConsumptionProof proof;
+        while ((proof = IntegratedServerProvenance.pollConsumption()) != null) {
+            if (client.player != null && client.player.getUUID().equals(proof.playerId())) {
+                pendingConsumptions.add(new PendingConsumption(proof, clientTicks));
+            }
+        }
+        long currentServerTick = server.getTickCount();
+        long currentGen = IntegratedServerProvenance.currentSessionGeneration();
+        for (int i = pendingConsumptions.size() - 1; i >= 0; i--) {
+            PendingConsumption pc = pendingConsumptions.get(i);
+            var p = pc.proof();
+            long ageTicks = currentServerTick - p.serverTick();
+            if (p.generation() != currentGen || ageTicks < 0 || ageTicks > 40) {
+                pendingConsumptions.remove(i);
+                LOG.warn("MCAICORE consumption_quarantined reason=window_or_generation item={} ageTicks={}",
+                        p.itemId(), ageTicks);
+                continue;
+            }
+            if (world.inventoryCount(p.itemId()) == p.serverInventoryAfter()
+                    && clientSlotCount(client, p.slot(), p.itemId()) == p.slotAfter()) {
+                pendingConsumptions.remove(i);
+                var result = attribution.onVerifiedConsumption(
+                        p.proofId().toString(), p.itemId(), p.slot(), p.slot(),
+                        currentGen, p.generation(), ageTicks,
+                        p.slotBefore(), p.slotAfter(),
+                        p.serverInventoryBefore(), p.serverInventoryAfter(),
+                        p.returnItemId(), p.returnDelta());
+                LOG.info("MCAICORE integrated_consumption item={} slot={} attribution={}",
+                        p.itemId(), p.slot(), result);
+            }
+        }
+    }
+
+    private static int clientSlotCount(Minecraft client, int slot, String itemId) {
+        if (client.player == null || slot < 0 || itemId == null) return -1;
+        var inv = client.player.getInventory();
+        if (slot >= inv.getContainerSize()) return -1;
+        var stack = inv.getItem(slot);
+        if (stack.isEmpty()) return 0;
+        String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        return itemId.equals(id) ? stack.getCount() : 0;
+    }
+}

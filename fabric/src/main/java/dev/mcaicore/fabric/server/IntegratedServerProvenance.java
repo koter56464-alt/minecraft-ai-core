@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class IntegratedServerProvenance implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
-    private static final ThreadLocal<BreakSpan> BREAK = new ThreadLocal<>();
+    private static final ScopedValue<BreakSpan> BREAK = ScopedValue.newInstance();
     private static DropProvenanceLedger LEDGER = new DropProvenanceLedger();
     private static final ConcurrentLinkedQueue<PickupProof> RECEIPTS = new ConcurrentLinkedQueue<>();
     private static final ConcurrentLinkedQueue<ConsumptionProof> CONSUMPTIONS = new ConcurrentLinkedQueue<>();
@@ -61,6 +61,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
                                    long generation, long serverTick) { }
     private record Spawn(UUID entityId, String itemId, int quantity) { }
     private static final class BreakSpan {
+        final Thread serverThread = Thread.currentThread();
         final UUID breakId = UUID.randomUUID();
         final long generation;
         final ServerPlayer player;
@@ -70,6 +71,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
         final List<Spawn> drops = new ArrayList<>();
         BlockState brokenState;
         boolean afterEvent;
+        boolean invalidated;
         BreakSpan(ServerPlayer player, BlockPos pos, CoreEngine.Token token) {
             this.generation = sessionGeneration;
             this.player = player;
@@ -83,7 +85,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
         // AFTER confirms actual server-side destruction; spawning during destroyBlock
         // is correlated through an explicit synchronous call-stack scope below.
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
-            BreakSpan span = BREAK.get();
+            BreakSpan span = currentBreak();
             if (span != null && span.player == player && span.pos.equals(pos)) {
                 span.afterEvent = true;
                 span.brokenState = state;
@@ -109,7 +111,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
         localPlayerId = null;
         activeTask = null;
         activePlayerId = null;
-        BREAK.remove(); // also handles calls made on the logical-server thread
+        invalidateCurrentBreak();
     }
 
     /** Clears pending server proofs on disconnect without erasing CoreEngine task budget. */
@@ -122,7 +124,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
         localPlayerId = null;
         activeTask = null;
         activePlayerId = null;
-        BREAK.remove();
+        invalidateCurrentBreak();
     }
 
     /** Only the local ClientModInitializer is allowed to arm a task token. */
@@ -137,18 +139,35 @@ public final class IntegratedServerProvenance implements ModInitializer {
         activePlayerId = token == null ? null : playerId;
     }
 
-    /** Called by ServerPlayerGameMode.destroyBlock HEAD mixin, before loot generation. */
-    public static synchronized void beginBreak(ServerPlayer player, BlockPos pos) {
-        if (player == null || player.level().isClientSide()) return;
-        CoreEngine.Token token = armedTask;
-        if (token == null || !player.getUUID().equals(localPlayerId) || BREAK.get() != null) return;
-        BREAK.set(new BreakSpan(player, pos, token));
+    private static BreakSpan currentBreak() {
+        BreakSpan span = BREAK.isBound() ? BREAK.get() : null;
+        return span == null || span.serverThread != Thread.currentThread() || span.invalidated ? null : span;
+    }
+
+    private static void invalidateCurrentBreak() {
+        BreakSpan span = currentBreak();
+        if (span != null) span.invalidated = true;
+    }
+
+    private static synchronized BreakSpan openBreak(ServerPlayer player, BlockPos pos) {
+        if (BREAK.isBound() || player == null || player.level().isClientSide()
+                || armedTask == null || !player.getUUID().equals(localPlayerId)) return null;
+        return new BreakSpan(player, pos, armedTask);
+    }
+
+    public static boolean duringBreak(ServerPlayer player, BlockPos pos, java.util.function.BooleanSupplier destroy) {
+        BreakSpan span = openBreak(player, pos);
+        // A nested invocation shadows its parent, including when either call is unarmed.
+        // Leaving call() restores the caller's binding on both return and throw.
+        boolean succeeded = ScopedValue.where(BREAK, span).call(destroy::getAsBoolean);
+        if (span != null && succeeded) finishBreak(span);
+        return succeeded;
     }
 
     /** Called ONLY for ItemEntity created by Block.popResource inside the break scope. */
     public static synchronized void onBlockDropSpawn(Level level, Entity entity) {
         if (level == null || level.isClientSide()) return;
-        BreakSpan span = BREAK.get();
+        BreakSpan span = currentBreak();
         if (span == null || level != span.player.level() || !(entity instanceof ItemEntity itemEntity)) return;
         ItemStack stack = itemEntity.getItem();
         if (stack.isEmpty()) return;
@@ -160,11 +179,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
         span.drops.add(drop);
     }
 
-    /** Called from destroyBlock RETURN; unsuccessful/cancelled break proves nothing. */
-    public static synchronized void finishBreak(ServerPlayer player, boolean succeeded) {
-        BreakSpan span = BREAK.get();
-        BREAK.remove();
-        if (span == null || span.player != player || !succeeded || !span.afterEvent
+    private static synchronized void finishBreak(BreakSpan span) {
+        if (span.invalidated || !span.afterEvent
                 || span.brokenState == null || span.generation != sessionGeneration
                 || !Objects.equals(span.token, armedTask)) return;
         if (span.drops.isEmpty()) {
@@ -179,14 +195,30 @@ public final class IntegratedServerProvenance implements ModInitializer {
         Map<String,DropProvenanceLedger.Range> bounds = new HashMap<>();
         emitted.forEach((item,count) -> bounds.put(item,new DropProvenanceLedger.Range(0,count)));
         var record = new DropProvenanceLedger.BreakRecord(span.breakId,
-                player.level().dimension().identifier().toString(),
+                span.player.level().dimension().identifier().toString(),
                 BuiltInRegistries.BLOCK.getKey(span.brokenState.getBlock()).toString(),
                 span.toolFingerprint,
-                player.level().getGameTime());
-        LEDGER.noteBreak(record, ignored -> bounds);
-        for (Spawn drop : span.drops) {
-            if (LEDGER.linkDropFromAuthoritativeEvent(drop.entityId(),span.breakId,drop.itemId(),drop.quantity())) {
-                ENTITY_TASK.put(drop.entityId(),span.token);
+                span.player.level().getGameTime());
+        LEDGER.beginStagedBreak(record, ignored -> bounds);
+        List<Spawn> linkedDrops = new ArrayList<>(span.drops.size());
+        boolean committed = false;
+        try {
+            for (Spawn drop : span.drops) {
+                if (LEDGER.linkDropFromAuthoritativeEvent(drop.entityId(), span.breakId, drop.itemId(), drop.quantity())) {
+                    linkedDrops.add(drop);
+                    ENTITY_TASK.put(drop.entityId(), span.token);
+                }
+            }
+            committed = LEDGER.commitBreak(span.breakId);
+        } finally {
+            if (!committed) {
+                for (Spawn drop : linkedDrops) {
+                    ENTITY_TASK.remove(drop.entityId());
+                }
+            }
+        }
+        if (committed) {
+            for (Spawn drop : linkedDrops) {
                 LOG.info("MCAICORE integrated_block_ledger_linked entityId={} breakId={} itemId={} count={} taskId={} controlEpoch={}",
                         drop.entityId(), span.breakId, drop.itemId(), drop.quantity(),
                         span.token.taskId(), span.token.controlEpoch());

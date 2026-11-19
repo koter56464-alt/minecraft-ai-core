@@ -1,0 +1,49 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base { archivesName = 'mcaicore' }
+
+loom {
+    splitEnvironmentSourceSets()
+    mods {
+        mcaicore {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+sourceSets.main.java.srcDir('../src/main/java')
+
+repositories { mavenCentral() }
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    // Explicit local official artifact, not a fabricated Maven coordinate.
+    // Install separately as a Fabric mod at runtime; do not bundle it.
+    compileOnly files('libs/baritone-api-fabric-1.20.0.jar')
+}
+
+// Minecraft 26.3 dependency classes use Java 25 bytecode. Shared domain source
+// still independently compiles with --release 21 via the root offline runner.
+// Inside the Fabric artifact, both main/server and client source sets target 25.
+tasks.named('compileJava', JavaCompile) { options.release = 25 }
+tasks.named('compileClientJava', JavaCompile) { options.release = 25 }
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+    withSourcesJar()
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}

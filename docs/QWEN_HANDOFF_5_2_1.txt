@@ -1,0 +1,18 @@
+Minecraft AI Core — Round 5.2.1 — handoff to Qwen / Gemini
+2026-11-16
+Base: minecraft-ai-core-round5.2.zip. Frozen CoreEngine/WorldPort/GuardV1 unchanged.
+
+Four tests from Qwen's mandate inserted into Round5AttackTest verbatim (method bodies).
+RED, before ledger fix: 53 PASS / 1 FAIL / 1 DISABLED; exit 1.
+Failure: crossItemMergeQuarantinesBothAndRejectsPickup expected FLAGGED, got VERIFIED_MINING.
+GREEN, after ledger fix: 54 PASS / 0 FAIL / 1 DISABLED; exit 0.
+
+Fix: cross-item merge => UNVERIFIED_MERGE + quarantine BOTH UUIDs; no changes to totals, remainingByEntity, linkedEntities, or trace balances. Both future confirmPickup calls => FLAGGED. Old programmer-authored conflicting Round5.2 test renamed/updated to assert FLAGGED while preserving no-mutation checks; 46 previously protected tests unchanged.
+
+Logs: checks/round5.2.1-red-gemini-verbatim.log
+      checks/round5-arbiter-offline-results.log
+      checks/round5.2.1-baseline.log
+      checks/fabric-gradle-local.log (exit=3, JDK21, preflight ONLY)
+Delta: docs/ROUND5_2_1_DELTA.md
+
+Fabric Java25/Gradle: NOT COMPILED. In-game: NOT RUN. Integrated-server only, remote Paper companion still required. Stage B NOT ACCEPTED. Codex/MCP OFF.

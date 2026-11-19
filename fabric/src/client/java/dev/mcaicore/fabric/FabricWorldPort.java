@@ -1,0 +1,718 @@
+package dev.mcaicore.fabric;
+
+import baritone.api.IBaritone;
+import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.utils.input.Input;
+import com.mojang.blaze3d.platform.InputConstants;
+import dev.mcaicore.AirEscapePlanner;
+import dev.mcaicore.FabricAdapterPolicy;
+import dev.mcaicore.SafeAnchorPolicy;
+import dev.mcaicore.GuardPlan;
+import dev.mcaicore.GuardRoutePolicy;
+import dev.mcaicore.GuardPort;
+import dev.mcaicore.SafetyReading;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.phys.AABB;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Client-thread-only Stage B world adapter. Concrete Minecraft/Baritone API calls
+ * are collected here, not spread across the domain. Not yet game-validated.
+ */
+public final class FabricWorldPort implements GuardPort {
+    private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
+    private final Minecraft client;
+    private final IBaritone baritone;
+    private final BaritonePauseProcess pause;
+    private GuardPlan plan = GuardPlan.SAFE;
+    private boolean safetyRestored;
+    private boolean returnRequested;
+    private boolean guardRouteIssued;
+    private boolean retreatRouteActive;
+    private boolean rescueRouteActive;
+    private boolean retreatRecoveryPending;
+    private BlockPos guardRouteDestination;
+    private static final int MAX_SEEK_AIR_ATTEMPTS = 3;
+    private boolean forcingFoodKey;
+    private int eatTicks;
+    private boolean eatTimedOut;
+    private int lastFoodAtEatTimeout = -1;
+    private boolean loggedNegativeAir;
+    private boolean airSearchFailed;
+    private final FabricAdapterPolicy.SeekAirEpisode seekAirEpisode =
+            new FabricAdapterPolicy.SeekAirEpisode(MAX_SEEK_AIR_ATTEMPTS);
+    private LocalPlayer lastSeenPlayer;
+    private BlockPos lastSeekAirPos;
+    private double lastDistanceToTargetSqr = Double.MAX_VALUE;
+    private final FabricAdapterPolicy.BoundedDiagnosticTrace diagnosticTrace =
+            new FabricAdapterPolicy.BoundedDiagnosticTrace(64);
+    private String lastDiagnosticLine = "";
+    private BlockPos home;
+    private BlockPos safeAnchor;
+
+    public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
+        this.client = client;
+        this.baritone = baritone;
+        this.pause = pause;
+    }
+
+    /** Called on disconnect and every level transition, even when reusing CoreEngine. */
+    public void clearLevelScopedState() {
+        stopAllMovement();
+        home = null;
+        safeAnchor = null;
+        safetyRestored = false;
+        guardRouteIssued = false;
+        retreatRouteActive = false;
+        rescueRouteActive = false;
+        retreatRecoveryPending = false;
+        guardRouteDestination = null;
+        airSearchFailed = false;
+        seekAirEpisode.resetOnReleaseOrEmergency();
+        lastSeenPlayer = null;
+        lastSeekAirPos = null;
+        lastDistanceToTargetSqr = Double.MAX_VALUE;
+        eatTicks = 0;
+        eatTimedOut = false;
+        lastFoodAtEatTimeout = -1;
+        loggedNegativeAir = false;
+        returnRequested = false;
+    }
+
+    /** Called ONLY by local UI/key handler. Not exposed on the AI bridge. */
+    public boolean setHomeFromLocalUser() {
+        if (client.player == null || client.level == null) return false;
+        BlockPos candidate = client.player.blockPosition();
+        if (!isSafeAnchor(candidate)) {
+            LOG.warn("MCAICORE home_rejected unsafe_location={}", candidate);
+            return false;
+        }
+        home = candidate.immutable();
+        return true;
+    }
+    public void requestLocalReturnHome() {
+        // A local F10 while already at the home position is not a new request.
+        returnRequested = !isAtVerifiedHome();
+    }
+
+    /** Called once BEFORE GuardV1.readSafety(), never as part of the sensor. */
+    public void onConnectedTick() {
+        completeLocalReturnIfAtHome();
+        if (isPlayerDeadOrRespawned() || isGuiOpen() || isManualOverridePressed()) {
+            releaseSwimUpOverride();
+        }
+        lastSeenPlayer = client.player;
+    }
+
+    public int seekAirAttempts() { return seekAirEpisode.attempts(); }
+    public java.util.List<String> recentTrace(int maxCount) { return diagnosticTrace.recent(maxCount); }
+
+    /** Records a bounded diagnostic snapshot for offline replay (no unbounded per-tick logging). */
+    public String recordDiagnosticSnapshot(long controlEpoch, GuardPlan currentPlan) {
+        if (client.player == null) return "";
+        var p = client.player;
+        int rawAir = p.getAirSupply();
+        int mappedAir = FabricAdapterPolicy.sanitizeAir(rawAir);
+        String baritoneState = "goalActive=" + baritone.getCustomGoalProcess().isActive()
+                + ",pathing=" + baritone.getPathingBehavior().isPathing()
+                + ",issued=" + guardRouteIssued;
+        String line = FabricAdapterPolicy.BoundedDiagnosticTrace.format(
+                rawAir, mappedAir, p.getHealth(), p.getFoodData().getFoodLevel(),
+                p.isEyeInFluid(FluidTags.WATER), currentPlan, controlEpoch, baritoneState);
+        diagnosticTrace.record(line);
+        lastDiagnosticLine = line;
+        return line;
+    }
+
+    private boolean isAtVerifiedHome() {
+        return home != null && client.player != null && isSafeAnchor(home)
+                && home.distSqr(client.player.blockPosition()) <= 9;
+    }
+
+    private void completeLocalReturnIfAtHome() {
+        if (returnRequested && isAtVerifiedHome()) returnRequested = false;
+    }
+
+    @Override public Map<String, Integer> inventorySnapshot() {
+        Map<String,Integer> counts = new HashMap<>();
+        if (client.player == null) return counts;
+        var inv = client.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!stack.isEmpty()) {
+                String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+                counts.merge(id, stack.getCount(), Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    @Override public int inventoryCount(String itemId) {
+        return inventorySnapshot().getOrDefault(itemId, 0);
+    }
+
+    @Override public boolean hasUsablePickaxe() {
+        if (client.player == null) return false;
+        var inv = client.player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack s = inv.getItem(i);
+            if (!s.isEmpty() && s.is(ItemTags.PICKAXES)
+                    && (!s.isDamageableItem() || s.getDamageValue() < s.getMaxDamage() - 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override public SafetyReading readSafety() {
+        if (client.player == null || client.level == null) {
+            return new SafetyReading(false, false, false, 0, 300, 0, false,
+                    false, returnRequested, false, false, false);
+        }
+        var player = client.player;
+        BlockPos pos = player.blockPosition();
+        boolean lavaNear = false;
+        for (int dx = -1; dx <= 1 && !lavaNear; dx++) {
+            for (int dy = -1; dy <= 1 && !lavaNear; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (client.level.getFluidState(pos.offset(dx, dy, dz)).is(FluidTags.LAVA)) {
+                        lavaNear = true;
+                        break;
+                    }
+                }
+            }
+        }
+        // Revalidate any remembered anchor before using it: terrain, fluids and
+        // hostile mobs can change after the original observation.
+        if (safeAnchor != null && !isSafeAnchor(safeAnchor)) safeAnchor = null;
+        if (!lavaNear && player.onGround() && player.getAirSupply() > 180
+                && isSafeAnchor(pos)) safeAnchor = pos.immutable();
+        int rawAir = player.getAirSupply();
+        int rawMaxAir = player.getMaxAirSupply();
+        int rawFood = player.getFoodData().getFoodLevel();
+        if (!FabricAdapterPolicy.isReliableReading(rawMaxAir, rawFood, player.getHealth())) {
+            throw new IllegalStateException("Unreliable safety sensor reading: maxAir="
+                    + rawMaxAir + " food=" + rawFood + " health=" + player.getHealth());
+        }
+        if (rawAir < 0) {
+            if (!loggedNegativeAir) {
+                LOG.warn("MCAICORE sensor_normalized field=air raw={} mapped=0", rawAir);
+                loggedNegativeAir = true;
+            }
+        } else {
+            loggedNegativeAir = false;
+        }
+        if (eatTimedOut && (rawFood > 12 || rawFood != lastFoodAtEatTimeout)) {
+            eatTimedOut = false;
+        }
+        boolean hasFood = !eatTimedOut && FabricAdapterPolicy.hasHotbarFood(hotbarFoodMask(player.getInventory()));
+        boolean verifiedHome = home != null && isSafeAnchor(home);
+        boolean atHome = verifiedHome && home.distSqr(pos) <= 9;
+        int air = FabricAdapterPolicy.sanitizeAir(rawAir);
+        int maxAir = FabricAdapterPolicy.sanitizeMaxAir(rawMaxAir);
+        return new SafetyReading(true, player.isInLava(), lavaNear,
+                air, maxAir,
+                rawFood, hasFood,
+                hasUsablePickaxe(), returnRequested,
+                verifiedHome, atHome, safeAnchor != null || verifiedHome);
+    }
+
+    @Override public void setSafetyRestored(boolean restored) { safetyRestored = restored; }
+    @Override public boolean isGuardSafetyRestored() {
+        // Two safe sensor readings alone do not finish a HARD retreat halfway
+        // to its verified anchor; do not release task ownership prematurely.
+        return GuardRoutePolicy.mayRestoreControl(safetyRestored, airSearchFailed,
+                retreatRouteActive || retreatRecoveryPending,
+                reachedGuardRouteDestination());
+    }
+
+    private boolean reachedGuardRouteDestination() {
+        return client.player != null && guardRouteDestination != null
+                && guardRouteDestination.distSqr(client.player.blockPosition()) <= 9;
+    }
+
+    @Override public void setGuardPlan(GuardPlan next) {
+        // A sensor plan can become SAFE before the previous HARD_HANDOFF route
+        // reaches its verified anchor. Route ownership is sticky and separate
+        // from the current plan; never decide based on reason strings.
+        completeLocalReturnIfAtHome();
+        if (retreatRouteActive && (guardRouteDestination == null
+                || !isSafeAnchor(guardRouteDestination))) {
+            alertNoSafeRoute("retreat destination no longer safe");
+        }
+        if (next.action() != GuardPlan.Action.SEEK_AIR) {
+            releaseSwimUpOverride();
+            seekAirEpisode.onGuardActionExit(next.action(), safetyRestored);
+            if (safetyRestored) {
+                airSearchFailed = false;
+                rescueRouteActive = false;
+            }
+        }
+        boolean keepRetreat = GuardRoutePolicy.preserveActiveRetreat(
+                retreatRouteActive, next, guardRouteIssued,
+                reachedGuardRouteDestination(),
+                guardRouteDestination != null && isSafeAnchor(guardRouteDestination));
+        boolean keepRescue = !safetyRestored && GuardRoutePolicy.preserveActiveRescue(
+                rescueRouteActive, next, guardRouteIssued, reachedGuardRouteDestination());
+        if (!keepRetreat && !keepRescue && (plan.action() != next.action()
+                || (retreatRouteActive && next.action() != GuardPlan.Action.NONE))) {
+            if (guardRouteIssued) {
+                cancelBaritoneRoute("guard_plan_changed");
+            }
+            guardRouteIssued = false;
+            guardRouteDestination = null;
+            retreatRouteActive = false;
+            rescueRouteActive = false;
+            if (next.action() != GuardPlan.Action.NONE) retreatRecoveryPending = false;
+            airSearchFailed = false;
+            lastSeekAirPos = null;
+            lastDistanceToTargetSqr = Double.MAX_VALUE;
+            releaseFoodUseKey();
+        }
+        if (next.mode() == dev.mcaicore.CoreEngine.GuardMode.HARD_HANDOFF) {
+            releaseFoodUseKey();
+        }
+        // Always update plan, including intermediate SOFT_PAUSE and SAFE.
+        // A hard rescue route may continue while this field is Action.NONE.
+        plan = next;
+        if (keepRetreat || keepRescue || next.mode() != dev.mcaicore.CoreEngine.GuardMode.SOFT_PAUSE) {
+            pause.setPaused(false);
+        }
+    }
+
+    @Override public void stopTaskMovement() {
+        releaseSwimUpOverride();
+        pause.setPaused(false);
+        releaseFoodUseKey();
+        // At this call boundary Guard has not started its own route yet.
+        // Cancel pending task/other non-Guard Baritone navigation physically.
+        if (!guardRouteIssued) {
+            cancelBaritoneRoute("stop_task_movement");
+        }
+    }
+
+    @Override public void pauseTaskMovement() {
+        pause.setPaused(true);
+    }
+
+    @Override public void resumeOrReplanTaskMovement() {
+        releaseSwimUpOverride();
+        releaseFoodUseKey();
+        pause.setPaused(false);
+        if (guardRouteIssued) {
+            // Never let a finished rescue goal continue under TASK ownership.
+            cancelBaritoneRoute("guard_release_cancel_rescue");
+        }
+        LOG.warn("MCAICORE route_replan_blocked stage_c_executor_missing");
+        guardRouteIssued = false;
+        retreatRouteActive = false;
+        rescueRouteActive = false;
+        retreatRecoveryPending = false;
+        guardRouteDestination = null;
+        airSearchFailed = false;
+        seekAirEpisode.resetOnReleaseOrEmergency();
+        lastSeekAirPos = null;
+        lastDistanceToTargetSqr = Double.MAX_VALUE;
+        plan = GuardPlan.SAFE;
+        // HARD_HANDOFF cannot reconstruct the original task until Stage C.
+        // Domain status may say RUNNING; it does NOT mean task navigation resumed.
+    }
+
+    @Override public void stopAllMovement() {
+        releaseSwimUpOverride();
+        releaseFoodUseKey();
+        pause.setPaused(false);
+        cancelBaritoneRoute("stop_all_movement");
+        guardRouteIssued = false;
+        retreatRouteActive = false;
+        rescueRouteActive = false;
+        retreatRecoveryPending = false;
+        guardRouteDestination = null;
+        airSearchFailed = false;
+        seekAirEpisode.resetOnReleaseOrEmergency();
+        lastSeekAirPos = null;
+        lastDistanceToTargetSqr = Double.MAX_VALUE;
+        plan = GuardPlan.SAFE;
+        returnRequested = false;
+    }
+
+    @Override public void performGuardStep() {
+        if (client.player == null || client.level == null) return;
+        if (retreatRouteActive && guardRouteIssued) {
+            if (reachedGuardRouteDestination()) {
+                // Reaching a verified anchor, not an intermediate SAFE sensor,
+                // finishes retreat. This also covers IDLE Guard rescues.
+                cancelBaritoneRoute("retreat_destination_reached");
+                guardRouteIssued = false;
+                retreatRouteActive = false;
+                retreatRecoveryPending = false;
+                guardRouteDestination = null;
+                plan = GuardPlan.SAFE;
+            } else if (guardRouteDestination == null || !isSafeAnchor(guardRouteDestination)) {
+                alertNoSafeRoute("retreat destination no longer safe");
+            }
+        }
+        if (retreatRecoveryPending && !guardRouteIssued
+                && plan.action() == GuardPlan.Action.NONE) {
+            // A previously safe anchor was revoked mid-route. A new verified
+            // destination can be attempted on subsequent ticks, never the old
+            // cancelled goal without revalidation.
+            BlockPos preferred = verifiedRetreatAnchor();
+            if (preferred != null) requestGuardRoute(preferred);
+            else alertNoSafeRoute("no verified retreat destination for retry");
+        }
+        switch (plan.action()) {
+            case NONE -> releaseFoodUseKey();
+            case HALT_AND_ALERT -> {
+                releaseFoodUseKey();
+                baritone.getInputOverrideHandler().clearAllKeys();
+            }
+            case EAT_FOOD -> attemptEatFromHotbar();
+            case RETREAT_TO_SAFE_ANCHOR -> {
+                BlockPos preferred = verifiedRetreatAnchor();
+                if (preferred != null) requestGuardRoute(preferred);
+                else alertNoSafeRoute("no verified safe retreat anchor");
+            }
+            case RETURN_HOME -> {
+                if (home != null && isSafeAnchor(home)) {
+                    if (home.distSqr(client.player.blockPosition()) <= 9) returnRequested = false;
+                    else requestGuardRoute(home);
+                } else alertNoSafeRoute("home is absent or unsafe");
+            }
+            case SEEK_AIR -> {
+                BlockPos curPos = client.player.blockPosition();
+                int curAir = FabricAdapterPolicy.sanitizeAir(client.player.getAirSupply());
+                boolean submerged = client.player.isEyeInFluid(FluidTags.WATER);
+                boolean moved = lastSeekAirPos != null && !lastSeekAirPos.equals(curPos);
+                lastSeekAirPos = curPos.immutable();
+
+                boolean baritoneBusy = baritone.getCustomGoalProcess().isActive()
+                        || baritone.getPathingBehavior().isPathing();
+                if (guardRouteIssued && !baritoneBusy) {
+                    guardRouteIssued = false;
+                    guardRouteDestination = null;
+                    lastDistanceToTargetSqr = Double.MAX_VALUE;
+                }
+                double distSqr = guardRouteDestination != null
+                        ? curPos.distSqr(guardRouteDestination) : Double.MAX_VALUE;
+                boolean distDecreased = guardRouteDestination != null && distSqr < lastDistanceToTargetSqr;
+                if (guardRouteDestination != null) {
+                    lastDistanceToTargetSqr = Math.min(lastDistanceToTargetSqr, distSqr);
+                }
+
+                BlockPos vertical = findVerticalAscentTarget(curPos);
+                BlockPos breathable = findNearbyAir();
+                var dec = seekAirEpisode.step(new FabricAdapterPolicy.SeekAirInput(
+                        curAir, submerged, moved, distDecreased,
+                        guardRouteIssued, baritoneBusy,
+                        vertical != null, breathable != null,
+                        isManualOverridePressed(), isGuiOpen(),
+                        isPlayerDeadOrRespawned()));
+
+                // Strict ordering: release swim-up / cancel Baritone BEFORE switching mode.
+                if (dec.releaseSwimUpFirst()) {
+                    releaseSwimUpOverride();
+                }
+                if (dec.cancelBaritoneForVerticalEscalation()) {
+                    cancelBaritoneRoute("seek_air_vertical_escalation");
+                    guardRouteIssued = false;
+                    guardRouteDestination = null;
+                    lastDistanceToTargetSqr = Double.MAX_VALUE;
+                }
+                if (dec.cancelBaritoneForReroute()) {
+                    cancelBaritoneRoute("seek_air_reroute");
+                    guardRouteIssued = false;
+                    guardRouteDestination = null;
+                    lastDistanceToTargetSqr = Double.MAX_VALUE;
+                }
+                if (dec.issueBaritoneReroute() && breathable != null) {
+                    releaseSwimUpOverride();
+                    requestGuardRoute(breathable);
+                }
+                if (dec.holdSwimUp()) {
+                    if (!guardRouteIssued) {
+                        applySwimUpOverride(true);
+                    }
+                } else {
+                    releaseSwimUpOverride();
+                }
+                if (dec.issueHaltAndAlert()) {
+                    releaseSwimUpOverride();
+                    alertNoSafeRoute("seek_air_no_viable_escape");
+                }
+            }
+        }
+    }
+
+    private BlockPos verifiedRetreatAnchor() {
+        if (home != null && isSafeAnchor(home)) return home;
+        if (safeAnchor != null && isSafeAnchor(safeAnchor)) return safeAnchor;
+        return null;
+    }
+
+    private void requestGuardRoute(BlockPos destination) {
+        if (destination == null || guardRouteIssued) return;
+        // Home/anchor is never assumed safe across dimensions; this skeleton
+        // resets and revalidates anchors on world transitions in the entrypoint.
+        pause.setPaused(false);
+        baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(destination));
+        guardRouteDestination = destination.immutable();
+        lastDistanceToTargetSqr = client.player != null
+                ? client.player.blockPosition().distSqr(guardRouteDestination) : Double.MAX_VALUE;
+        retreatRouteActive = plan.action() == GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR
+                || retreatRecoveryPending;
+        rescueRouteActive = plan.action() == GuardPlan.Action.SEEK_AIR;
+        retreatRecoveryPending = false;
+        guardRouteIssued = true;
+        airSearchFailed = false;
+    }
+
+    /** Vertical ascent only if the overhead column is unobstructed and lava-free up to breathable surface. */
+    private BlockPos findVerticalAscentTarget(BlockPos start) {
+        if (client.level == null) return null;
+        BlockPos curHead = start.above();
+        if (client.level.hasChunkAt(curHead)
+                && !client.level.getFluidState(curHead).is(FluidTags.LAVA)
+                && client.level.getBlockState(curHead).getCollisionShape(client.level, curHead).isEmpty()
+                && client.level.getFluidState(curHead).isEmpty()) {
+            return start.immutable();
+        }
+        for (int dy = 1; dy <= 12; dy++) {
+            BlockPos feet = start.above(dy);
+            BlockPos head = feet.above();
+            if (!client.level.hasChunkAt(feet) || !client.level.hasChunkAt(head)) return null;
+            if (client.level.getFluidState(feet).is(FluidTags.LAVA)
+                    || client.level.getFluidState(head).is(FluidTags.LAVA)) return null;
+            if (!client.level.getBlockState(feet).getCollisionShape(client.level, feet).isEmpty()
+                    || !client.level.getBlockState(head).getCollisionShape(client.level, head).isEmpty()) {
+                return null;
+            }
+            if (client.level.getFluidState(head).isEmpty()) {
+                return feet.immutable();
+            }
+        }
+        return null;
+    }
+
+    private BlockPos findNearbyAir() {
+        if (client.player == null || client.level == null) return null;
+        BlockPos start = client.player.blockPosition();
+        AirEscapePlanner.Result result = AirEscapePlanner.find(
+                new AirEscapePlanner.Cell(start.getX(), start.getY(), start.getZ()),
+                new AirEscapePlanner.Probe() {
+                    @Override public boolean traversable(AirEscapePlanner.Cell c) {
+                        BlockPos p = new BlockPos(c.x(), c.y(), c.z());
+                        BlockPos head = p.above();
+                        BlockPos below = p.below();
+                        boolean chunksLoaded = client.level.hasChunkAt(p)
+                                && client.level.hasChunkAt(head)
+                                && client.level.hasChunkAt(below);
+                        if (!chunksLoaded) return false;
+                        return FabricAdapterPolicy.isTraversableAirEscapeCell(
+                                true,
+                                client.level.getFluidState(p).is(FluidTags.LAVA),
+                                client.level.getFluidState(head).is(FluidTags.LAVA),
+                                client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty(),
+                                client.level.getBlockState(head).getCollisionShape(client.level, head).isEmpty(),
+                                client.level.getFluidState(p).is(FluidTags.WATER),
+                                !client.level.getBlockState(below).getCollisionShape(client.level, below).isEmpty());
+                    }
+                    @Override public boolean breathable(AirEscapePlanner.Cell c) {
+                        BlockPos feet = new BlockPos(c.x(), c.y(), c.z());
+                        BlockPos head = feet.above();
+                        BlockPos below = feet.below();
+                        boolean chunksLoaded = client.level.hasChunkAt(feet)
+                                && client.level.hasChunkAt(head)
+                                && client.level.hasChunkAt(below);
+                        if (!chunksLoaded) return false;
+                        return FabricAdapterPolicy.isBreathableAirEscapeCell(
+                                true,
+                                client.level.getBlockState(feet).getCollisionShape(client.level, feet).isEmpty(),
+                                client.level.getBlockState(head).getCollisionShape(client.level, head).isEmpty(),
+                                client.level.getFluidState(feet).is(FluidTags.WATER),
+                                client.level.getFluidState(feet).is(FluidTags.LAVA),
+                                client.level.getFluidState(head).isEmpty(),
+                                !client.level.getBlockState(below).getCollisionShape(client.level, below).isEmpty());
+                    }
+                }, 12, 3000);
+        if (!result.rescueRouteFound()) return null;
+        AirEscapePlanner.Cell target = result.target();
+        return new BlockPos(target.x(), target.y(), target.z());
+    }
+
+    private void alertNoSafeRoute(String reason) {
+        boolean wasAirSearchFailed = airSearchFailed;
+        if (!wasAirSearchFailed) {
+            LOG.error("MCAICORE guard_unresolved reason={} recent_trace={}",
+                    reason, diagnosticTrace.recent(6));
+        }
+        boolean retryRetreat = retreatRouteActive || retreatRecoveryPending
+                || plan.action() == GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR;
+        airSearchFailed = true;
+        if (guardRouteIssued || !wasAirSearchFailed) {
+            cancelBaritoneRoute("no_safe_route:" + reason);
+        } else {
+            baritone.getPathingBehavior().cancelEverything();
+            baritone.getInputOverrideHandler().clearAllKeys();
+        }
+        guardRouteIssued = false;
+        guardRouteDestination = null;
+        retreatRouteActive = false;
+        retreatRecoveryPending = retryRetreat;
+        // Never report a successful rescue while there is no confirmed route.
+    }
+
+    private void cancelBaritoneRoute(String reason) {
+        baritone.getPathingBehavior().cancelEverything();
+        baritone.getInputOverrideHandler().clearAllKeys();
+        LOG.info("MCAICORE route_cancelled reason={}", reason);
+    }
+
+    private boolean isSafeAnchor(BlockPos origin) {
+        if (client.level == null || client.player == null) return false;
+        return SafeAnchorPolicy.acceptable(new SafeAnchorPolicy.Probe() {
+            @Override public boolean loaded(int x, int y, int z) {
+                return client.level.hasChunkAt(new BlockPos(x, y, z));
+            }
+            @Override public boolean solidFloor(int x, int y, int z) {
+                BlockPos p = new BlockPos(x, y, z);
+                return !client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty();
+            }
+            @Override public boolean clearFeetAndHead(int x, int y, int z) {
+                BlockPos p = new BlockPos(x, y, z);
+                return client.level.getBlockState(p).isAir()
+                        && client.level.getBlockState(p.above()).isAir();
+            }
+            @Override public boolean hazardousFluidWithin(int x, int y, int z, int radius) {
+                for (int dx=-radius; dx<=radius; dx++)
+                    for (int dy=-1; dy<=1; dy++)
+                        for (int dz=-radius; dz<=radius; dz++) {
+                            BlockPos p = new BlockPos(x+dx, y+dy, z+dz);
+                            if (!client.level.hasChunkAt(p)) return true;
+                            if (client.level.getFluidState(p).is(FluidTags.LAVA)) return true;
+                        }
+                return false;
+            }
+            @Override public boolean hostileMobWithin(int x, int y, int z, int radius) {
+                AABB area = new AABB(x-radius,y-radius,z-radius,x+radius+1,y+radius+1,z+radius+1);
+                return !client.level.getEntitiesOfClass(Entity.class, area, e -> e instanceof Enemy).isEmpty();
+            }
+            @Override public boolean nearbyLedge(int x, int y, int z, int radius, int maxDrop) {
+                for (int dx=-radius; dx<=radius; dx++)
+                    for (int dz=-radius; dz<=radius; dz++) {
+                        BlockPos edge = new BlockPos(x+dx,y-1,z+dz);
+                        boolean hasFloor = false;
+                        for (int drop=0; drop<maxDrop; drop++) {
+                            BlockPos p = edge.below(drop);
+                            if (!client.level.hasChunkAt(p)) return true;
+                            if (!client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty()) {
+                                hasFloor = true;
+                                break;
+                            }
+                        }
+                        if (!hasFloor) return true;
+                    }
+                return false;
+            }
+        }, origin.getX(), origin.getY(), origin.getZ());
+    }
+
+    private static boolean[] hotbarFoodMask(net.minecraft.world.entity.player.Inventory inventory) {
+        int size = inventory.getSelectionSize();
+        boolean[] mask = new boolean[size];
+        for (int slot = 0; slot < size; slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            mask[slot] = !stack.isEmpty() && stack.get(DataComponents.FOOD) != null;
+        }
+        return mask;
+    }
+
+    private void attemptEatFromHotbar() {
+        if (client.player == null) return;
+        var inventory = client.player.getInventory();
+        int chosen = FabricAdapterPolicy.selectHotbarFoodSlot(hotbarFoodMask(inventory));
+        if (chosen == -1) {
+            releaseFoodUseKey();
+            return;
+        }
+        eatTicks++;
+        if (FabricAdapterPolicy.shouldAbortEat(eatTicks)) {
+            int timedOutTicks = eatTicks;
+            releaseFoodUseKey();
+            eatTimedOut = true;
+            lastFoodAtEatTimeout = client.player.getFoodData().getFoodLevel();
+            LOG.warn("MCAICORE eat_timeout ticks={} action=abort_eat", timedOutTicks);
+            return;
+        }
+        inventory.setSelectedSlot(chosen);
+        // Work-in-progress: server-side acceptance must be validated in game.
+        client.options.keyUse.setDown(true);
+        forcingFoodKey = true;
+    }
+
+    private void releaseFoodUseKey() {
+        if (forcingFoodKey) {
+            client.options.keyUse.setDown(false);
+            forcingFoodKey = false;
+        }
+        eatTicks = 0;
+    }
+
+    private void applySwimUpOverride(boolean active) {
+        if (active) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, true);
+        } else {
+            releaseSwimUpOverride();
+        }
+    }
+
+    private void releaseSwimUpOverride() {
+        if (seekAirEpisode.isSwimUpOverrideActive()) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, false);
+            seekAirEpisode.clearSwimUpOverride();
+        }
+    }
+
+    private boolean isGuiOpen() {
+        return client.gui != null && (client.gui.screen() != null || client.gui.overlay() != null);
+    }
+
+    private boolean isPlayerDeadOrRespawned() {
+        return client.player == null
+                || !client.player.isAlive()
+                || client.player.isDeadOrDying()
+                || (lastSeenPlayer != null && lastSeenPlayer != client.player);
+    }
+
+    private boolean isManualOverridePressed() {
+        if (client == null || client.options == null) return false;
+        return isPhysicalKeyDown(client.options.keyJump)
+                || isPhysicalKeyDown(client.options.keyUp)
+                || isPhysicalKeyDown(client.options.keyDown)
+                || isPhysicalKeyDown(client.options.keyLeft)
+                || isPhysicalKeyDown(client.options.keyRight);
+    }
+
+    private static boolean isPhysicalKeyDown(KeyMapping mapping) {
+        if (mapping == null) return false;
+        var bound = KeyMappingHelper.getBoundKeyOf(mapping);
+        if (bound == null || bound.equals(InputConstants.UNKNOWN)) return false;
+        return bound.getType() != InputConstants.Type.MOUSE
+                && InputConstants.isKeyDown(bound.getValue());
+    }
+}

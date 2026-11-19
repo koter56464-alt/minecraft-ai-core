@@ -1,0 +1,8 @@
+.gradle/
+build/
+**/build/
+**/.gradle/
+*.class
+*.tmp
+fabric/libs/*.jar
+!fabric/gradle/wrapper/gradle-wrapper.jar
