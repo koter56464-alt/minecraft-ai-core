@@ -2,6 +2,9 @@ package dev.mcaicore.fabric;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.event.events.ChatEvent;
+import baritone.api.event.listener.AbstractGameEventListener;
+import dev.mcaicore.ControlManager;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.GuardV1;
 import dev.mcaicore.InventoryProvenanceGate;
@@ -31,6 +34,12 @@ import dev.mcaicore.GuardPlan;
  * F6: start mock mining accounting (does NOT command Baritone to mine)
  * F7: save local home; F8: emergency stop; F9: local emergency reset; F10: local return home.
  * Exercises real tick and sensor plumbing on a throwaway test world.
+ *
+ * Stage C1: every control transition goes through {@link ControlManager}
+ * (HUMAN > GUARD > AGENT > BARITONE). F6 is an explicit agent acquire; F8 is a
+ * human STOP; F9 releases any human hold; physical movement keys while Baritone
+ * drives an agent task, or a Baritone #stop/#cancel/#forcecancel/#pause typed
+ * by the player, revoke the agent lease until F9 and a new F6 acquire.
  */
 public final class MinecraftAiCoreClient implements ClientModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
@@ -39,6 +48,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private BaritonePauseProcess pauseProcess;
     private FabricWorldPort world;
     private CoreEngine engine;
+    private ControlManager control;
+    private ControlManager.Authority previousOwner;
+    private ControlManager.HumanHold previousHold;
     private GuardV1 guard;
     private SessionContinuity session;
     private String worldIdentity;
@@ -112,10 +124,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     private void newSession(Minecraft client, String identity) {
+        if (control != null) stopFromClient("WORLD_SESSION_REPLACED");
         IntegratedServerProvenance.resetSession();
         pendingProofs.clear();
         pendingConsumptions.clear();
-        if (world != null) world.stopAllMovement();
         lastLevel = client.level;
         worldIdentity = identity;
         worldWasDisconnected = false;
@@ -125,9 +137,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (pauseProcess == null) {
             baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
             pauseProcess = new BaritonePauseProcess(baritone);
+            // Documented Baritone event-bus API, same thread as the chat input.
+            // Registered once; it only reads the message and never cancels it.
+            baritone.getGameEventHandler().registerEventListener(new AbstractGameEventListener() {
+                @Override public void onSendChatMessage(ChatEvent event) {
+                    onPlayerBaritoneChat(event.getMessage());
+                }
+            });
         }
         world = new FabricWorldPort(client, baritone, pauseProcess);
         engine = new CoreEngine(world);
+        control = new ControlManager(engine, world);
         guard = new GuardV1(engine, world);
         session = new SessionContinuity(engine, guard, world);
         attribution = new InventoryProvenanceGate(engine, world);
@@ -135,6 +155,38 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         previousPlan = null;
         previousStatus = null;
         previousEpoch = -1;
+        previousOwner = null;
+        previousHold = null;
+    }
+
+    /** Player-typed Baritone chat command: stop/cancel/forcecancel/pause revoke agent work. */
+    private void onPlayerBaritoneChat(String message) {
+        ControlManager cm = control;
+        if (cm == null || message == null) return;
+        String prefix;
+        try {
+            prefix = BaritoneAPI.getSettings().prefix.value;
+        } catch (RuntimeException ex) {
+            prefix = "#";
+        }
+        logTransition(cm.onHumanBaritoneCommand(message, prefix));
+    }
+
+    private static void logTransition(ControlManager.Transition t) {
+        if (t == null || t.kind() == ControlManager.TransitionKind.NOOP) return;
+        LOG.warn("MCAICORE control_transition kind={} from={} to={} controlEpoch={}->{} taskStopped={} reason={}",
+                t.kind(), t.from(), t.to(), t.epochBefore(), t.epochAfter(), t.taskStopped(), t.reason());
+    }
+
+    private void stopFromClient(String reason) {
+        control.runLocked(() -> {
+            var transition = control.humanStop(reason);
+            // An independent Baritone route may have started after the latch.
+            if (transition.kind() == ControlManager.TransitionKind.NOOP && world.isBaritoneDriving()) {
+                world.stopAllMovement();
+            }
+            logTransition(transition);
+        });
     }
 
     private void onTick(Minecraft client) {
@@ -151,7 +203,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                             engine.report().confirmedTargetCount());
                     world.clearLevelScopedState();
                 }
-                session.disconnectedTick();
+                control.runLocked(session::disconnectedTick);
             }
             worldWasDisconnected = true;
             lastLevel = null;
@@ -186,6 +238,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     engine.report().taskId(), engine.elapsedTicks());
             newSession(client, identity);
         }
+        // Stage C1: the whole connected tick is atomic with respect to the
+        // ControlManager monitor, so no command can interleave with a human or
+        // Guard transition, and CoreEngine is only mutated under that monitor.
+        control.runLocked(() -> connectedTick(client));
+    }
+
+    private void connectedTick(Minecraft client) {
         // InputConstants reads physical SDL keys. The fallback intentionally
         // preserves F8 even when a screen consumes regular KeyMapping clicks.
         boolean physicalEmergencyDown = InputConstants.isKeyDown(InputConstants.KEY_F8);
@@ -196,39 +255,54 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean setHomePressed = consumeAll(homeKey);
         boolean returnPressed = consumeAll(returnHomeKey);
         boolean startPressed = consumeAll(startKey);
-        // Emergency always takes precedence over all other local key actions.
-        if (stopPressed) engine.onLocalUserEmergencyStop();
-        else if (clearPressed) engine.onLocalUserClearEmergencyStop();
-        else if (engine.status() != CoreEngine.Status.EMERGENCY_STOPPED) {
-            if (setHomePressed) {
-                if (world.setHomeFromLocalUser()) LOG.info("MCAICORE local_home_recorded");
-                else LOG.warn("MCAICORE local_home_rejected");
+        // Human priority: F8 STOP > F9 release > physical takeover > other keys.
+        // All of them are evaluated BEFORE the Guard/engine tick of this frame.
+        if (stopPressed) stopFromClient("LOCAL_F8");
+        else if (clearPressed) logTransition(control.humanRelease("LOCAL_F9"));
+        else {
+            if (control.owner() == ControlManager.Authority.AGENT && world.isManualMovementTakeover()) {
+                logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
             }
-            if (returnPressed) world.requestLocalReturnHome();
-            if (startPressed) {
-                var startResult = engine.tryStartMining("minecraft:diamond", 10, 2400);
-                if (startResult.outcome() == CoreEngine.StartOutcome.ACCEPTED) {
-                    attribution.onTaskAccepted();
-                    // No path request here: this hotkey is a domain/safety test ONLY.
-                } else {
-                    LOG.warn("MCAICORE start_rejected outcome={} status={} controlEpoch={}",
-                            startResult.outcome(), engine.status(), engine.report().controlEpoch());
+            if (control.hold() != ControlManager.HumanHold.EMERGENCY_STOP) {
+                if (setHomePressed) {
+                    if (world.setHomeFromLocalUser()) LOG.info("MCAICORE local_home_recorded");
+                    else LOG.warn("MCAICORE local_home_rejected");
                 }
+                if (returnPressed) world.requestLocalReturnHome();
+                if (startPressed) {
+                    // F6 = explicit agent acquire: refused under any human hold
+                    // until F9, and under Guard ownership.
+                    var acquire = control.acquireMining("minecraft:diamond", 10, 2400);
+                    if (acquire.granted()) {
+                        attribution.onTaskAccepted();
+                        // No path request here: this hotkey is a domain/safety test ONLY.
+                    } else {
+                        LOG.warn("MCAICORE start_rejected outcome={} status={} controlEpoch={}",
+                                acquire.outcome(), engine.status(), engine.report().controlEpoch());
+                    }
+                }
+            } else if (startPressed) {
+                LOG.warn("MCAICORE start_rejected outcome=EMERGENCY_STOPPED status={} controlEpoch={}",
+                        engine.status(), engine.report().controlEpoch());
             }
-        } else if (startPressed) {
-            LOG.warn("MCAICORE start_rejected outcome=EMERGENCY_STOPPED status={} controlEpoch={}",
-                    engine.status(), engine.report().controlEpoch());
         }
         world.onConnectedTick();
         GuardPlan plan;
         try {
-            plan = session.connectedTick();
+            plan = control.tick(session::connectedTick);
         } catch (RuntimeException ex) {
-            engine.onLocalUserEmergencyStop();
-            world.stopAllMovement();
+            stopFromClient("SENSOR_CONTAINMENT");
             LOG.error("MCAICORE sensor_containment_emergency transition=fault->emergency latch={} trace={}",
                     guard.isSeekAirLatchActive(), world.recentTrace(8), ex);
             return;
+        }
+        var controlSnapshot = control.snapshot();
+        if (controlSnapshot.owner() != previousOwner || controlSnapshot.hold() != previousHold) {
+            LOG.info("MCAICORE control owner={} hold={} controlEpoch={} status={} guardMode={}",
+                    controlSnapshot.owner(), controlSnapshot.hold(), controlSnapshot.controlEpoch(),
+                    controlSnapshot.status(), controlSnapshot.guardMode());
+            previousOwner = controlSnapshot.owner();
+            previousHold = controlSnapshot.hold();
         }
         var report = engine.report();
         boolean planChanged = plan != previousPlan && !plan.equals(previousPlan);

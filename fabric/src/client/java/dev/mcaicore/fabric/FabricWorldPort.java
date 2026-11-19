@@ -692,6 +692,22 @@ public final class FabricWorldPort implements GuardPort {
         return client.gui != null && (client.gui.screen() != null || client.gui.overlay() != null);
     }
 
+    /**
+     * Stage C1 human-takeover sensor: physical movement keys are held while no
+     * screen/overlay consumes them. Reads physical key state, never Baritone's
+     * forced inputs, so the Guard's own swim-up override cannot trigger it.
+     */
+    public boolean isManualMovementTakeover() {
+        return !isGuiOpen() && isManualOverridePressed();
+    }
+
+    /** Stage C1: Baritone is actually moving the player (path or task process). Query only. */
+    public boolean isBaritoneDriving() {
+        return baritone.getPathingBehavior().isPathing()
+                || baritone.getMineProcess().isActive()
+                || baritone.getCustomGoalProcess().isActive();
+    }
+
     private boolean isPlayerDeadOrRespawned() {
         return client.player == null
                 || !client.player.isAlive()

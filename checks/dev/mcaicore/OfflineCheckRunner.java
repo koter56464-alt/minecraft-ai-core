@@ -9,7 +9,7 @@ public final class OfflineCheckRunner {
         boolean pending = Arrays.asList(args).contains("--include-pending");
         int passed = 0, failed = 0, disabled = 0;
         for (String name : List.of("dev.mcaicore.StageAExamTest",
-                "dev.mcaicore.Round2AttackTest", "dev.mcaicore.StageBContractTest", "dev.mcaicore.Round3AttackTest", "dev.mcaicore.Round5RegressionTest", "dev.mcaicore.Round5AttackTest", "dev.mcaicore.StageBStabilityTest", "dev.mcaicore.StageDPendingTest")) {
+                "dev.mcaicore.Round2AttackTest", "dev.mcaicore.StageBContractTest", "dev.mcaicore.Round3AttackTest", "dev.mcaicore.Round5RegressionTest", "dev.mcaicore.Round5AttackTest", "dev.mcaicore.StageBStabilityTest", "dev.mcaicore.StageC1ControlManagerTest", "dev.mcaicore.StageDPendingTest")) {
             Class<?> klass = Class.forName(name);
             Constructor<?> ctor = klass.getDeclaredConstructor();
             ctor.setAccessible(true);

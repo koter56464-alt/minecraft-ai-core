@@ -173,6 +173,40 @@ public final class CoreEngine {
         taskId = null;
     }
 
+    /**
+     * Stage C1 additive entry point, called ONLY by {@link ControlManager} under
+     * its monitor. Advances controlEpoch (the single epoch source) so that every
+     * previously issued Token becomes stale. A RUNNING task is stopped as BLOCKED
+     * with {@code reason}; a task parked behind the Guard is re-marked BLOCKED so
+     * that Guard release can never resume it. The Guard's own movement and an
+     * EMERGENCY_STOPPED latch are preserved.
+     *
+     * @return true if a running or Guard-parked task was revoked
+     */
+    public boolean revokeTaskControl(String reason) {
+        Objects.requireNonNull(reason, "reason");
+        epoch++;
+        if (guardMode == GuardMode.NONE) {
+            if (status != Status.RUNNING) return false;
+            status = Status.BLOCKED;
+            blockReason = reason;
+            world.stopTaskMovement();
+            return true;
+        }
+        if (preGuardStatus != Status.RUNNING) return false;
+        preGuardStatus = Status.BLOCKED;
+        blockReason = reason;
+        // SOFT_PAUSE only paused the task route: cancel it, or unpausing on Guard
+        // release would let the old task navigation continue. HARD_HANDOFF has
+        // already cancelled task movement and now runs the Guard's own route.
+        if (guardMode == GuardMode.SOFT_PAUSE) world.stopTaskMovement();
+        return true;
+    }
+
+    boolean hasRunningOrParkedTask() {
+        return guardMode == GuardMode.NONE ? status == Status.RUNNING : preGuardStatus == Status.RUNNING;
+    }
+
     public StopResult stopTask(Token token) {
         if (taskId == null) return StopResult.NO_ACTIVE_TASK;
         if (token == null || !taskId.equals(token.taskId()) || epoch != token.controlEpoch()) {
