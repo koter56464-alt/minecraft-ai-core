@@ -21,6 +21,8 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
@@ -73,6 +75,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         public int serverInventoryAfter() { return proof.serverInventoryAfter(); }
     }
     private long clientTicks;
+    private long guardTicks;
+    private long renderTicks;
+    private long worldJoinTick = -1;
+    private long firstInputTick = -1;
+    private long lastKeyEventTick = -1;
+    private boolean previousInputReady;
+    private boolean manualMovementWasDown;
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
     private GuardPlan previousPlan;
@@ -86,6 +95,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         emergencyKey = bind("emergency_stop", InputConstants.KEY_F8);
         clearEmergencyKey = bind("clear_emergency", InputConstants.KEY_F9);
         returnHomeKey = bind("return_home", InputConstants.KEY_F10);
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            worldJoinTick = clientTicks;
+            firstInputTick = -1;
+            lastKeyEventTick = -1;
+            previousInputReady = false;
+            manualMovementWasDown = false;
+            LOG.info("MCAICORE world_join worldJoinTick={} renderTick={} windowActive={}",
+                    worldJoinTick, renderTicks, client.isWindowActive());
+        });
+        LevelRenderEvents.END_MAIN.register(context -> renderTicks++);
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
             if (level == lastLevel && observedDrops != null) observedDrops.onEntityLoaded(entity);
@@ -255,12 +274,20 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean setHomePressed = consumeAll(homeKey);
         boolean returnPressed = consumeAll(returnHomeKey);
         boolean startPressed = consumeAll(startKey);
+        boolean manualMovementDown = world.isManualMovementTakeover();
+        boolean keyObserved = stopPressed || clearPressed || setHomePressed || returnPressed || startPressed
+                || (manualMovementDown && !manualMovementWasDown);
+        manualMovementWasDown = manualMovementDown;
+        boolean inputReady = client.isWindowActive() && !world.isGuiOpen();
+        boolean firstInputObserved = keyObserved && firstInputTick < 0;
+        if (firstInputObserved) firstInputTick = clientTicks;
+        if (keyObserved) lastKeyEventTick = clientTicks;
         // Human priority: F8 STOP > F9 release > physical takeover > other keys.
         // All of them are evaluated BEFORE the Guard/engine tick of this frame.
         if (stopPressed) stopFromClient("LOCAL_F8");
         else if (clearPressed) logTransition(control.humanRelease("LOCAL_F9"));
         else {
-            if (control.owner() == ControlManager.Authority.AGENT && world.isManualMovementTakeover()) {
+            if (control.owner() == ControlManager.Authority.AGENT && manualMovementDown) {
                 logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
             }
             if (control.hold() != ControlManager.HumanHold.EMERGENCY_STOP) {
@@ -289,6 +316,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         world.onConnectedTick();
         GuardPlan plan;
         try {
+            guardTicks++;
             plan = control.tick(session::connectedTick);
         } catch (RuntimeException ex) {
             stopFromClient("SENSOR_CONTAINMENT");
@@ -313,11 +341,23 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (planChanged || statusOrEpochChanged) {
                 LOG.info("MCAICORE guard_diag from={} to={} reason={} latch={} attempts={} {}",
                         previousPlan == null ? "NONE" : previousPlan.action(),
-                        plan.action(), plan.reason(),
-                        guard.isSeekAirLatchActive(),
-                        world.seekAirAttempts(), diag);
+                        plan.action(), plan.reason(), guard.isSeekAirLatchActive(), world.seekAirAttempts(), diag);
             }
         }
+        if (planChanged || statusOrEpochChanged || firstInputObserved || inputReady != previousInputReady) {
+            long inputLatencyTicks = firstInputTick < 0 || worldJoinTick < 0 ? -1 : firstInputTick - worldJoinTick;
+            boolean baritoneActive = world.isBaritoneDriving();
+            boolean agentTaskActive = controlSnapshot.agentLease() != null;
+            LOG.info("MCAICORE control_diag guardMode={} guardReason={} guardTick={} controlEpoch={} "
+                            + "inputReady={} inputLatencyTicks={} humanOverrideAvailable={} "
+                            + "baritoneActive={} agentTaskActive={} worldJoinTick={} firstInputTick={} "
+                            + "lastKeyEventTick={} clientTick={} renderTick={}",
+                    controlSnapshot.guardMode(), plan.reason(), guardTicks, report.controlEpoch(),
+                    inputReady, inputLatencyTicks, inputReady && agentTaskActive && baritoneActive,
+                    baritoneActive, agentTaskActive, worldJoinTick, firstInputTick,
+                    lastKeyEventTick, clientTicks, renderTicks);
+        }
+        previousInputReady = inputReady;
         if (planChanged) {
             LOG.info("MCAICORE guard_mode={} action={} reason={}",
                     plan.mode(), plan.action(), plan.reason());

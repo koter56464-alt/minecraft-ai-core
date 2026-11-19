@@ -16,6 +16,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
@@ -486,7 +487,7 @@ public final class FabricWorldPort implements GuardPort {
     private BlockPos findVerticalAscentTarget(BlockPos start) {
         if (client.level == null) return null;
         BlockPos curHead = start.above();
-        if (client.level.hasChunkAt(curHead)
+        if (isChunkLoaded(curHead)
                 && !client.level.getFluidState(curHead).is(FluidTags.LAVA)
                 && client.level.getBlockState(curHead).getCollisionShape(client.level, curHead).isEmpty()
                 && client.level.getFluidState(curHead).isEmpty()) {
@@ -495,7 +496,7 @@ public final class FabricWorldPort implements GuardPort {
         for (int dy = 1; dy <= 12; dy++) {
             BlockPos feet = start.above(dy);
             BlockPos head = feet.above();
-            if (!client.level.hasChunkAt(feet) || !client.level.hasChunkAt(head)) return null;
+            if (!isChunkLoaded(feet) || !isChunkLoaded(head)) return null;
             if (client.level.getFluidState(feet).is(FluidTags.LAVA)
                     || client.level.getFluidState(head).is(FluidTags.LAVA)) return null;
             if (!client.level.getBlockState(feet).getCollisionShape(client.level, feet).isEmpty()
@@ -519,9 +520,9 @@ public final class FabricWorldPort implements GuardPort {
                         BlockPos p = new BlockPos(c.x(), c.y(), c.z());
                         BlockPos head = p.above();
                         BlockPos below = p.below();
-                        boolean chunksLoaded = client.level.hasChunkAt(p)
-                                && client.level.hasChunkAt(head)
-                                && client.level.hasChunkAt(below);
+                        boolean chunksLoaded = isChunkLoaded(p)
+                                && isChunkLoaded(head)
+                                && isChunkLoaded(below);
                         if (!chunksLoaded) return false;
                         return FabricAdapterPolicy.isTraversableAirEscapeCell(
                                 true,
@@ -536,9 +537,9 @@ public final class FabricWorldPort implements GuardPort {
                         BlockPos feet = new BlockPos(c.x(), c.y(), c.z());
                         BlockPos head = feet.above();
                         BlockPos below = feet.below();
-                        boolean chunksLoaded = client.level.hasChunkAt(feet)
-                                && client.level.hasChunkAt(head)
-                                && client.level.hasChunkAt(below);
+                        boolean chunksLoaded = isChunkLoaded(feet)
+                                && isChunkLoaded(head)
+                                && isChunkLoaded(below);
                         if (!chunksLoaded) return false;
                         return FabricAdapterPolicy.isBreathableAirEscapeCell(
                                 true,
@@ -583,11 +584,16 @@ public final class FabricWorldPort implements GuardPort {
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
+    private boolean isChunkLoaded(BlockPos pos) {
+        return client.level.hasChunk(
+                SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
+    }
+
     private boolean isSafeAnchor(BlockPos origin) {
         if (client.level == null || client.player == null) return false;
         return SafeAnchorPolicy.acceptable(new SafeAnchorPolicy.Probe() {
             @Override public boolean loaded(int x, int y, int z) {
-                return client.level.hasChunkAt(new BlockPos(x, y, z));
+                return isChunkLoaded(new BlockPos(x, y, z));
             }
             @Override public boolean solidFloor(int x, int y, int z) {
                 BlockPos p = new BlockPos(x, y, z);
@@ -603,7 +609,7 @@ public final class FabricWorldPort implements GuardPort {
                     for (int dy=-1; dy<=1; dy++)
                         for (int dz=-radius; dz<=radius; dz++) {
                             BlockPos p = new BlockPos(x+dx, y+dy, z+dz);
-                            if (!client.level.hasChunkAt(p)) return true;
+                            if (!isChunkLoaded(p)) return true;
                             if (client.level.getFluidState(p).is(FluidTags.LAVA)) return true;
                         }
                 return false;
@@ -619,7 +625,7 @@ public final class FabricWorldPort implements GuardPort {
                         boolean hasFloor = false;
                         for (int drop=0; drop<maxDrop; drop++) {
                             BlockPos p = edge.below(drop);
-                            if (!client.level.hasChunkAt(p)) return true;
+                            if (!isChunkLoaded(p)) return true;
                             if (!client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty()) {
                                 hasFloor = true;
                                 break;
@@ -688,7 +694,7 @@ public final class FabricWorldPort implements GuardPort {
         }
     }
 
-    private boolean isGuiOpen() {
+    boolean isGuiOpen() {
         return client.gui != null && (client.gui.screen() != null || client.gui.overlay() != null);
     }
 
