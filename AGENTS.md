@@ -61,3 +61,153 @@
 - Не запускай повторно 100 успешных offline-тестов без обоснованной необходимости.
 - Группируй связанные команды и не генерируй длинные промежуточные рассуждения.
 - При ошибке локализуй её по фактам и классифицируй: инфраструктура | тестовый инструмент | Mixin | адаптер | домен | спецификация. Если правка разрешена мандатом — выполни минимальный фикс и целевую проверку.
+
+## Stage C Engineering Regulation (GATE_C1)
+
+### 1. Scope
+
+This regulation applies only to the local development branch `stage-c`.
+It replaces per-build token bureaucracy with an iterative engineering workflow,
+while preserving hard safety invariants and formal acceptance gates.
+
+### 2. Local development policy
+
+For local development on `stage-c`:
+
+- Local `gradlew build`, compile, test, and JUnit iterations are authorized
+  without issuing a UUID token for each run.
+- Local Minecraft development launches are authorized without artificial
+  per-day or per-session count limits.
+- Local development runs are not formal acceptance runs.
+- Formal acceptance runs remain governed by separate gates and budgets:
+  - `B09_NEXT_RUN`
+  - `WATCHDOG_RUNTIME`
+  - `LOGGING_PROBE`
+  - `STATIC_CLOSE`
+
+The following flags define the fast engineering mode:
+
+```text
+TOKEN_PER_LOCAL_BUILD=DISABLED
+TOKEN_PER_LOCAL_JUNIT=DISABLED
+LOCAL_DEV_RUN_LIMIT=DISABLED
+BUILD=LOCAL_STAGE_C_AUTHORIZED
+LOCAL_JUNIT=AUTHORIZED
+DEV_MINECRAFT_RUNS=LOCAL_AUTHORIZED
+```
+
+### 3. Non-negotiable safety invariants
+
+The following invariants must remain true for every Stage C change:
+
+1. Human priority.
+   A human player or operator must always have unconditional priority over
+   agent control and Baritone automation. Any agent action that prevents,
+   delays, or overrides human stop/cancel input is a defect.
+
+2. SurvivalGuard independence.
+   `SurvivalGuard` must operate on game ticks and must not depend on an LLM
+   response, network availability, or asynchronous orchestration state.
+   If the LLM is unavailable, slow, or returns an invalid command,
+   `SurvivalGuard` must still function.
+
+3. Control epoch monotonicity.
+   A stale asynchronous command must not resume control after `controlEpoch`
+   has changed. Every command must be validated against the current epoch
+   before execution.
+
+4. No unmanaged mcaicore threads.
+   `mcaicore` must not introduce unnamed or unmanaged threads.
+   Any new executor, HTTP client, scheduler, or LLM worker must use a named
+   `ThreadFactory` with prefix `mcaicore-*`, must have an explicit shutdown
+   path, and must be covered by shutdown/race tests.
+
+5. Baritone lifecycle boundary.
+   `mcaicore` may pause, resume, or query Baritone through explicit
+   integration boundaries only. `mcaicore` must not forcibly terminate
+   Baritone internal pools unless an explicit, version-compatible API exists
+   and the change is separately approved.
+
+6. Watchdog rule preservation.
+   `WATCHDOG_VERIFICATION_RULE_SB_RISK_02_V1` remains active.
+   Any residual non-daemon thread not covered by that rule is a failure.
+   The rule must be re-evaluated on any Baritone version change or any
+   introduction of threads into `mcaicore`.
+
+7. Mandatory tests.
+   Each Stage C substage must include:
+   - JUnit tests for normal behavior;
+   - JUnit tests for race conditions and stale commands;
+   - shutdown/cleanup tests where threading or async work is introduced;
+   - a real local in-game verification.
+
+### 4. Stage C substages
+
+Stage C is divided into:
+
+```text
+C1=ControlManager
+C2=SurvivalGuard
+C3=MineProcess/Baritone
+C4=LLM orchestration
+```
+
+C1 must establish control ownership, epoch validation, and command lifecycle.
+C2 must establish tick-based survival safety independent from LLM.
+C3 must integrate MineProcess/Baritone without violating Baritone lifecycle
+boundary or shutdown invariants.
+C4 may begin only after C1-C3 contracts are stable and approved.
+
+### 5. LLM / HTTP client requirements
+
+When C4 introduces an LLM or HTTP client:
+
+- The client must be explicitly closeable.
+- Pending requests must be cancellable on stop.
+- No LLM response may block client shutdown.
+- Executor threads must be named `mcaicore-*`.
+- Threads should be daemon by default unless a strict justification exists.
+- Any non-daemon thread requires separate arbiter approval.
+- API keys and secrets must never be committed.
+- Offline mode must be supported and tested.
+
+### 6. Review triggers
+
+The following events require immediate risk review:
+
+```text
+REVIEW_TRIGGER_1=BARITONE_VERSION_CHANGE
+REVIEW_TRIGGER_2=BARITONE_REPLACED_BY_OTHER_MOD
+REVIEW_TRIGGER_3=MCAICORE_INTRODUCES_THREADS
+REVIEW_TRIGGER_4=MCAICORE_INTRODUCES_EXECUTORS
+REVIEW_TRIGGER_5=MCAICORE_ADDS_SHUTDOWN_HOOKS
+REVIEW_TRIGGER_6=ALTERNATIVE_CLIENT_CLOSE_PATH_IS_TESTED
+REVIEW_TRIGGER_7=BARITONE_CACHE_SHUTDOWN_BEHAVIOR_IS_INVESTIGATED
+REVIEW_TRIGGER_8=UPSTREAM_ISSUE_PUBLISHED_OR_REJECTED
+```
+
+Additional Stage C triggers:
+
+```text
+REVIEW_TRIGGER_C1=CONTROL_AUTHORITY_MODEL_CHANGE
+REVIEW_TRIGGER_C2=SURVIVAL_GUARD_TICK_MODEL_CHANGE
+REVIEW_TRIGGER_C3=BARITONE_PAUSE_RESUME_MODEL_CHANGE
+REVIEW_TRIGGER_C4=LLM_ASYNC_COMMAND_MODEL_CHANGE
+```
+
+### 7. Arbiter role in Stage C
+
+Qwen arbitration in Stage C is not required for every local build or test.
+
+Qwen approval is required for:
+
+- new architectural contracts;
+- disputed safety risks;
+- introduction of new threads, executors, shutdown hooks, or network clients;
+- changes to human override priority;
+- changes to `SurvivalGuard` independence;
+- changes to Baritone lifecycle interaction;
+- final acceptance of each substage or Stage C as a whole.
+
+Local iterative builds, unit tests, and ordinary development launches do not
+require per-run arbitration.
