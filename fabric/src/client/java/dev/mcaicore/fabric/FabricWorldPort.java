@@ -5,12 +5,14 @@ import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.utils.input.Input;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcaicore.AirEscapePlanner;
+import dev.mcaicore.CoreEngine.GuardMode;
 import dev.mcaicore.FabricAdapterPolicy;
 import dev.mcaicore.SafeAnchorPolicy;
 import dev.mcaicore.GuardPlan;
 import dev.mcaicore.GuardRoutePolicy;
 import dev.mcaicore.GuardPort;
 import dev.mcaicore.SafetyReading;
+import dev.mcaicore.SurvivalGuard;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -121,6 +123,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     public int seekAirAttempts() { return seekAirEpisode.attempts(); }
+    public boolean isGuardRouteIssued() { return guardRouteIssued; }
     public java.util.List<String> recentTrace(int maxCount) { return diagnosticTrace.recent(maxCount); }
 
     /** Records a bounded diagnostic snapshot for offline replay (no unbounded per-tick logging). */
@@ -233,6 +236,19 @@ public final class FabricWorldPort implements GuardPort {
                 verifiedHome, atHome, safeAnchor != null || verifiedHome);
     }
 
+    public SurvivalGuard.Reading readSurvival() {
+        SafetyReading safety = readSafety();
+        if (!safety.connected()) return new SurvivalGuard.Reading(safety, false, false, 0, false);
+        var player = client.player;
+        ItemStack tool = player.getMainHandItem();
+        boolean mining = baritone.getMineProcess().isActive()
+                || (client.gameMode != null && client.gameMode.isDestroying());
+        boolean criticalTool = mining && tool.isDamageableItem()
+                && tool.getMaxDamage() - tool.getDamageValue() <= 2;
+        return new SurvivalGuard.Reading(safety, player.isOnFire(),
+                player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool);
+    }
+
     @Override public void setSafetyRestored(boolean restored) { safetyRestored = restored; }
     @Override public boolean isGuardSafetyRestored() {
         // Two safe sensor readings alone do not finish a HARD retreat halfway
@@ -264,16 +280,18 @@ public final class FabricWorldPort implements GuardPort {
                 rescueRouteActive = false;
             }
         }
-        boolean keepRetreat = GuardRoutePolicy.preserveActiveRetreat(
+        boolean survivalGuard = plan.mode() == GuardMode.ACTIVE || next.mode() == GuardMode.ACTIVE;
+        boolean keepRetreat = !survivalGuard && GuardRoutePolicy.preserveActiveRetreat(
                 retreatRouteActive, next, guardRouteIssued,
                 reachedGuardRouteDestination(),
                 guardRouteDestination != null && isSafeAnchor(guardRouteDestination));
-        boolean keepRescue = !safetyRestored && GuardRoutePolicy.preserveActiveRescue(
+        boolean keepRescue = !survivalGuard && !safetyRestored && GuardRoutePolicy.preserveActiveRescue(
                 rescueRouteActive, next, guardRouteIssued, reachedGuardRouteDestination());
         if (!keepRetreat && !keepRescue && (plan.action() != next.action()
                 || (retreatRouteActive && next.action() != GuardPlan.Action.NONE))) {
             if (guardRouteIssued) {
-                cancelBaritoneRoute("guard_plan_changed");
+                if (survivalGuard) cancelBaritoneRouteImmediately("guard_plan_changed");
+                else cancelBaritoneRoute("guard_plan_changed");
             }
             guardRouteIssued = false;
             guardRouteDestination = null;
@@ -285,13 +303,18 @@ public final class FabricWorldPort implements GuardPort {
             lastDistanceToTargetSqr = Double.MAX_VALUE;
             releaseFoodUseKey();
         }
-        if (next.mode() == dev.mcaicore.CoreEngine.GuardMode.HARD_HANDOFF) {
+        if (next.mode() == GuardMode.HARD_HANDOFF) {
             releaseFoodUseKey();
         }
         // Always update plan, including intermediate SOFT_PAUSE and SAFE.
         // A hard rescue route may continue while this field is Action.NONE.
         plan = next;
-        if (keepRetreat || keepRescue || next.mode() != dev.mcaicore.CoreEngine.GuardMode.SOFT_PAUSE) {
+        if (next.action() == GuardPlan.Action.RETURN_HOME) returnRequested = true;
+        if (next.mode() == GuardMode.ACTIVE
+                && next.action() == GuardPlan.Action.HALT_AND_ALERT) {
+            LOG.warn("MCAICORE guard_unresolved reason={}", next.reason());
+        }
+        if (keepRetreat || keepRescue || next.mode() != GuardMode.SOFT_PAUSE) {
             pause.setPaused(false);
         }
     }
@@ -338,7 +361,7 @@ public final class FabricWorldPort implements GuardPort {
         releaseSwimUpOverride();
         releaseFoodUseKey();
         pause.setPaused(false);
-        cancelBaritoneRoute("stop_all_movement");
+        cancelBaritoneRouteImmediately("stop_all_movement");
         guardRouteIssued = false;
         retreatRouteActive = false;
         rescueRouteActive = false;
@@ -381,10 +404,18 @@ public final class FabricWorldPort implements GuardPort {
             case NONE -> releaseFoodUseKey();
             case HALT_AND_ALERT -> {
                 releaseFoodUseKey();
-                baritone.getInputOverrideHandler().clearAllKeys();
+                if (plan.mode() != GuardMode.ACTIVE) {
+                    baritone.getInputOverrideHandler().clearAllKeys();
+                }
+            }
+            case PROTECT_TOOL -> {
+                if (client.gameMode != null && client.gameMode.isDestroying()) {
+                    client.gameMode.stopDestroyBlock();
+                }
             }
             case EAT_FOOD -> attemptEatFromHotbar();
-            case RETREAT_TO_SAFE_ANCHOR -> {
+            case RETREAT_TO_SAFE_ANCHOR, ESCAPE_LAVA, RETREAT -> {
+                if (plan.mode() == GuardMode.ACTIVE && airSearchFailed) break;
                 BlockPos preferred = verifiedRetreatAnchor();
                 if (preferred != null) requestGuardRoute(preferred);
                 else alertNoSafeRoute("no verified safe retreat anchor");
@@ -396,6 +427,7 @@ public final class FabricWorldPort implements GuardPort {
                 } else alertNoSafeRoute("home is absent or unsafe");
             }
             case SEEK_AIR -> {
+                if (plan.mode() == GuardMode.ACTIVE && airSearchFailed) break;
                 BlockPos curPos = client.player.blockPosition();
                 int curAir = FabricAdapterPolicy.sanitizeAir(client.player.getAirSupply());
                 boolean submerged = client.player.isEyeInFluid(FluidTags.WATER);
@@ -475,8 +507,10 @@ public final class FabricWorldPort implements GuardPort {
         guardRouteDestination = destination.immutable();
         lastDistanceToTargetSqr = client.player != null
                 ? client.player.blockPosition().distSqr(guardRouteDestination) : Double.MAX_VALUE;
-        retreatRouteActive = plan.action() == GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR
-                || retreatRecoveryPending;
+        retreatRouteActive = switch (plan.action()) {
+            case RETREAT_TO_SAFE_ANCHOR, ESCAPE_LAVA, RETREAT -> true;
+            default -> retreatRecoveryPending;
+        };
         rescueRouteActive = plan.action() == GuardPlan.Action.SEEK_AIR;
         retreatRecoveryPending = false;
         guardRouteIssued = true;
@@ -562,12 +596,15 @@ public final class FabricWorldPort implements GuardPort {
             LOG.error("MCAICORE guard_unresolved reason={} recent_trace={}",
                     reason, diagnosticTrace.recent(6));
         }
-        boolean retryRetreat = retreatRouteActive || retreatRecoveryPending
-                || plan.action() == GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR;
+        boolean survivalGuard = plan.mode() == GuardMode.ACTIVE;
+        boolean retryRetreat = !survivalGuard
+                && (retreatRouteActive || retreatRecoveryPending
+                    || plan.action() == GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR);
         airSearchFailed = true;
         if (guardRouteIssued || !wasAirSearchFailed) {
-            cancelBaritoneRoute("no_safe_route:" + reason);
-        } else {
+            if (survivalGuard) cancelBaritoneRouteImmediately("no_safe_route:" + reason);
+            else cancelBaritoneRoute("no_safe_route:" + reason);
+        } else if (!survivalGuard) {
             baritone.getPathingBehavior().cancelEverything();
             baritone.getInputOverrideHandler().clearAllKeys();
         }
@@ -580,6 +617,13 @@ public final class FabricWorldPort implements GuardPort {
 
     private void cancelBaritoneRoute(String reason) {
         baritone.getPathingBehavior().cancelEverything();
+        baritone.getInputOverrideHandler().clearAllKeys();
+        LOG.info("MCAICORE route_cancelled reason={}", reason);
+    }
+
+    private void cancelBaritoneRouteImmediately(String reason) {
+        var pathing = baritone.getPathingBehavior();
+        if (!pathing.cancelEverything()) pathing.forceCancel();
         baritone.getInputOverrideHandler().clearAllKeys();
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }

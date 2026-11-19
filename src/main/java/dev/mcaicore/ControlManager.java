@@ -52,7 +52,8 @@ public final class ControlManager {
     public enum ReleaseOutcome { RELEASED, NOT_HELD, STALE_EPOCH, FOREIGN_SESSION }
 
     public enum TransitionKind {
-        HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, HUMAN_RELEASE, AGENT_RELEASE, NOOP
+        HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, HUMAN_RELEASE, AGENT_RELEASE,
+        GUARD_REVOKE, GUARD_ACQUIRE, GUARD_RELEASE, NOOP
     }
 
     /** Control lease handed to the agent/orchestrator. Bound to one manager instance. */
@@ -238,6 +239,8 @@ public final class ControlManager {
             try {
                 if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
                     engine.onLocalUserClearEmergencyStop();
+                } else if (engine.guardMode() == CoreEngine.GuardMode.OVERRIDDEN) {
+                    engine.clearSurvivalOverride();
                 } else {
                     engine.revokeTaskControl("HUMAN_RELEASED");
                 }
@@ -276,13 +279,14 @@ public final class ControlManager {
     }
 
     /**
-     * Per-tick physical input policy. Manual movement input only revokes the
-     * agent while the agent owns control AND Baritone is actually driving the
-     * player; plain manual play next to a passive task is not a takeover.
+     * Physical input overrides an active SurvivalGuard, or an agent while
+     * Baritone is driving. A passive accounting task allows manual play.
      */
     public Transition onHumanInput(boolean manualMovementInput, boolean baritoneDriving) {
         synchronized (lock) {
-            if (manualMovementInput && baritoneDriving && ownerLocked() == Authority.AGENT) {
+            Authority owner = ownerLocked();
+            if (manualMovementInput && ((baritoneDriving && owner == Authority.AGENT)
+                    || (owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE))) {
                 return humanOverride("HUMAN_MANUAL_INPUT");
             }
             return noopLocked("NO_TAKEOVER");
@@ -298,11 +302,47 @@ public final class ControlManager {
         String verb = baritoneCancelVerb(message, prefix);
         synchronized (lock) {
             if (verb == null) return noopLocked("NOT_A_CANCEL_COMMAND");
-            if (!engine.hasRunningOrParkedTask()) {
+            if (!engine.hasRunningOrParkedTask() && engine.guardMode() != CoreEngine.GuardMode.ACTIVE) {
                 return noopLocked("NO_AGENT_WORK");
             }
             return humanCancel("HUMAN_BARITONE_" + verb.toUpperCase(Locale.ROOT));
         }
+    }
+
+    Transition acquireSurvivalGuard(String reason) {
+        synchronized (lock) {
+            Authority from = ownerLocked();
+            if (from == Authority.GUARD || from == Authority.HUMAN) return noopLocked(reason);
+            long before = epochLocked();
+            boolean hadTask = from == Authority.AGENT;
+            try {
+                engine.acquireSurvivalGuard(reason);
+            } finally {
+                reconcileLocked();
+            }
+            return new Transition(hadTask ? TransitionKind.GUARD_REVOKE : TransitionKind.GUARD_ACQUIRE,
+                    from, Authority.GUARD, before, epochLocked(), hadTask, reason);
+        }
+    }
+
+    Transition releaseSurvivalGuard(String reason) {
+        synchronized (lock) {
+            if (engine.guardMode() != CoreEngine.GuardMode.ACTIVE) return noopLocked(reason);
+            long before = epochLocked();
+            engine.releaseSurvivalGuard(false, reason);
+            return new Transition(TransitionKind.GUARD_RELEASE, Authority.GUARD, Authority.NONE,
+                    before, epochLocked(), false, reason);
+        }
+    }
+
+    void worldDisconnected() {
+        runLocked(() -> {
+            if (engine.guardMode() == CoreEngine.GuardMode.ACTIVE) {
+                releaseSurvivalGuard("WORLD_DISCONNECTED");
+            } else if (engine.hasRunningOrParkedTask()) {
+                engine.revokeTaskControl("WORLD_DISCONNECTED");
+            }
+        });
     }
 
     /** Returns the cancel verb (lower case) if {@code message} is a Baritone cancel command. */
@@ -370,7 +410,12 @@ public final class ControlManager {
             boolean stopped;
             try {
                 if (hold != HumanHold.EMERGENCY_STOP) hold = HumanHold.CANCELLED;
-                stopped = engine.revokeTaskControl(reason);
+                if (engine.guardMode() == CoreEngine.GuardMode.ACTIVE) {
+                    engine.releaseSurvivalGuard(true, reason);
+                    stopped = false;
+                } else {
+                    stopped = engine.revokeTaskControl(reason);
+                }
                 if (!stopped && engine.guardMode() == CoreEngine.GuardMode.NONE
                         && engine.status() != CoreEngine.Status.EMERGENCY_STOPPED) {
                     // Guarantee a physical stop even if no engine task was live.

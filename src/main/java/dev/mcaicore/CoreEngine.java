@@ -9,13 +9,14 @@ import java.util.UUID;
 public final class CoreEngine {
     public enum Status {
         IDLE, RUNNING, GUARD_PAUSED, GUARD_HANDOFF,
-        COMPLETED, TIMEOUT_STOPPED, BLOCKED, EMERGENCY_STOPPED
+        COMPLETED, TIMEOUT_STOPPED, BLOCKED, EMERGENCY_STOPPED,
+        GUARD_ACTIVE, AWAITING_EXPLICIT_COMMAND
     }
     public enum StopResult {
         ACCEPTED, STALE_COMMAND, GUARD_OWNS_CONTROL, NO_ACTIVE_TASK
     }
     public enum StartOutcome { ACCEPTED, BUSY }
-    public enum GuardMode { NONE, SOFT_PAUSE, HARD_HANDOFF }
+    public enum GuardMode { NONE, SOFT_PAUSE, HARD_HANDOFF, ACTIVE, OVERRIDDEN }
     public record Token(UUID taskId, long controlEpoch) { }
     public record StartResult(StartOutcome outcome, Token token, Status status) { }
     public record TaskReport(UUID taskId, Status status, String targetItem,
@@ -95,6 +96,7 @@ public final class CoreEngine {
     }
 
     public void tick() {
+        if (guardMode == GuardMode.ACTIVE || guardMode == GuardMode.OVERRIDDEN) return;
         if (guardMode != GuardMode.NONE) {
             world.performGuardStep();
             if (world.isGuardSafetyRestored()) releaseGuardAfterRevalidation();
@@ -158,7 +160,8 @@ public final class CoreEngine {
      */
     public void onLocalUserEmergencyStop() {
         epoch++;
-        guardMode = GuardMode.NONE;
+        guardMode = guardMode == GuardMode.ACTIVE || guardMode == GuardMode.OVERRIDDEN
+                ? GuardMode.OVERRIDDEN : GuardMode.NONE;
         status = Status.EMERGENCY_STOPPED;
         blockReason = "USER_EMERGENCY_STOP";
         world.stopAllMovement();
@@ -168,6 +171,7 @@ public final class CoreEngine {
     public void onLocalUserClearEmergencyStop() {
         if (status != Status.EMERGENCY_STOPPED) return;
         epoch++;
+        guardMode = GuardMode.NONE;
         status = Status.IDLE;
         blockReason = null;
         taskId = null;
@@ -207,6 +211,31 @@ public final class CoreEngine {
         return guardMode == GuardMode.NONE ? status == Status.RUNNING : preGuardStatus == Status.RUNNING;
     }
 
+    void acquireSurvivalGuard(String reason) {
+        epoch++;
+        taskId = null;
+        preGuardStatus = Status.IDLE;
+        guardMode = GuardMode.ACTIVE;
+        status = Status.GUARD_ACTIVE;
+        blockReason = reason;
+        world.stopAllMovement();
+    }
+
+    void releaseSurvivalGuard(boolean humanOverride, String reason) {
+        epoch++;
+        guardMode = humanOverride ? GuardMode.OVERRIDDEN : GuardMode.NONE;
+        status = humanOverride ? Status.BLOCKED : Status.AWAITING_EXPLICIT_COMMAND;
+        blockReason = humanOverride ? reason : null;
+        world.stopAllMovement();
+    }
+
+    void clearSurvivalOverride() {
+        epoch++;
+        guardMode = GuardMode.NONE;
+        status = Status.AWAITING_EXPLICIT_COMMAND;
+        blockReason = null;
+    }
+
     public StopResult stopTask(Token token) {
         if (taskId == null) return StopResult.NO_ACTIVE_TASK;
         if (token == null || !taskId.equals(token.taskId()) || epoch != token.controlEpoch()) {
@@ -234,6 +263,8 @@ public final class CoreEngine {
     public String blockReason() { return blockReason; }
     public int confirmedMined(String itemId) { return confirmedMined.getOrDefault(itemId, 0); }
     public int elapsedTicks() { return elapsedTicks; }
-    public boolean guardOwnsControl() { return guardMode == GuardMode.HARD_HANDOFF; }
+    public boolean guardOwnsControl() {
+        return guardMode == GuardMode.HARD_HANDOFF || guardMode == GuardMode.ACTIVE;
+    }
     public GuardMode guardMode() { return guardMode; }
 }
