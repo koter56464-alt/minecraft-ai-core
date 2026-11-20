@@ -1,0 +1,503 @@
+package dev.mcaicore;
+
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import static dev.mcaicore.CoreEngine.Rejection.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StageC3ExternalTaskTest {
+    @Test
+    void validatesSessionEpochCommandOwnerStatusWorldInputAndTaskInOrder() {
+        var f = new Fixture();
+        f.observe(ready(false, true, true));
+        assertRejection(REJECTED_SESSION_MISMATCH, false, f.engine.startExternalTask(
+                "other", -1, null, null, "minecraft:air", 0, 0));
+        assertRejection(REJECTED_STALE_EPOCH, false, f.engine.startExternalTask(
+                "world", -1, null, null, "minecraft:air", 0, 0));
+        f.control.humanStop("F8");
+        assertRejection(REJECTED_INVALID_PARAMS, false, f.start(null, null, "minecraft:air", 0, 0));
+        assertRejection(REJECTED_WRONG_OWNER, false, f.start("start", null, "minecraft:air", 0, 0));
+        f.control.humanRelease("F9");
+        assertRejection(REJECTED_NOT_READY, true, f.start("start", null, "minecraft:air", 0, 0));
+        f.ready();
+        assertRejection(REJECTED_HUMAN_INPUT_ACTIVE, true, f.start("start", null, "minecraft:air", 0, 0));
+        f.observe(ready(false, false, true));
+        long epoch = f.epoch();
+        assertRejection(REJECTED_NOT_READY, true, f.start("start", null, "minecraft:air", 0, 0));
+        assertEquals(epoch, f.epoch());
+        assertEquals(ControlOwner.NONE, f.snapshot().owner());
+        f.observe(ready(false, false, false));
+        assertRejection(REJECTED_INVALID_PARAMS, false, f.start("start", " ", "minecraft:air", 0, 0));
+        assertRejection(REJECTED_INVALID_PARAMS, false, f.start("start", "task", "minecraft:air", 0, 1));
+        assertEquals(0, f.blockLookups);
+        assertTrue(f.start("start", "task", "minecraft:stone", 1, 64).accepted());
+        assertEquals("minecraft:stone", f.nav.block);
+        assertEquals(64, f.nav.radius);
+        assertEquals(CoreEngine.Status.PLANNING, f.snapshot().status());
+        assertEquals(ControlOwner.AGENT, f.snapshot().owner());
+        assertEquals(epoch + 1, f.epoch());
+        assertRejection(REJECTED_WRONG_OWNER, false, f.start("other"));
+    }
+
+    @Test
+    void rejectsNeutralNonStartStatusBeforeReadiness() {
+        var f = new Fixture();
+        f.engine.startMining("minecraft:stone", 1, 1);
+        f.engine.tick();
+        assertEquals(CoreEngine.Status.TIMEOUT_STOPPED, f.snapshot().status());
+        assertRejection(REJECTED_NOT_READY, true, f.start("x"));
+    }
+
+    @Test
+    void validatesTargetCountRadiusAndAirOrUnbreakableBlocks() {
+        var f = new Fixture();
+        f.ready();
+        for (int value : new int[] {0, 65}) {
+            assertRejection(REJECTED_INVALID_PARAMS, false, f.start("x", "x", "minecraft:stone", value, 1));
+            assertRejection(REJECTED_INVALID_PARAMS, false, f.start("x", "x", "minecraft:stone", 1, value));
+        }
+        for (String target : new String[] {"minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+                "mod:air", "minecraft:bedrock", "unknown", ""}) {
+            assertRejection(REJECTED_INVALID_TARGET, false, f.start("x", "x", target, 1, 1));
+        }
+        assertEquals(0, f.nav.starts);
+        assertTrue(f.start("x", "x", "minecraft:stone", 64, 1).accepted());
+        assertEquals(Integer.valueOf(64), f.snapshot().targetCount());
+    }
+
+    @Test
+    void renewOwnsTheOnlyCommandCacheAndChecksReadinessBeforeTask() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        long epoch = f.epoch();
+        f.observe(ready(true, true, false));
+        assertRejection(REJECTED_NOT_READY, true, f.renew("same", "wrong"));
+        f.observe(ready(false, true, false));
+        assertRejection(REJECTED_HUMAN_INPUT_ACTIVE, false, f.renew("same", "wrong"));
+        f.observe(ready(false, false, false));
+        assertRejection(REJECTED_TASK_MISMATCH, false, f.renew("same", " "));
+        assertRejection(REJECTED_TASK_MISMATCH, false, f.renew("same", "wrong"));
+        assertTrue(f.renew("same", "task").accepted());
+        assertEquals(Long.valueOf(600), f.snapshot().leaseExpiresInTicks());
+        assertEquals(epoch, f.epoch());
+        assertEquals(ControlOwner.AGENT, f.snapshot().owner());
+        assertRejection(REJECTED_SESSION_MISMATCH, false,
+                f.engine.renewExternalTask("other", epoch - 1, "same", "task"));
+        assertRejection(REJECTED_STALE_EPOCH, false,
+                f.engine.renewExternalTask("world", epoch - 1, "same", "task"));
+        f.observe(ready(true, true, false));
+        assertRejection(REJECTED_DUPLICATE_COMMAND, false, f.renew("same", "wrong"));
+        assertEquals(epoch, f.epoch());
+        assertRejection(REJECTED_TASK_MISMATCH, false, f.stop("same", "wrong"));
+        assertTrue(f.stop("same", "task").accepted());
+        assertEquals(TaskOutcome.CANCELLED_BY_STOP, f.snapshot().lastTaskOutcome());
+        assertEquals("local stop", f.snapshot().lastTaskReason());
+        assertEquals(CoreEngine.Status.IDLE, f.snapshot().status());
+        assertEquals(ControlOwner.NONE, f.snapshot().owner());
+        assertEquals(epoch + 1, f.epoch());
+        assertEquals(1, f.nav.cancels);
+        assertNull(f.snapshot().leaseExpiresInTicks());
+        f.observe(ready(false, false, false));
+        f.accept("next");
+        assertTrue(f.renew("same", "next").accepted());
+    }
+
+    @Test
+    void renewItselfExpiresAtBoundaryAndF9AcknowledgesAwaiting() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        long epoch = f.epoch();
+        for (int i = 0; i < CoreEngine.LEASE_TICKS; i++) f.observe(ready(false, false, false));
+        assertRejection(REJECTED_TASK_MISMATCH, false, f.renew("renew", null));
+        assertEquals(epoch, f.epoch());
+        assertRejection(REJECTED_LEASE_EXPIRED, false, f.renew("renew", "task"));
+        assertEquals(TaskOutcome.TASK_LEASE_EXPIRED, f.snapshot().lastTaskOutcome());
+        assertEquals(ControlOwner.NONE, f.snapshot().owner());
+        assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.snapshot().status());
+        assertEquals(epoch + 1, f.epoch());
+        assertEquals(1, f.nav.cancels);
+        f.engine.tickExternalTask(null);
+        assertFalse(f.engine.finishExternalTask("task", epoch, TaskOutcome.PATH_FAILED, "delayed"));
+        assertEquals(epoch + 1, f.epoch());
+        assertEquals(CoreEngine.Status.IDLE, f.afterF9().status());
+        assertEquals(epoch + 2, f.epoch());
+        assertEquals(ControlManager.TransitionKind.NOOP, f.control.humanRelease("F9").kind());
+    }
+
+    @Test
+    void tickExpiresLeaseAndAwaitingAllowsASeparateExplicitStart() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        for (int i = 0; i < CoreEngine.LEASE_TICKS; i++) f.observe(ready(false, false, false));
+        f.engine.tickExternalTask(null);
+        assertEquals(TaskOutcome.TASK_LEASE_EXPIRED, f.snapshot().lastTaskOutcome());
+        f.accept("task2");
+        assertEquals(CoreEngine.Status.PLANNING, f.snapshot().status());
+        assertEquals("task2", f.snapshot().activeTaskId());
+    }
+
+    @Test
+    void taskRingKeepsMostRecent64AcceptedIdsAndIgnoresRejections() {
+        var f = new Fixture();
+        f.ready();
+        for (int i = 0; i < 64; i++) {
+            f.accept("t" + i);
+            assertTrue(f.stop("same", "t" + i).accepted());
+        }
+        for (int i = 0; i < 64; i++) {
+            assertRejection(REJECTED_DUPLICATE_TASK_ID, false, f.start("t" + i));
+        }
+        assertRejection(REJECTED_INVALID_TARGET, false, f.start("x", "t64", "nope", 1, 1));
+        f.accept("t64");
+        assertTrue(f.stop("same", "t64").accepted());
+        assertRejection(REJECTED_DUPLICATE_TASK_ID, false, f.start("t1"));
+        f.accept("t0");
+    }
+
+    @Test
+    void activeWorldClockFreezesAndNewSessionClearsAllHistory() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("reusable");
+        assertTrue(f.renew("renew", "reusable").accepted());
+        long tick = f.snapshot().activeWorldTick();
+        for (int i = 0; i < 700; i++) f.tick(ready(true, false, false), null);
+        assertEquals(tick, f.snapshot().activeWorldTick());
+        assertEquals(Long.valueOf(600), f.snapshot().leaseExpiresInTicks());
+        f.observe(CoreEngine.WorldTick.NOT_IN_WORLD);
+        assertEquals(TaskOutcome.CANCELLED_BY_DISCONNECT, f.snapshot().lastTaskOutcome());
+        assertEquals(CoreEngine.Status.IDLE, f.snapshot().status());
+        assertEquals(1, f.nav.cancels);
+        assertEquals(tick, f.snapshot().activeWorldTick());
+        f.session = "new";
+        f.observe(ready(false, false, false));
+        var s = f.snapshot();
+        assertEquals(0L, s.activeWorldTick());
+        assertNull(s.lastTaskId());
+        assertNull(s.lastTaskOutcome());
+        assertNull(s.lastTaskReason());
+        assertNull(s.lastTaskMined());
+        assertNull(s.lastTaskConfirmedDelta());
+        assertNull(s.activeTaskId());
+        assertNull(s.targetBlockId());
+        assertNull(s.targetCount());
+        assertNull(s.maxRadius());
+        assertNull(s.minedCount());
+        assertNull(s.leaseExpiresInTicks());
+        assertFalse(s.inputReady());
+        f.ready();
+        f.accept("reusable");
+        assertTrue(f.renew("renew", "reusable").accepted());
+    }
+
+    @Test
+    void bootstrapUsesTwentyUnpausedTicksAndAllReadinessSignals() {
+        var f = new Fixture();
+        for (int i = 0; i < 19; i++) f.observe(ready(false, false, false));
+        for (int i = 0; i < 10; i++) f.observe(ready(true, false, false));
+        assertEquals(19L, f.snapshot().activeWorldTick());
+        assertFalse(f.snapshot().inputReady());
+        for (int unavailable = 0; unavailable < 4; unavailable++) {
+            f.observe(new CoreEngine.WorldTick(true, false, unavailable != 0, unavailable != 1,
+                    unavailable != 2, unavailable != 3, false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+            assertFalse(f.snapshot().inputReady());
+            assertRejection(REJECTED_NOT_READY, true, f.start("t"));
+        }
+        f.observe(ready(false, false, false));
+        assertTrue(f.snapshot().inputReady());
+    }
+
+    @Test
+    void allThirteenTerminalOutcomesCancelExactlyOnceAndAreFencedByEpoch() {
+        assertEquals(13, TaskOutcome.values().length);
+        for (TaskOutcome outcome : TaskOutcome.values()) {
+            var f = new Fixture();
+            f.ready();
+            f.accept("task");
+            long epoch = f.epoch();
+            assertFalse(f.engine.finishExternalTask("other", epoch, outcome, "wrong id"));
+            assertFalse(f.engine.finishExternalTask("task", epoch - 1, outcome, "wrong epoch"));
+            assertTrue(f.engine.finishExternalTask("task", epoch, outcome, "event"));
+            assertFalse(f.engine.finishExternalTask("task", epoch, outcome, "duplicate"));
+            assertFalse(f.engine.finishExternalTask("task", f.epoch(), outcome, "duplicate current"));
+            assertEquals(outcome, f.snapshot().lastTaskOutcome());
+            assertEquals("task", f.snapshot().lastTaskId());
+            assertEquals(Integer.valueOf(0), f.snapshot().lastTaskMined());
+            assertEquals(Integer.valueOf(0), f.snapshot().lastTaskConfirmedDelta());
+            assertEquals("event", f.snapshot().lastTaskReason());
+            assertEquals(epoch + 1, f.epoch());
+            assertEquals(1, f.nav.cancels);
+            assertNull(f.engine.currentToken());
+            assertNull(f.snapshot().leaseExpiresInTicks());
+            switch (outcome) {
+                case CANCELLED_BY_GUARD -> {
+                    assertEquals(ControlOwner.GUARD, f.snapshot().owner());
+                    assertEquals(CoreEngine.Status.GUARD_ACTIVE, f.snapshot().status());
+                }
+                case CANCELLED_BY_HUMAN -> {
+                    assertEquals(ControlOwner.HUMAN, f.snapshot().owner());
+                    assertEquals(CoreEngine.Status.BLOCKED, f.snapshot().status());
+                }
+                case TASK_LEASE_EXPIRED -> {
+                    assertEquals(ControlOwner.NONE, f.snapshot().owner());
+                    assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.snapshot().status());
+                }
+                default -> {
+                    assertEquals(ControlOwner.NONE, f.snapshot().owner());
+                    assertEquals(CoreEngine.Status.IDLE, f.snapshot().status());
+                }
+            }
+        }
+    }
+
+    @Test
+    void f8AndManualInterruptionUseExistingControlManagerAndCancelThePort() {
+        for (boolean emergency : new boolean[] {true, false}) {
+            var f = new Fixture();
+            f.ready();
+            f.accept("task");
+            long epoch = f.epoch();
+            if (emergency) {
+                f.control.humanStop("F8");
+                f.control.humanStop("repeated F8");
+                assertEquals(CoreEngine.Status.EMERGENCY_STOPPED, f.snapshot().status());
+                assertEquals(ControlManager.HumanHold.EMERGENCY_STOP, f.snapshot().hold());
+            } else {
+                f.control.onHumanInput(true, false);
+                f.control.onHumanInput(true, false);
+                assertEquals(CoreEngine.Status.BLOCKED, f.snapshot().status());
+                assertEquals(ControlManager.HumanHold.CANCELLED, f.snapshot().hold());
+            }
+            assertEquals(ControlOwner.HUMAN, f.snapshot().owner());
+            assertEquals(epoch + 1, f.epoch());
+            assertEquals(TaskOutcome.CANCELLED_BY_HUMAN, f.snapshot().lastTaskOutcome());
+            assertEquals(1, f.nav.cancels);
+            assertRejection(REJECTED_WRONG_OWNER, false, f.start("t2"));
+            assertEquals(emergency ? CoreEngine.Status.IDLE : CoreEngine.Status.BLOCKED, f.afterF9().status());
+        }
+    }
+
+    @Test
+    void freshSessionCancelsPlanningAndDropsThePreviousSessionSnapshot() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        long epoch = f.epoch();
+        f.session = "new";
+        f.observe(ready(false, false, false));
+        assertEquals(epoch + 1, f.epoch());
+        assertEquals(1, f.nav.cancels);
+        assertEquals(ControlOwner.NONE, f.snapshot().owner());
+        assertEquals(CoreEngine.Status.IDLE, f.snapshot().status());
+        assertEquals(0L, f.snapshot().activeWorldTick());
+        assertNull(f.snapshot().lastTaskId());
+        assertRejection(REJECTED_SESSION_MISMATCH, false,
+                f.engine.renewExternalTask("world", epoch, "renew", "task"));
+    }
+
+    @Test
+    void p4UsesGuardRevocationAndGuardOverrideF9StillEntersAwaiting() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        var result = f.guard.tick(f.engine::tick, false);
+        assertEquals(GuardPlan.Action.PROTECT_TOOL, result.plan().action());
+        assertEquals(TaskOutcome.CANCELLED_BY_GUARD, f.snapshot().lastTaskOutcome());
+        assertEquals(1, f.nav.cancels);
+        assertEquals(ControlOwner.GUARD, f.snapshot().owner());
+        f.control.onHumanInput(true, false);
+        assertEquals(CoreEngine.GuardMode.OVERRIDDEN, f.engine.guardMode());
+        assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.afterF9().status());
+        assertEquals(CoreEngine.Status.IDLE, f.afterF9().status());
+    }
+
+    @Test
+    void guardReleaseHasItsOwnEpochChangeAndDoesNotCancelTheOldRouteAgain() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        long epoch = f.epoch();
+        f.guard.tick(f.engine::tick, false);
+        f.criticalTool = false;
+        f.guard.tick(f.engine::tick, false);
+        f.guard.tick(f.engine::tick, false);
+        assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.snapshot().status());
+        assertEquals(epoch + 2, f.epoch());
+        assertEquals(1, f.nav.cancels);
+    }
+
+    @Test
+    void planningTimeoutUsesConfigAndPathStepsAloneDoNotPreventStuck() {
+        var f = new Fixture(3);
+        f.ready();
+        f.accept("planning");
+        for (int i = 0; i < 2; i++) f.tick(ready(false, false, false), null);
+        assertEquals(CoreEngine.Status.PLANNING, f.snapshot().status());
+        f.tick(ready(false, false, false), null);
+        assertEquals(TaskOutcome.PLANNING_TIMEOUT, f.snapshot().lastTaskOutcome());
+        f.accept("executing");
+        var stationary = sample(0, 0, "block1", 0);
+        f.tick(ready(false, false, false), stationary);
+        assertEquals(CoreEngine.Status.RUNNING, f.snapshot().status());
+        for (int i = 0; i < CoreEngine.STUCK_TIMEOUT; i++) f.tick(ready(false, false, false), stationary);
+        assertEquals(TaskOutcome.STUCK_TIMEOUT, f.snapshot().lastTaskOutcome());
+        assertEquals(2, f.nav.cancels);
+    }
+
+    @Test
+    void fourProgressSignalsIndependentlyResetStuckAndInventoryDoesNotRequireProof() {
+        var initial = sample(0, 0, "block1", 0);
+        for (var signal : new CoreEngine.ProgressSample[] {
+                sample(0.25, 0, "block1", 0), sample(0, 0.1, "block1", 0),
+                sample(0, 0, "block2", 0), sample(0, 0, "block1", 1)
+        }) {
+            var f = new Fixture();
+            f.ready();
+            f.accept("task");
+            f.tick(ready(false, false, false), initial);
+            for (int i = 0; i < CoreEngine.STUCK_TIMEOUT - 1; i++) {
+                f.tick(ready(false, false, false), initial);
+            }
+            f.tick(ready(false, false, false), signal);
+            assertEquals(CoreEngine.Status.RUNNING, f.snapshot().status());
+            assertEquals(0, f.engine.report().confirmedTargetCount());
+            assertEquals(Integer.valueOf(signal.targetInventoryCount()), f.snapshot().minedCount());
+            for (int i = 0; i < CoreEngine.STUCK_TIMEOUT; i++) f.tick(ready(false, false, false), signal);
+            assertEquals(TaskOutcome.STUCK_TIMEOUT, f.snapshot().lastTaskOutcome());
+        }
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        f.tick(ready(false, false, false), initial);
+        for (int i = 0; i < CoreEngine.STUCK_TIMEOUT; i++) {
+            f.tick(ready(false, false, false), sample(0.249, 0, "block1", 0));
+        }
+        assertEquals(TaskOutcome.STUCK_TIMEOUT, f.snapshot().lastTaskOutcome());
+    }
+
+    @Test
+    void terminalSnapshotSeparatesInventoryGainFromStageBConfirmation() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        f.tick(ready(false, false, false), sample(0, 0, "block1", 4));
+        f.inventory = 1;
+        f.engine.onVerifiedMiningPickup("minecraft:stone");
+        assertTrue(f.engine.finishExternalTask("task", f.epoch(), TaskOutcome.COMPLETED_CONFIRMED, null));
+        assertEquals(Integer.valueOf(4), f.snapshot().lastTaskMined());
+        assertEquals(Integer.valueOf(1), f.snapshot().lastTaskConfirmedDelta());
+        assertEquals(1, f.engine.report().confirmedTargetCount());
+        assertNull(f.engine.currentToken());
+        f.accept("next");
+        assertEquals(0, f.engine.report().confirmedTargetCount());
+    }
+
+    private static void assertRejection(CoreEngine.Rejection code, boolean retryable, CoreEngine.CommandResult result) {
+        assertFalse(result.accepted());
+        assertEquals(code, result.rejection());
+        assertEquals(retryable, result.retryable());
+    }
+
+    private static CoreEngine.WorldTick ready(boolean paused, boolean manual, boolean threat) {
+        return new CoreEngine.WorldTick(true, paused, true, true, true, true, threat, manual,
+                StatusSnapshot.BaritoneStatus.INACTIVE);
+    }
+
+    private static CoreEngine.ProgressSample sample(double x, double mining, String target, int count) {
+        return new CoreEngine.ProgressSample(true, x, 0, 0, mining, target, count, true);
+    }
+
+    private static final class Navigation implements BaritonePort {
+        int starts, cancels, radius;
+        String block;
+        @Override public void startMine(String targetBlockId, int maxRadius) {
+            starts++;
+            block = targetBlockId;
+            radius = maxRadius;
+        }
+        @Override public void cancelBaritoneRoute() { cancels++; }
+    }
+
+    private static final class Fixture implements GuardPort {
+        final Navigation nav = new Navigation();
+        final CoreEngine engine;
+        final ControlManager control;
+        final SurvivalGuard guard;
+        String session = "world";
+        int inventory, blockLookups;
+        boolean criticalTool = true;
+
+        Fixture() { this(CoreEngine.PLANNING_TIMEOUT); }
+        Fixture(int planningTimeout) {
+            engine = new CoreEngine(this, nav, this::block, planningTimeout);
+            control = new ControlManager(engine, this);
+            guard = new SurvivalGuard(control, this,
+                    () -> new SurvivalGuard.Reading(readSafety(), false, false, 20, criticalTool));
+            observe(CoreEngine.WorldTick.NOT_IN_WORLD);
+        }
+
+        BlockValidationPort.Block block(String id) {
+            blockLookups++;
+            return switch (id) {
+                case "minecraft:stone" -> new BlockValidationPort.Block(false, 1.5f);
+                case "minecraft:bedrock" -> new BlockValidationPort.Block(false, -1);
+                case "mod:air" -> new BlockValidationPort.Block(true, 0);
+                default -> null;
+            };
+        }
+
+        StatusSnapshot snapshot() { return control.tick(engine::statusSnapshot); }
+        long epoch() { return snapshot().controlEpoch(); }
+        void observe(CoreEngine.WorldTick reading) { control.runLocked(() -> engine.observeWorldTick(session, reading)); }
+        void tick(CoreEngine.WorldTick reading, CoreEngine.ProgressSample progress) {
+            control.runLocked(() -> {
+                engine.observeWorldTick(session, reading);
+                engine.tickExternalTask(progress);
+            });
+        }
+        void ready() {
+            for (int i = 0; i < CoreEngine.BOOTSTRAP_MIN_TICKS; i++) {
+                observe(readyReading());
+            }
+        }
+        CoreEngine.WorldTick readyReading() {
+            var previous = snapshot();
+            return StageC3ExternalTaskTest.ready(false, previous.manualMovementActive(), previous.threatPresent());
+        }
+        CoreEngine.CommandResult start(String command, String task, String block, int count, int radius) {
+            return control.tick(() -> engine.startExternalTask(session, epoch(), command, task, block, count, radius));
+        }
+        CoreEngine.CommandResult start(String task) { return start("same", task, "minecraft:stone", 1, 1); }
+        void accept(String task) { assertTrue(start(task).accepted()); }
+        CoreEngine.CommandResult renew(String command, String task) {
+            return control.tick(() -> engine.renewExternalTask(session, epoch(), command, task));
+        }
+        CoreEngine.CommandResult stop(String command, String task) {
+            return control.tick(() -> engine.stopExternalTask(session, epoch(), command, task, "local stop"));
+        }
+        StatusSnapshot afterF9() {
+            control.humanRelease("F9");
+            return snapshot();
+        }
+        @Override public Map<String, Integer> inventorySnapshot() { return Map.of("minecraft:stone", inventory); }
+        @Override public int inventoryCount(String itemId) { return inventory; }
+        @Override public boolean hasUsablePickaxe() { return true; }
+        @Override public boolean isGuardSafetyRestored() { return true; }
+        @Override public void stopTaskMovement() { }
+        @Override public void pauseTaskMovement() { }
+        @Override public void resumeOrReplanTaskMovement() { }
+        @Override public void stopAllMovement() { }
+        @Override public void performGuardStep() { }
+        @Override public SafetyReading readSafety() {
+            return new SafetyReading(true, false, false, 300, 300, 20, false, true,
+                    false, false, false, false);
+        }
+        @Override public void setSafetyRestored(boolean restored) { }
+        @Override public void setGuardPlan(GuardPlan plan) { }
+    }
+}

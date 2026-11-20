@@ -1,0 +1,92 @@
+package dev.mcaicore;
+
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+/** Session-scoped C3 state. CoreEngine owns the status, token and epoch. */
+final class ExternalTaskState {
+    final BaritonePort baritone;
+    final BlockValidationPort blocks;
+    final int planningTimeout;
+    final Set<String> commandIds = new HashSet<>();
+    private final LinkedHashSet<String> taskIds = new LinkedHashSet<>();
+    String sessionId;
+    long activeWorldTick;
+    CoreEngine.WorldTick world = CoreEngine.WorldTick.NOT_IN_WORLD;
+    Task active;
+    Finished last;
+
+    ExternalTaskState(BaritonePort baritone, BlockValidationPort blocks, int planningTimeout) {
+        this.baritone = baritone;
+        this.blocks = blocks;
+        this.planningTimeout = planningTimeout;
+    }
+
+    void resetSession(String newSessionId) {
+        sessionId = newSessionId;
+        activeWorldTick = 0;
+        last = null;
+        commandIds.clear();
+        taskIds.clear();
+    }
+
+    boolean hasTaskId(String id) { return taskIds.contains(id); }
+
+    void rememberTaskId(String id) {
+        if (taskIds.size() == CoreEngine.TASK_ID_HISTORY_SIZE) taskIds.removeFirst();
+        taskIds.add(id);
+    }
+
+    boolean inputReady() {
+        return world.inWorld() && world.playerReady() && world.worldReady() && world.baritoneReady()
+                && world.localInputReady() && activeWorldTick >= CoreEngine.BOOTSTRAP_MIN_TICKS;
+    }
+
+    record Finished(String id, TaskOutcome outcome, String reason, int mined, int confirmedDelta) { }
+
+    static final class Task {
+        final String id;
+        final String block;
+        final int count;
+        final int radius;
+        final long startTick;
+        long leaseDeadline;
+        long lastProgressTick;
+        int mined;
+        private int inventoryCount;
+        private CoreEngine.ProgressSample previous;
+        private CoreEngine.ProgressSample positionAnchor;
+
+        Task(String id, String block, int count, int radius, long tick, int inventoryCount) {
+            this.id = id;
+            this.block = block;
+            this.count = count;
+            this.radius = radius;
+            this.startTick = tick;
+            this.inventoryCount = inventoryCount;
+            leaseDeadline = tick + CoreEngine.LEASE_TICKS;
+        }
+
+        void observe(CoreEngine.ProgressSample sample, long tick) {
+            if (sample == null) return;
+            int gain = Math.max(0, sample.targetInventoryCount() - inventoryCount);
+            inventoryCount = sample.targetInventoryCount();
+            mined = (int) Math.min(Integer.MAX_VALUE, (long) mined + gain);
+            boolean moved = positionAnchor != null && distanceSquared(sample, positionAnchor) >= 0.0625;
+            if (positionAnchor == null || moved) positionAnchor = sample;
+            boolean mining = previous != null && sample.miningProgress() > previous.miningProgress();
+            boolean targetChanged = previous != null
+                    && !java.util.Objects.equals(sample.targetBlockKey(), previous.targetBlockKey());
+            if (moved || mining || targetChanged || gain > 0) lastProgressTick = tick;
+            previous = sample;
+        }
+
+        private static double distanceSquared(CoreEngine.ProgressSample a, CoreEngine.ProgressSample b) {
+            double dx = a.x() - b.x();
+            double dy = a.y() - b.y();
+            double dz = a.z() - b.z();
+            return dx * dx + dy * dy + dz * dz;
+        }
+    }
+}

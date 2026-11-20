@@ -99,7 +99,6 @@ public final class ControlManager {
     private final UUID session = UUID.randomUUID();
     private final CoreEngine engine;
     private final WorldPort world;
-    private HumanHold hold = HumanHold.NONE;
     /** Task granted through acquire (alive, or parked behind the Guard). */
     private UUID leasedTaskId;
     /** Epoch of the last observed live lease, to detect lease end without an epoch bump. */
@@ -117,7 +116,7 @@ public final class ControlManager {
     public AcquireResult acquireMining(String itemId, int goalCount, int tickBudget) {
         synchronized (lock) {
             try {
-                if (hold != HumanHold.NONE) {
+                if (engine.humanHold() != HumanHold.NONE) {
                     return new AcquireResult(AcquireOutcome.REJECTED_HUMAN_HOLD, null, epochLocked());
                 }
                 if (engine.guardMode() != CoreEngine.GuardMode.NONE) {
@@ -207,13 +206,13 @@ public final class ControlManager {
         synchronized (lock) {
             Authority from = ownerLocked();
             long before = epochLocked();
-            if (hold == HumanHold.EMERGENCY_STOP && engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
+            if (engine.humanHold() == HumanHold.EMERGENCY_STOP
+                    && engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
                 return new Transition(TransitionKind.NOOP, from, from,
                         before, before, false, reason);
             }
             boolean hadTask = engine.hasRunningOrParkedTask();
             try {
-                hold = HumanHold.EMERGENCY_STOP;
                 engine.onLocalUserEmergencyStop();
             } finally {
                 reconcileLocked();
@@ -226,14 +225,18 @@ public final class ControlManager {
     /**
      * Explicit human release of a human hold. Advances the epoch, but never
      * grants anything: the agent must call {@link #acquireMining} again.
-     * No-op (no epoch change) when no human hold is active.
+     * A second explicit F9 acknowledges neutral AWAITING_EXPLICIT_COMMAND.
      */
     public Transition humanRelease(String reason) {
         Objects.requireNonNull(reason, "reason");
         synchronized (lock) {
             Authority from = ownerLocked();
             long before = epochLocked();
-            if (hold == HumanHold.NONE) {
+            if (engine.humanHold() == HumanHold.NONE) {
+                if (engine.clearAwaitingExplicitCommand()) {
+                    return new Transition(TransitionKind.HUMAN_RELEASE, from, ownerLocked(),
+                            before, epochLocked(), false, reason);
+                }
                 return new Transition(TransitionKind.NOOP, from, from, before, before, false, reason);
             }
             try {
@@ -244,7 +247,7 @@ public final class ControlManager {
                 } else {
                     engine.revokeTaskControl("HUMAN_RELEASED");
                 }
-                hold = HumanHold.NONE;
+                engine.setHumanHold(HumanHold.NONE);
             } finally {
                 reconcileLocked();
             }
@@ -279,14 +282,15 @@ public final class ControlManager {
     }
 
     /**
-     * Physical input overrides an active SurvivalGuard, or an agent while
-     * Baritone is driving. A passive accounting task allows manual play.
+     * Physical input overrides SurvivalGuard and active external tasks.
+     * A legacy accounting task is overridden only while Baritone is driving.
      */
     public Transition onHumanInput(boolean manualMovementInput, boolean baritoneDriving) {
         synchronized (lock) {
             Authority owner = ownerLocked();
-            if (manualMovementInput && ((baritoneDriving && owner == Authority.AGENT)
-                    || (owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE))) {
+            boolean agentOverride = owner == Authority.AGENT && (baritoneDriving || engine.hasExternalTask());
+            boolean guardOverride = owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE;
+            if (manualMovementInput && (agentOverride || guardOverride)) {
                 return humanOverride("HUMAN_MANUAL_INPUT");
             }
             return noopLocked("NO_TAKEOVER");
@@ -340,7 +344,7 @@ public final class ControlManager {
             if (engine.guardMode() == CoreEngine.GuardMode.ACTIVE) {
                 releaseSurvivalGuard("WORLD_DISCONNECTED");
             } else if (engine.hasRunningOrParkedTask()) {
-                engine.revokeTaskControl("WORLD_DISCONNECTED");
+                engine.revokeTaskControl("WORLD_DISCONNECTED", TaskOutcome.CANCELLED_BY_DISCONNECT);
             }
         });
     }
@@ -386,13 +390,13 @@ public final class ControlManager {
     // ---------------------------------------------------------------- queries
 
     public Authority owner() { synchronized (lock) { return ownerLocked(); } }
-    public HumanHold hold() { synchronized (lock) { return hold; } }
+    public HumanHold hold() { synchronized (lock) { return engine.humanHold(); } }
     public long controlEpoch() { synchronized (lock) { return epochLocked(); } }
     public UUID session() { return session; }
 
     public Snapshot snapshot() {
         synchronized (lock) {
-            return new Snapshot(ownerLocked(), hold, epochLocked(), engine.status(),
+            return new Snapshot(ownerLocked(), engine.humanHold(), epochLocked(), engine.status(),
                     engine.guardMode(), currentLeaseLocked());
         }
     }
@@ -404,17 +408,17 @@ public final class ControlManager {
         synchronized (lock) {
             Authority from = ownerLocked();
             long before = epochLocked();
-            if (hold != HumanHold.NONE && !engine.hasRunningOrParkedTask()) {
+            if (engine.humanHold() != HumanHold.NONE && !engine.hasRunningOrParkedTask()) {
                 return new Transition(TransitionKind.NOOP, from, from, before, before, false, reason);
             }
             boolean stopped;
             try {
-                if (hold != HumanHold.EMERGENCY_STOP) hold = HumanHold.CANCELLED;
+                if (engine.humanHold() != HumanHold.EMERGENCY_STOP) engine.setHumanHold(HumanHold.CANCELLED);
                 if (engine.guardMode() == CoreEngine.GuardMode.ACTIVE) {
                     engine.releaseSurvivalGuard(true, reason);
                     stopped = false;
                 } else {
-                    stopped = engine.revokeTaskControl(reason);
+                    stopped = engine.revokeTaskControl(reason, TaskOutcome.CANCELLED_BY_HUMAN);
                 }
                 if (!stopped && engine.guardMode() == CoreEngine.GuardMode.NONE
                         && engine.status() != CoreEngine.Status.EMERGENCY_STOPPED) {
@@ -439,7 +443,7 @@ public final class ControlManager {
     private long epochLocked() { return engine.report().controlEpoch(); }
 
     private Authority ownerLocked() {
-        if (hold != HumanHold.NONE) return Authority.HUMAN;
+        if (engine.humanHold() != HumanHold.NONE) return Authority.HUMAN;
         if (engine.guardMode() != CoreEngine.GuardMode.NONE) return Authority.GUARD;
         if (engine.currentToken() != null) return Authority.AGENT;
         return Authority.NONE;
@@ -456,7 +460,7 @@ public final class ControlManager {
         if (!session.equals(lease.session())) return Verdict.FOREIGN_SESSION;
         if (lease.holder() != Authority.AGENT) return Verdict.NO_LEASE;
         if (lease.controlEpoch() != epochLocked()) return Verdict.STALE_EPOCH;
-        if (hold != HumanHold.NONE) return Verdict.HUMAN_OWNS_CONTROL;
+        if (engine.humanHold() != HumanHold.NONE) return Verdict.HUMAN_OWNS_CONTROL;
         if (engine.guardMode() != CoreEngine.GuardMode.NONE) return Verdict.GUARD_OWNS_CONTROL;
         CoreEngine.Token live = engine.currentToken();
         if (live == null || !live.equals(lease.token())) return Verdict.LEASE_EXPIRED;
@@ -472,10 +476,9 @@ public final class ControlManager {
      */
     private void reconcileLocked() {
         CoreEngine.Status status = engine.status();
-        if (status == CoreEngine.Status.EMERGENCY_STOPPED) hold = HumanHold.EMERGENCY_STOP;
         CoreEngine.Token live = engine.currentToken();
-        if (live != null && hold != HumanHold.NONE) {
-            engine.revokeTaskControl("HUMAN_HOLD_ACTIVE");
+        if (live != null && engine.humanHold() != HumanHold.NONE) {
+            engine.revokeTaskControl("HUMAN_HOLD_ACTIVE", TaskOutcome.CANCELLED_BY_HUMAN);
             leasedTaskId = null;
             lastLeaseEpoch = -1;
             return;
