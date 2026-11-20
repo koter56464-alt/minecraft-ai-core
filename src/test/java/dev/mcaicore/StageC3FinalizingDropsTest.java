@@ -29,6 +29,26 @@ final class StageC3FinalizingDropsTest {
     }
 
     @Test
+    void delayedEntityAndReceiptSurviveFourEmptyReplicationTicks() {
+        var f = new Fixture();
+        f.enterFinalizing();
+        var token = f.engine.currentToken();
+        for (int i = 1; i <= 4; i++) {
+            f.tick(false);
+            assertEquals(CoreEngine.Status.FINALIZING_DROPS, f.engine.statusSnapshot().status());
+            assertEquals(token, f.engine.currentToken());
+        }
+
+        f.tick(true);
+        assertEquals(token, f.engine.currentToken());
+        f.observe(false);
+        f.count = 1;
+        assertEquals(InventoryProvenanceGate.Attribution.CREDITED, f.receipt());
+        f.process(false);
+        f.checkEnded(TaskOutcome.COMPLETED_CONFIRMED, 1);
+    }
+
+    @Test
     void confirmationAlreadyPresentAtEntryCompletesImmediately() {
         var f = new Fixture();
         f.count = 1;
@@ -41,8 +61,10 @@ final class StageC3FinalizingDropsTest {
     void absentDropAndNoInventoryGainCanFinishEarly() {
         var f = new Fixture();
         f.enterFinalizing();
-        f.tick(true);
-        assertNotNull(f.engine.currentToken());
+        for (int i = 1; i <= 4; i++) {
+            f.tick(false);
+            assertNotNull(f.engine.currentToken());
+        }
         f.tick(false);
         f.checkEnded(TaskOutcome.COMPLETED_UNCONFIRMED, 0);
         assertEquals("NO_PENDING_DROPS", f.engine.statusSnapshot().lastTaskReason());
@@ -90,6 +112,23 @@ final class StageC3FinalizingDropsTest {
             assertNull(f.engine.currentToken());
             assertEquals(InventoryProvenanceGate.Attribution.NO_ACTIVE_TASK, f.receipt());
         }
+    }
+
+    @Test
+    void finalizationAllowsHumanOverrideWithBaritoneInactive() {
+        var f = new Fixture();
+        f.enterFinalizing();
+        assertEquals(StatusSnapshot.BaritoneStatus.INACTIVE, f.engine.statusSnapshot().baritone());
+        assertTrue(f.control.isHumanOverrideAvailable(false));
+
+        var transition = f.control.onHumanInput(true, false);
+
+        assertEquals(ControlManager.TransitionKind.HUMAN_OVERRIDE, transition.kind());
+        assertTrue(transition.taskStopped());
+        assertEquals(TaskOutcome.CANCELLED_BY_HUMAN, f.engine.statusSnapshot().lastTaskOutcome());
+        assertEquals(f.epoch + 1, f.engine.statusSnapshot().controlEpoch());
+        assertNull(f.engine.currentToken());
+        assertFalse(f.control.isHumanOverrideAvailable(false));
     }
 
     @Test

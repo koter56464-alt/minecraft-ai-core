@@ -281,16 +281,19 @@ public final class ControlManager {
         return humanRelease(reason);
     }
 
+    public boolean isHumanOverrideAvailable(boolean baritoneDriving) {
+        synchronized (lock) {
+            return canHumanOverrideLocked(baritoneDriving);
+        }
+    }
+
     /**
      * Physical input overrides SurvivalGuard and active external tasks.
      * A legacy accounting task is overridden only while Baritone is driving.
      */
     public Transition onHumanInput(boolean manualMovementInput, boolean baritoneDriving) {
         synchronized (lock) {
-            Authority owner = ownerLocked();
-            boolean agentOverride = owner == Authority.AGENT && (baritoneDriving || engine.hasExternalTask());
-            boolean guardOverride = owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE;
-            if (manualMovementInput && (agentOverride || guardOverride)) {
+            if (manualMovementInput && canHumanOverrideLocked(baritoneDriving)) {
                 return humanOverride("HUMAN_MANUAL_INPUT");
             }
             return noopLocked("NO_TAKEOVER");
@@ -447,6 +450,12 @@ public final class ControlManager {
         if (engine.guardMode() != CoreEngine.GuardMode.NONE) return Authority.GUARD;
         if (engine.currentToken() != null) return Authority.AGENT;
         return Authority.NONE;
+    }
+
+    private boolean canHumanOverrideLocked(boolean baritoneDriving) {
+        Authority owner = ownerLocked();
+        return (owner == Authority.AGENT && (baritoneDriving || engine.hasExternalTask()))
+                || (owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE);
     }
 
     private Lease currentLeaseLocked() {

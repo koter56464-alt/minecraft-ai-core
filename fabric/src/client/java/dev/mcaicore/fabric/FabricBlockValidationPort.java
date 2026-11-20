@@ -5,6 +5,7 @@ import dev.mcaicore.BlockValidationPort;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -25,8 +26,28 @@ final class FabricBlockValidationPort implements BlockValidationPort {
         float hardness = state.getDestroySpeed(client.level, client.player.blockPosition());
         if (state.isAir() || hardness < 0) return new Block(state.isAir(), hardness);
 
-        // MineProcess uses the same vanilla loot candidates. Prefer the block's
-        // own item when it is a candidate, otherwise pick by registry ID.
+        // Resolve common transformed vanilla drops even when Baritone's loot
+        // lookup has no candidates. All C3 observations use this one item ID.
+        Item vanillaDrop = switch (BuiltInRegistries.BLOCK.getKey(block).toString()) {
+            case "minecraft:stone" -> Items.COBBLESTONE;
+            case "minecraft:deepslate" -> Items.COBBLED_DEEPSLATE;
+            case "minecraft:coal_ore", "minecraft:deepslate_coal_ore" -> Items.COAL;
+            case "minecraft:iron_ore", "minecraft:deepslate_iron_ore" -> Items.RAW_IRON;
+            case "minecraft:copper_ore", "minecraft:deepslate_copper_ore" -> Items.RAW_COPPER;
+            case "minecraft:gold_ore", "minecraft:deepslate_gold_ore" -> Items.RAW_GOLD;
+            case "minecraft:redstone_ore", "minecraft:deepslate_redstone_ore" -> Items.REDSTONE;
+            case "minecraft:lapis_ore", "minecraft:deepslate_lapis_ore" -> Items.LAPIS_LAZULI;
+            case "minecraft:diamond_ore", "minecraft:deepslate_diamond_ore" -> Items.DIAMOND;
+            case "minecraft:emerald_ore", "minecraft:deepslate_emerald_ore" -> Items.EMERALD;
+            case "minecraft:nether_gold_ore" -> Items.GOLD_NUGGET;
+            case "minecraft:nether_quartz_ore" -> Items.QUARTZ;
+            default -> null;
+        };
+        if (vanillaDrop != null) {
+            return new Block(false, hardness, BuiltInRegistries.ITEM.getKey(vanillaDrop).toString());
+        }
+
+        // For other blocks keep the existing vanilla loot candidate selection.
         var drops = new BlockOptionalMeta(block);
         var own = block.asItem();
         if (own != Items.AIR && drops.matches(new ItemStack(own))) {

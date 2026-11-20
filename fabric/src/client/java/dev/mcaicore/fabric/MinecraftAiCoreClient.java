@@ -345,7 +345,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             long inputLatencyTicks = firstInputTick < 0 || worldJoinTick < 0 ? -1 : firstInputTick - worldJoinTick;
             boolean baritoneActive = world.isBaritoneDriving();
             boolean agentTaskActive = controlSnapshot.agentLease() != null;
-            boolean guardActive = controlSnapshot.owner() == ControlManager.Authority.GUARD;
+            boolean humanOverrideAvailable = inputReady && control.isHumanOverrideAvailable(baritoneActive);
             LOG.info("MCAICORE control_diag owner={} status={} guardMode={} guardReason={} guardTick={} controlEpoch={} "
                             + "threatPresent={} humanInputActive={} inputReady={} inputLatencyTicks={} humanOverrideAvailable={} "
                             + "baritoneActive={} agentTaskActive={} worldJoinTick={} firstInputTick={} "
@@ -353,7 +353,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                             + "baritone.goalActive={} baritone.pathing={} baritone.issued={}",
                     controlSnapshot.owner(), controlSnapshot.status(), controlSnapshot.guardMode(),
                     plan.reason(), guardTicks, report.controlEpoch(), guardResult.threatPresent(), manualMovementDown,
-                    inputReady, inputLatencyTicks, inputReady && (guardActive || (agentTaskActive && baritoneActive)),
+                    inputReady, inputLatencyTicks, humanOverrideAvailable,
                     baritoneActive, agentTaskActive, worldJoinTick, firstInputTick,
                     lastKeyEventTick, clientTicks, renderTicks, baritone.getCustomGoalProcess().isActive(),
                     baritone.getPathingBehavior().isPathing(), world.isGuardRouteIssued());

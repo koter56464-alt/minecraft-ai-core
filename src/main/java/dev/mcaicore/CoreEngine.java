@@ -27,6 +27,7 @@ public final class CoreEngine {
     public static final int PLANNING_TIMEOUT = 120;
     public static final int STUCK_TIMEOUT = 60;
     public static final int LEASE_TICKS = 600;
+    private static final int FINALIZING_DROPS_REPLICATION_GRACE_TICKS = 4;
     public static final int FINALIZING_DROPS_TIMEOUT = 15;
     public static final int TASK_ID_HISTORY_SIZE = 64;
 
@@ -326,8 +327,9 @@ public final class CoreEngine {
             task.pickupObservedDuringFinalization = true;
         }
         boolean confirmed = confirmedDelta(task) >= task.count;
-        boolean timedOut = state.activeWorldTick - task.finalizingTick >= FINALIZING_DROPS_TIMEOUT;
-        boolean noPendingDrop = drops != null && state.activeWorldTick > task.finalizingTick
+        long finalizingTicks = state.activeWorldTick - task.finalizingTick;
+        boolean timedOut = finalizingTicks >= FINALIZING_DROPS_TIMEOUT;
+        boolean noPendingDrop = drops != null && finalizingTicks > FINALIZING_DROPS_REPLICATION_GRACE_TICKS
                 && !drops.relevantDropsNearby() && !task.pickupObservedDuringFinalization;
         if (confirmed || timedOut || noPendingDrop) {
             TaskOutcome outcome = confirmed ? TaskOutcome.COMPLETED_CONFIRMED : TaskOutcome.COMPLETED_UNCONFIRMED;
