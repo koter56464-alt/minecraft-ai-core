@@ -3,6 +3,7 @@ package dev.mcaicore.fabric;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.StatusSnapshot;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -19,17 +20,21 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
 /** Commands run after the next clock/input sample, with one slot for a delayed start. */
 final class C3DevCommands {
     private enum Action { START, RENEW, STOP }
+    private enum StartSource { LOCAL_F6, DEV_CMD }
     private record Request(Action action, String block, int count, int radius, int delay,
                            Long epoch, String taskId, String reason) { }
     private record Pending(Request request, FabricClientCommandSource source, long due) { }
 
     private final Supplier<StatusSnapshot> snapshots;
+    private final Supplier<C3Diagnostics.Position> positions;
     private final Logger log;
+    private final C3Diagnostics diagnostics = new C3Diagnostics();
     private Pending delayedStart;
     private Pending immediate;
 
-    C3DevCommands(Supplier<StatusSnapshot> snapshots, Logger log) {
+    C3DevCommands(Supplier<StatusSnapshot> snapshots, Supplier<C3Diagnostics.Position> positions, Logger log) {
         this.snapshots = snapshots;
+        this.positions = positions;
         this.log = log;
     }
 
@@ -43,15 +48,16 @@ final class C3DevCommands {
                                 submit(action, StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
             }
             dispatcher.register(root.then(literal("status").executes(ctx -> {
-                report(ctx.getSource(), "status " + snapshots.get());
+                report(ctx.getSource(), "status " + snapshots.get() + " " + positionText(positions.get()));
                 return 1;
             })));
         });
     }
 
     private int submit(Action action, String args, FabricClientCommandSource source) {
+        Request request = null;
         try {
-            Request request = parse(action, args);
+            request = parse(action, args);
             StatusSnapshot snapshot = snapshots.get();
             if (snapshot == null || !snapshot.inWorld()) throw new IllegalArgumentException("No active world");
             var pending = new Pending(request, source, snapshot.activeWorldTick() + request.delay());
@@ -65,6 +71,9 @@ final class C3DevCommands {
             }
             return 1;
         } catch (IllegalArgumentException ex) {
+            if (action == Action.START) {
+                logStartNotDispatched(StartSource.DEV_CMD, request, snapshots.get(), ex.getMessage());
+            }
             source.sendError(Component.literal("MCAICORE " + ex.getMessage()));
             return 0;
         }
@@ -74,24 +83,56 @@ final class C3DevCommands {
         if (immediate != null) {
             var pending = immediate;
             immediate = null;
-            execute(engine, pending.request(), pending.source(), onStart);
+            execute(engine, pending.request(), pending.source(), StartSource.DEV_CMD, onStart);
         }
         var snapshot = engine.statusSnapshot();
         if (delayedStart != null && !snapshot.paused() && snapshot.activeWorldTick() >= delayedStart.due()) {
             var pending = delayedStart;
             delayedStart = null;
-            execute(engine, pending.request(), pending.source(), onStart);
+            execute(engine, pending.request(), pending.source(), StartSource.DEV_CMD, onStart);
         }
     }
 
-    void reset() { delayedStart = null; immediate = null; }
+    void observePause(StatusSnapshot before, boolean paused, long clientTick) {
+        String marker = diagnostics.pauseTransition(paused, before.activeWorldTick(), clientTick);
+        if (marker != null) log.info("MCAICORE {} sessionId={} utc={}", marker, before.sessionId(), Instant.now());
+    }
+
+    void observeStopPositions(StatusSnapshot clock, boolean manualMovementDown) {
+        if (!clock.paused()) {
+            var due = diagnostics.dueStops(clock.activeWorldTick());
+            if (due.isEmpty()) return;
+            var snapshot = snapshots.get();
+            var position = positions.get();
+            for (var stop : due) {
+                String delta = position == null || stop.before() == null ? "NOT_VERIFIED" : position.deltaFrom(stop.before());
+                log.info("MCAICORE stop_position_after sessionId={} taskId={} acceptedEpoch={} controlEpoch={} "
+                                + "activeWorldTick={} elapsedWorldTicks={} activeTaskId={} manualMovementActive={} "
+                                + "baritone={} {} deltaXYZ={}",
+                        stop.sessionId(), stop.taskId(), stop.acceptedEpoch(), snapshot.controlEpoch(),
+                        snapshot.activeWorldTick(), snapshot.activeWorldTick() - stop.stopTick(),
+                        snapshot.activeTaskId(), manualMovementDown, snapshot.baritone(), positionText(position), delta);
+            }
+        }
+    }
+
+    void reset() {
+        delayedStart = null;
+        immediate = null;
+        diagnostics.reset();
+    }
+
+    void suppressedHotkey(StatusSnapshot snapshot, String reason) {
+        logStartNotDispatched(StartSource.LOCAL_F6, null, snapshot, reason);
+    }
 
     void hotkey(CoreEngine engine, Runnable onStart) {
         execute(engine, new Request(Action.START, "minecraft:stone", 1, 8, 0, null, null, null),
-                null, onStart);
+                null, StartSource.LOCAL_F6, onStart);
     }
 
-    private void execute(CoreEngine engine, Request request, FabricClientCommandSource source, Runnable onStart) {
+    private void execute(CoreEngine engine, Request request, FabricClientCommandSource source,
+                         StartSource startSource, Runnable onStart) {
         var snapshot = engine.statusSnapshot();
         long epoch = request.epoch() == null ? snapshot.controlEpoch() : request.epoch();
         String task = request.taskId();
@@ -99,6 +140,11 @@ final class C3DevCommands {
             task = request.action() == Action.START ? UUID.randomUUID().toString() : snapshot.activeTaskId();
         }
         String command = UUID.randomUUID().toString();
+        C3Diagnostics.Position before = null;
+        if (request.action() == Action.STOP) {
+            before = positions.get();
+            logStopPosition("stop_position_before", task, snapshots.get(), before);
+        }
         var result = switch (request.action()) {
             case START -> engine.startExternalTask(snapshot.sessionId(), epoch, command, task,
                     request.block(), request.count(), request.radius());
@@ -106,10 +152,34 @@ final class C3DevCommands {
             case STOP -> engine.stopExternalTask(snapshot.sessionId(), epoch, command, task, request.reason());
         };
         if (result.accepted() && request.action() == Action.START && engine.currentToken() != null) onStart.run();
+        var after = engine.statusSnapshot();
+        if (result.accepted() && request.action() == Action.STOP) {
+            var live = snapshots.get();
+            logStopPosition("stop_position_accepted", task, live, positions.get());
+            diagnostics.acceptedStop(live.sessionId(), task, live.controlEpoch(), live.activeWorldTick(), before);
+        }
         report(source, request.action().name().toLowerCase(java.util.Locale.ROOT) + " outcome="
                 + (result.accepted() ? "ACCEPTED" : result.rejection())
                 + " retryable=" + result.retryable() + " taskId=" + task
-                + " requestedEpoch=" + epoch + " controlEpoch=" + engine.statusSnapshot().controlEpoch());
+                + " requestedEpoch=" + epoch + " controlEpoch=" + after.controlEpoch()
+                + (request.action() == Action.START ? " source=" + startSource + " expectedEpoch=" + epoch : ""));
+    }
+
+    private void logStartNotDispatched(StartSource source, Request request, StatusSnapshot snapshot, String reason) {
+        log.info("MCAICORE dev start outcome=NOT_DISPATCHED retryable=NOT_APPLICABLE taskId={} "
+                        + "expectedEpoch={} controlEpoch={} source={} reason={}",
+                request == null ? null : request.taskId(), request == null ? null : request.epoch(),
+                snapshot == null ? null : snapshot.controlEpoch(), source, reason);
+    }
+
+    private void logStopPosition(String marker, String task, StatusSnapshot snapshot, C3Diagnostics.Position position) {
+        log.info("MCAICORE {} sessionId={} taskId={} controlEpoch={} activeWorldTick={} baritone={} {}",
+                marker, snapshot.sessionId(), task, snapshot.controlEpoch(), snapshot.activeWorldTick(),
+                snapshot.baritone(), positionText(position));
+    }
+
+    private static String positionText(C3Diagnostics.Position position) {
+        return position == null ? "position=NOT_VERIFIED" : position.toString();
     }
 
     private void report(FabricClientCommandSource source, String message) {

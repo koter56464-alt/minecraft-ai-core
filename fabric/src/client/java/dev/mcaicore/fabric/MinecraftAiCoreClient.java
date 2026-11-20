@@ -55,7 +55,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private BaritonePauseProcess pauseProcess;
     private FabricWorldPort world;
     private FabricBaritonePort navigation;
-    private final C3DevCommands commands = new C3DevCommands(this::taskSnapshot, LOG);
+    private final C3DevCommands commands = new C3DevCommands(this::taskSnapshot, this::playerPosition, LOG);
     private CoreEngine engine;
     private ControlManager control;
     private ControlManager.Authority previousOwner;
@@ -186,6 +186,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 navigation.status(world.isGuardRouteIssued())));
     }
 
+    private C3Diagnostics.Position playerPosition() {
+        var player = Minecraft.getInstance().player;
+        return player == null ? null : new C3Diagnostics.Position(player.getX(), player.getY(), player.getZ());
+    }
+
     private void disconnectTask() {
         control.runLocked(() -> {
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
@@ -310,16 +315,23 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         logTransition(guardResult.transition());
         GuardPlan plan = guardResult.plan();
-        engine.observeWorldTick(sessionId, new CoreEngine.WorldTick(true, client.isPaused(), inputReady,
+        boolean paused = client.isPaused();
+        commands.observePause(beforeGuard, paused, clientTicks);
+        engine.observeWorldTick(sessionId, new CoreEngine.WorldTick(true, paused, inputReady,
                 alive && client.gameMode != null, client.level != null, baritone != null,
                 guardResult.threatPresent(), manualMovementDown, navigation.status(world.isGuardRouteIssued())));
-        if (startPressed && !stopPressed && !clearPressed) {
-            commands.hotkey(engine, attribution::onTaskAccepted);
+        if (startPressed) {
+            if (!stopPressed && !clearPressed) {
+                commands.hotkey(engine, attribution::onTaskAccepted);
+            } else {
+                commands.suppressedHotkey(engine.statusSnapshot(), stopPressed ? "LOCAL_F8_PRIORITY" : "LOCAL_F9_PRIORITY");
+            }
         }
         commands.tick(engine, attribution::onTaskAccepted);
         updateProvenance(client);
         tickExternalTask();
         publishProvenanceToken(client);
+        commands.observeStopPositions(engine.statusSnapshot(), manualMovementDown);
         var controlSnapshot = control.snapshot();
         if (controlSnapshot.owner() != previousOwner || controlSnapshot.hold() != previousHold) {
             LOG.info("MCAICORE control owner={} hold={} controlEpoch={} status={} guardMode={}",
