@@ -771,7 +771,8 @@ public final class FabricWorldPort implements GuardPort {
                 || isPhysicalKeyDown(client.options.keyUp)
                 || isPhysicalKeyDown(client.options.keyDown)
                 || isPhysicalKeyDown(client.options.keyLeft)
-                || isPhysicalKeyDown(client.options.keyRight);
+                || isPhysicalKeyDown(client.options.keyRight)
+                || isPhysicalKeyDown(client.options.keyShift);
     }
 
     private static boolean isPhysicalKeyDown(KeyMapping mapping) {

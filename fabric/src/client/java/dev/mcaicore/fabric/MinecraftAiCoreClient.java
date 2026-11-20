@@ -7,6 +7,8 @@ import baritone.api.event.listener.AbstractGameEventListener;
 import dev.mcaicore.ControlManager;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.SurvivalGuard;
+import dev.mcaicore.StatusSnapshot;
+import dev.mcaicore.TaskOutcome;
 import dev.mcaicore.InventoryProvenanceGate;
 import dev.mcaicore.ProvenanceProofBatch;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance;
@@ -16,23 +18,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.InteractionResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import dev.mcaicore.GuardPlan;
 
 /**
  * Stage B manual test harness: no MCP, shell, Codex or remote stop API.
- * F6: start mock mining accounting (does NOT command Baritone to mine)
+ * F6: start a bounded C3 mining task.
  * F7: save local home; F8: emergency stop; F9: local emergency reset; F10: local return home.
  * Exercises real tick and sensor plumbing on a throwaway test world.
  *
@@ -48,12 +54,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private IBaritone baritone;
     private BaritonePauseProcess pauseProcess;
     private FabricWorldPort world;
+    private FabricBaritonePort navigation;
+    private final C3DevCommands commands = new C3DevCommands(this::taskSnapshot, LOG);
     private CoreEngine engine;
     private ControlManager control;
     private ControlManager.Authority previousOwner;
     private ControlManager.HumanHold previousHold;
     private SurvivalGuard guard;
-    private String worldIdentity;
+    private String sessionId;
+    private boolean joining;
     private boolean worldWasDisconnected;
     private dev.mcaicore.FabricAdapterPolicy.ConnectionCapability capability =
             dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
@@ -94,6 +103,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         clearEmergencyKey = bind("clear_emergency", InputConstants.KEY_F9);
         returnHomeKey = bind("return_home", InputConstants.KEY_F10);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            joining = true;
+            commands.reset();
             worldJoinTick = clientTicks;
             firstInputTick = -1;
             lastKeyEventTick = -1;
@@ -104,6 +115,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         });
         LevelRenderEvents.END_MAIN.register(context -> renderTicks++);
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
+        commands.register();
+        ClientPlayerBlockBreakEvents.AFTER.register((level, player, pos, state) -> {
+            if (navigation != null) navigation.afterBlockBreak(level, player, pos, state);
+        });
+        AttackBlockCallback.EVENT.register((player, level, hand, pos, direction) -> {
+            if (level == lastLevel && navigation != null && engine != null
+                    && navigation.blocksAttack(pos, engine.statusSnapshot())) return InteractionResult.FAIL;
+            return InteractionResult.PASS;
+        });
         ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
             if (level == lastLevel && observedDrops != null) observedDrops.onEntityLoaded(entity);
         });
@@ -124,30 +144,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         return pressed;
     }
 
-    /** Endpoint+dimension is a local session continuity key, NOT server authentication.
-     *  Unknown identities fail closed; no cross-world automatic resume.
-     */
-    private static String worldIdentity(Minecraft client) {
-        if (client.level == null) return null;
-        String dimension = client.level.dimension().identifier().toString();
-        if (client.getSingleplayerServer() != null) {
-            return "integrated:" + client.getSingleplayerServer().getWorldData().getLevelName()
-                    + ":" + dimension;
-        }
-        if (client.getCurrentServer() != null) {
-            return "remote:" + client.getCurrentServer().ip + ":" + dimension;
-        }
-        return null;
-    }
-
-    private void newSession(Minecraft client, String identity) {
-        if (control != null) stopFromClient("WORLD_SESSION_REPLACED");
+    private void newSession(Minecraft client) {
+        if (control != null && !worldWasDisconnected) disconnectTask();
         IntegratedServerProvenance.resetSession();
         pendingProofs.clear();
         pendingConsumptions.clear();
         lastLevel = client.level;
-        worldIdentity = identity;
         worldWasDisconnected = false;
+        joining = false;
+        sessionId = UUID.randomUUID().toString();
         capability = client.getSingleplayerServer() != null
                 ? dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.INTEGRATED_SERVER
                 : dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
@@ -163,7 +168,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             });
         }
         world = new FabricWorldPort(client, baritone, pauseProcess);
-        engine = new CoreEngine(world);
+        navigation = new FabricBaritonePort(client, baritone);
+        engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client));
         control = new ControlManager(engine, world);
         guard = new SurvivalGuard(control, world, world::readSurvival);
         attribution = new InventoryProvenanceGate(engine, world);
@@ -173,6 +179,23 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         previousEpoch = -1;
         previousOwner = null;
         previousHold = null;
+    }
+
+    private StatusSnapshot taskSnapshot() {
+        return control == null ? null : control.tick(() -> engine.statusSnapshot(
+                navigation.status(world.isGuardRouteIssued())));
+    }
+
+    private void disconnectTask() {
+        control.runLocked(() -> {
+            boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
+            engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
+            if (hasTask) LOG.info("MCAICORE c3_terminal {}", engine.statusSnapshot());
+            else navigation.cancelBaritoneRoute();
+            guard.worldDisconnected();
+            world.clearLevelScopedState();
+            commands.reset();
+        });
     }
 
     /** Player-typed Baritone chat command: stop/cancel/forcecancel/pause revoke agent work. */
@@ -213,41 +236,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             pendingProofs.clear();
             pendingConsumptions.clear();
             if (guard != null && !worldWasDisconnected) {
-                control.runLocked(() -> {
-                    guard.worldDisconnected();
-                    world.clearLevelScopedState();
-                });
+                disconnectTask();
             }
             worldWasDisconnected = true;
             lastLevel = null;
             observedDrops = null;
-            // Keep session identity and any human latch across a verified reconnect.
             return;
         }
-        String identity = worldIdentity(client);
-        if (guard == null) {
-            newSession(client, identity);
-        } else if (worldWasDisconnected && identity != null && identity.equals(worldIdentity)) {
-            lastLevel = client.level;
-            worldWasDisconnected = false;
-            capability = client.getSingleplayerServer() != null
-                    ? dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.INTEGRATED_SERVER
-                    : dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
-            world.clearLevelScopedState();
-            observedDrops = new ClientDropObserver();
-            pendingProofs.clear();
-            pendingConsumptions.clear();
-            while (IntegratedServerProvenance.poll() != null) { /* old-world receipts */ }
-            while (IntegratedServerProvenance.pollConsumption() != null) { /* old-world consumptions */ }
-            LOG.info("MCAICORE world_reconnected task={} elapsedTicks={} confirmed={} controlEpoch={} route_replan_required=true",
-                    engine.report().taskId(), engine.elapsedTicks(), engine.report().confirmedTargetCount(),
-                    engine.report().controlEpoch());
-        } else if (worldWasDisconnected || client.level != lastLevel) {
-            // Different/unknown world identity: cannot prove the previous task
-            // still refers to the same inventory and world. Fail closed.
-            LOG.warn("MCAICORE world_changed_or_unverified old_task={} retained_ticks={} action=abort_session",
-                    engine.report().taskId(), engine.elapsedTicks());
-            newSession(client, identity);
+        if (guard == null || joining || worldWasDisconnected || client.level != lastLevel) {
+            newSession(client);
         }
         // Stage C1: the whole connected tick is atomic with respect to the
         // ControlManager monitor, so no command can interleave with a human or
@@ -291,10 +288,20 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             }
         }
         world.onConnectedTick();
+        boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();
+        var beforeGuard = engine.statusSnapshot();
+        if (!alive && beforeGuard.activeTaskId() != null) {
+            engine.finishExternalTask(beforeGuard.activeTaskId(), beforeGuard.controlEpoch(),
+                    TaskOutcome.CANCELLED_BY_DEATH, "PLAYER_DIED");
+        }
         SurvivalGuard.TickResult guardResult;
         try {
-            guardTicks++;
-            guardResult = guard.tick(engine::tick, manualMovementDown);
+            if (alive) {
+                guardTicks++;
+                guardResult = guard.tick(engine::tick, manualMovementDown);
+            } else {
+                guardResult = new SurvivalGuard.TickResult(GuardPlan.SAFE, false, null);
+            }
         } catch (RuntimeException ex) {
             stopFromClient("SENSOR_CONTAINMENT");
             LOG.error("MCAICORE sensor_containment_emergency transition=fault->emergency latch={} trace={}",
@@ -303,16 +310,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         logTransition(guardResult.transition());
         GuardPlan plan = guardResult.plan();
+        engine.observeWorldTick(sessionId, new CoreEngine.WorldTick(true, client.isPaused(), inputReady,
+                alive && client.gameMode != null, client.level != null, baritone != null,
+                guardResult.threatPresent(), manualMovementDown, navigation.status(world.isGuardRouteIssued())));
         if (startPressed && !stopPressed && !clearPressed) {
-            if (guardResult.threatPresent() && control.owner() == ControlManager.Authority.NONE) {
-                LOG.warn("MCAICORE start_rejected outcome=THREAT_PRESENT reason={}", plan.reason());
-            } else {
-                var acquire = control.acquireMining("minecraft:diamond", 10, 2400);
-                if (acquire.granted()) attribution.onTaskAccepted();
-                else LOG.warn("MCAICORE start_rejected outcome={} status={} controlEpoch={}",
-                        acquire.outcome(), engine.status(), acquire.controlEpoch());
-            }
+            commands.hotkey(engine, attribution::onTaskAccepted);
         }
+        commands.tick(engine, attribution::onTaskAccepted);
+        updateProvenance(client);
+        tickExternalTask();
+        publishProvenanceToken(client);
         var controlSnapshot = control.snapshot();
         if (controlSnapshot.owner() != previousOwner || controlSnapshot.hold() != previousHold) {
             LOG.info("MCAICORE control owner={} hold={} controlEpoch={} status={} guardMode={}",
@@ -323,7 +330,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         var report = engine.report();
         boolean planChanged = plan != previousPlan && !plan.equals(previousPlan);
-        boolean statusOrEpochChanged = engine.status() != previousStatus || report.controlEpoch() != previousEpoch;
+        boolean statusOrEpochChanged = report.status() != previousStatus || report.controlEpoch() != previousEpoch;
         if (planChanged || statusOrEpochChanged
                 || (engine.guardMode() != CoreEngine.GuardMode.NONE && (clientTicks % 20 == 0))) {
             String diag = world.recordDiagnosticSnapshot(report.controlEpoch(), plan);
@@ -359,17 +366,35 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         if (statusOrEpochChanged) {
             LOG.info("MCAICORE status={} elapsedTicks={} mined={} controlEpoch={} reason={}",
-                    engine.status(), engine.elapsedTicks(), report.confirmedTargetCount(),
+                    report.status(), engine.elapsedTicks(), report.confirmedTargetCount(),
                     report.controlEpoch(), engine.blockReason());
             if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
                 LOG.error("MCAICORE emergency_stopped controlEpoch={} reason={}",
                         report.controlEpoch(), engine.blockReason());
             }
-            previousStatus = engine.status();
+            previousStatus = report.status();
             previousEpoch = report.controlEpoch();
         }
-        // The server is in the same process only in singleplayer. No external
-        // network message can call the trusted ledger or arm this evidence source.
+    }
+
+    private void tickExternalTask() {
+        var task = engine.statusSnapshot();
+        if (task.activeTaskId() == null || task.paused()) return;
+        String item = engine.report().targetItem();
+        boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
+        var sample = navigation.sample(task, item, world.inventoryCount(item), pendingReceipt);
+        engine.tickExternalTask(sample.progress(), sample.drops());
+        if (sample.failure() != null) {
+            engine.finishExternalTask(task.activeTaskId(), task.controlEpoch(),
+                    sample.failure().outcome(), sample.failure().reason());
+        }
+        var after = engine.statusSnapshot();
+        if (after.controlEpoch() != task.controlEpoch()) {
+            LOG.info("MCAICORE c3_terminal {}", after);
+        }
+    }
+
+    private void publishProvenanceToken(Minecraft client) {
         CoreEngine.Token liveToken = dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
                 && client.getSingleplayerServer() != null
                 ? engine.currentToken() : null;
@@ -378,11 +403,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // Guard, timeout and local F8 yield no liveToken: receipts fail closed.
         IntegratedServerProvenance.setActiveTask(liveToken,
                 liveToken == null ? null : client.player.getUUID());
-        if (liveToken != null && baritone.getMineProcess().isActive()) {
+        if (liveToken != null && (baritone.getMineProcess().isActive()
+                || engine.report().status() == CoreEngine.Status.FINALIZING_DROPS)) {
             IntegratedServerProvenance.arm(liveToken, client.player.getUUID());
         } else {
             IntegratedServerProvenance.arm(null,null);
         }
+    }
+
+    private void updateProvenance(Minecraft client) {
+        publishProvenanceToken(client);
         if (dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
                 && client.getSingleplayerServer() != null) {
             processServerProofs(client);
@@ -397,6 +427,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             Set<String> pendingItems = new HashSet<>();
             for (PendingPickup p : pendingProofs) pendingItems.add(p.proof().itemId());
             for (PendingConsumption c : pendingConsumptions) pendingItems.add(c.proof().itemId());
+            // Inventory can arrive before the receipt is visible in the queue.
+            // Retain this item's baseline for the live C3 task; the frozen
+            // gate still requires a matching server receipt and exact delta.
+            if (engine.statusSnapshot().activeTaskId() != null
+                    && dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)) {
+                pendingItems.add(engine.report().targetItem());
+            }
             int changes = attribution.reconcileUnattributedChanges(pendingItems);
             if (changes > 0) LOG.warn("MCAICORE inventory_anomaly changed_item_types={} trusted_mining=0", changes);
         }

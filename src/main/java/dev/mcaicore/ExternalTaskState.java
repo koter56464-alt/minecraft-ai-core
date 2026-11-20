@@ -51,20 +51,25 @@ final class ExternalTaskState {
         final int count;
         final int radius;
         final long startTick;
+        final int confirmedBaseline;
         long leaseDeadline;
         long lastProgressTick;
+        long finalizingTick;
+        int entryInventoryTargetCount;
+        boolean pickupObservedDuringFinalization;
         int mined;
         private int inventoryCount;
         private CoreEngine.ProgressSample previous;
         private CoreEngine.ProgressSample positionAnchor;
 
-        Task(String id, String block, int count, int radius, long tick, int inventoryCount) {
+        Task(String id, String block, int count, int radius, long tick, int inventoryCount, int confirmedBaseline) {
             this.id = id;
             this.block = block;
             this.count = count;
             this.radius = radius;
             this.startTick = tick;
             this.inventoryCount = inventoryCount;
+            this.confirmedBaseline = confirmedBaseline;
             leaseDeadline = tick + CoreEngine.LEASE_TICKS;
         }
 

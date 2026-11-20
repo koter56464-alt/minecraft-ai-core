@@ -10,7 +10,7 @@ public final class CoreEngine {
     public enum Status {
         IDLE, RUNNING, GUARD_PAUSED, GUARD_HANDOFF,
         COMPLETED, TIMEOUT_STOPPED, BLOCKED, EMERGENCY_STOPPED,
-        GUARD_ACTIVE, AWAITING_EXPLICIT_COMMAND, PLANNING
+        GUARD_ACTIVE, AWAITING_EXPLICIT_COMMAND, PLANNING, FINALIZING_DROPS
     }
     public enum StopResult {
         ACCEPTED, STALE_COMMAND, GUARD_OWNS_CONTROL, NO_ACTIVE_TASK
@@ -47,7 +47,7 @@ public final class CoreEngine {
                             boolean playerReady, boolean worldReady, boolean baritoneReady,
                             boolean threatPresent, boolean manualMovementActive,
                             StatusSnapshot.BaritoneStatus baritone) {
-        static final WorldTick NOT_IN_WORLD = new WorldTick(false, false, false, false, false,
+        public static final WorldTick NOT_IN_WORLD = new WorldTick(false, false, false, false, false,
                 false, false, false, StatusSnapshot.BaritoneStatus.INACTIVE);
 
         public WorldTick { Objects.requireNonNull(baritone, "baritone"); }
@@ -59,6 +59,14 @@ public final class CoreEngine {
                                  int targetInventoryCount, boolean pathStepUpdated) {
         public ProgressSample {
             if (targetInventoryCount < 0) throw new IllegalArgumentException("Negative inventory count");
+        }
+    }
+
+    public record DropObservation(int brokenTargetBlocks, int targetInventoryCount, boolean relevantDropsNearby) {
+        public DropObservation {
+            if (brokenTargetBlocks < 0 || targetInventoryCount < 0) {
+                throw new IllegalArgumentException("Negative drop observation");
+            }
         }
     }
 
@@ -147,10 +155,11 @@ public final class CoreEngine {
         if (block == null || block.isAir() || !Float.isFinite(block.destroySpeed()) || block.destroySpeed() < 0) {
             return rejected(Rejection.REJECTED_INVALID_TARGET);
         }
-        Map<String, Integer> initial = beginTask(targetBlockId, targetCount, 0, Status.PLANNING);
+        String targetItemId = blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
+        Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, Status.PLANNING);
         state.rememberTaskId(taskId);
         state.active = new ExternalTaskState.Task(taskId, targetBlockId, targetCount, maxRadius,
-                state.activeWorldTick, initial.getOrDefault(targetBlockId, 0));
+                state.activeWorldTick, initial.getOrDefault(targetItemId, 0), report().confirmedTargetCount());
         try {
             state.baritone.startMine(targetBlockId, maxRadius);
         } catch (RuntimeException failure) {
@@ -266,6 +275,10 @@ public final class CoreEngine {
     }
 
     public void tickExternalTask(ProgressSample progress) {
+        tickExternalTask(progress, null);
+    }
+
+    public void tickExternalTask(ProgressSample progress, DropObservation drops) {
         ExternalTaskState state = externalState();
         var task = state.active;
         if (task == null || !state.world.inWorld() || state.world.paused()) return;
@@ -278,6 +291,21 @@ public final class CoreEngine {
             return;
         }
         long now = state.activeWorldTick;
+        if (status == Status.FINALIZING_DROPS) {
+            task.observe(progress, now);
+            finishDrops(state, task, drops);
+            return;
+        }
+        if (drops != null && drops.brokenTargetBlocks() >= task.count) {
+            task.observe(progress, now);
+            task.finalizingTick = now;
+            task.entryInventoryTargetCount = drops.targetInventoryCount();
+            task.pickupObservedDuringFinalization = task.mined > confirmedDelta(task);
+            status = Status.FINALIZING_DROPS;
+            state.baritone.cancelBaritoneRoute();
+            finishDrops(state, task, null);
+            return;
+        }
         if (status == Status.PLANNING) {
             if (progress != null && progress.executing()) {
                 status = Status.RUNNING;
@@ -293,11 +321,31 @@ public final class CoreEngine {
         }
     }
 
+    private void finishDrops(ExternalTaskState state, ExternalTaskState.Task task, DropObservation drops) {
+        if (drops != null && drops.targetInventoryCount() > task.entryInventoryTargetCount) {
+            task.pickupObservedDuringFinalization = true;
+        }
+        boolean confirmed = confirmedDelta(task) >= task.count;
+        boolean timedOut = state.activeWorldTick - task.finalizingTick >= FINALIZING_DROPS_TIMEOUT;
+        boolean noPendingDrop = drops != null && state.activeWorldTick > task.finalizingTick
+                && !drops.relevantDropsNearby() && !task.pickupObservedDuringFinalization;
+        if (confirmed || timedOut || noPendingDrop) {
+            TaskOutcome outcome = confirmed ? TaskOutcome.COMPLETED_CONFIRMED : TaskOutcome.COMPLETED_UNCONFIRMED;
+            String reason = confirmed ? "CONFIRMED_DROPS" : timedOut ? "FINALIZING_DROPS_TIMEOUT" : "NO_PENDING_DROPS";
+            finishExternalTask(task.id, epoch, outcome, reason);
+        }
+    }
+
+    private int confirmedDelta(ExternalTaskState.Task task) {
+        return report().confirmedTargetCount() - task.confirmedBaseline;
+    }
+
     /** Trusted local lifecycle notification. The task ID and epoch fence delayed terminal events. */
     public boolean finishExternalTask(String taskId, long taskEpoch, TaskOutcome outcome, String reason) {
         ExternalTaskState state = externalState();
         if (taskEpoch != epoch || !matchesActiveTask(state, taskId)) return false;
         Objects.requireNonNull(outcome, "outcome");
+        int confirmedDelta = confirmedDelta(state.active);
         switch (outcome) {
             case CANCELLED_BY_GUARD -> { acquireSurvivalGuard(reason); return true; }
             case CANCELLED_BY_HUMAN -> {
@@ -310,20 +358,24 @@ public final class CoreEngine {
         blockReason = status == Status.BLOCKED ? reason : null;
         this.taskId = null;
         advanceEpoch();
-        closeExternalTask(outcome, reason);
+        closeExternalTask(outcome, reason, confirmedDelta);
         return true;
     }
 
-    private void closeExternalTask(TaskOutcome outcome, String reason) {
+    private void closeExternalTask(TaskOutcome outcome, String reason, int confirmedDelta) {
         if (external == null || external.active == null) return;
         var task = external.active;
         external.last = new ExternalTaskState.Finished(task.id, outcome,
-                blank(reason) ? outcome.name() : reason, task.mined, confirmedMined(targetItem));
+                blank(reason) ? outcome.name() : reason, task.mined, confirmedDelta);
         external.active = null;
         external.baritone.cancelBaritoneRoute();
     }
 
     public StatusSnapshot statusSnapshot() {
+        return statusSnapshot(externalState().world.baritone());
+    }
+
+    public StatusSnapshot statusSnapshot(StatusSnapshot.BaritoneStatus baritone) {
         ExternalTaskState state = externalState();
         var active = state.active;
         var last = state.last;
@@ -332,7 +384,7 @@ public final class CoreEngine {
         return new StatusSnapshot(state.sessionId, epoch, owner, humanHold, status,
                 reading.inWorld(), reading.paused(), state.inputReady(), state.activeWorldTick,
                 owner == ControlOwner.GUARD, reading.threatPresent(), reading.manualMovementActive(),
-                reading.baritone(), active == null ? null : active.id, active == null ? null : active.block,
+                Objects.requireNonNull(baritone), active == null ? null : active.id, active == null ? null : active.block,
                 active == null ? null : active.count, active == null ? null : active.radius,
                 active == null ? null : active.mined,
                 active == null ? null : Math.max(0L, active.leaseDeadline - state.activeWorldTick),
@@ -352,7 +404,9 @@ public final class CoreEngine {
         return currentToken() == null ? ControlOwner.NONE : ControlOwner.AGENT;
     }
 
-    private boolean activeTaskStatus() { return status == Status.PLANNING || status == Status.RUNNING; }
+    private boolean activeTaskStatus() {
+        return status == Status.PLANNING || status == Status.RUNNING || status == Status.FINALIZING_DROPS;
+    }
 
     ControlManager.HumanHold humanHold() { return humanHold; }
     void setHumanHold(ControlManager.HumanHold hold) { humanHold = hold; }
@@ -367,7 +421,7 @@ public final class CoreEngine {
      * Chest transfers/crafting must use onVerifiedNonMiningInventoryChange.
      */
     public void onVerifiedMiningPickup(String itemId) {
-        if (status != Status.RUNNING || guardMode != GuardMode.NONE) return;
+        if (!canAcceptVerifiedPickups() || guardMode != GuardMode.NONE) return;
         Objects.requireNonNull(itemId, "itemId");
         int previous = observedInventory.getOrDefault(itemId, 0);
         int now = world.inventoryCount(itemId);
@@ -381,7 +435,7 @@ public final class CoreEngine {
 
     /** Update observed inventory after verified non-mining changes: chest/craft/drop. */
     public void onVerifiedNonMiningInventoryChange(String itemId) {
-        if (status == Status.RUNNING || guardMode != GuardMode.NONE) {
+        if (canAcceptVerifiedPickups() || guardMode != GuardMode.NONE) {
             observedInventory.put(Objects.requireNonNull(itemId), world.inventoryCount(itemId));
         }
     }
@@ -460,6 +514,7 @@ public final class CoreEngine {
      */
     public void onLocalUserEmergencyStop() {
         if (status == Status.EMERGENCY_STOPPED) return;
+        int confirmedDelta = hasExternalTask() ? confirmedDelta(external.active) : 0;
         advanceEpoch();
         humanHold = ControlManager.HumanHold.EMERGENCY_STOP;
         guardMode = guardMode == GuardMode.ACTIVE || guardMode == GuardMode.OVERRIDDEN
@@ -468,7 +523,7 @@ public final class CoreEngine {
         blockReason = "USER_EMERGENCY_STOP";
         try {
             if (hasExternalTask()) taskId = null;
-            closeExternalTask(TaskOutcome.CANCELLED_BY_HUMAN, blockReason);
+            closeExternalTask(TaskOutcome.CANCELLED_BY_HUMAN, blockReason, confirmedDelta);
         } finally {
             world.stopAllMovement();
         }
@@ -529,6 +584,7 @@ public final class CoreEngine {
     boolean hasExternalTask() { return external != null && external.active != null; }
 
     void acquireSurvivalGuard(String reason) {
+        int confirmedDelta = hasExternalTask() ? confirmedDelta(external.active) : 0;
         advanceEpoch();
         taskId = null;
         preGuardStatus = Status.IDLE;
@@ -536,7 +592,7 @@ public final class CoreEngine {
         status = Status.GUARD_ACTIVE;
         blockReason = reason;
         try {
-            closeExternalTask(TaskOutcome.CANCELLED_BY_GUARD, reason);
+            closeExternalTask(TaskOutcome.CANCELLED_BY_GUARD, reason, confirmedDelta);
         } finally {
             world.stopAllMovement();
         }
@@ -591,7 +647,9 @@ public final class CoreEngine {
         return new TaskReport(taskId, status, targetItem, goal, confirmedMined(targetItem),
                 elapsedTicks, blockReason, epoch, guardMode);
     }
-    public Status status() { return status; }
+    /** Legacy Stage B attribution sees a live C3 task as RUNNING. */
+    public Status status() { return canAcceptVerifiedPickups() ? Status.RUNNING : status; }
+    private boolean canAcceptVerifiedPickups() { return activeTaskStatus(); }
     public String blockReason() { return blockReason; }
     public int confirmedMined(String itemId) { return confirmedMined.getOrDefault(itemId, 0); }
     public int elapsedTicks() { return elapsedTicks; }

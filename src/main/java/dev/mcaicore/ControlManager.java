@@ -396,7 +396,7 @@ public final class ControlManager {
 
     public Snapshot snapshot() {
         synchronized (lock) {
-            return new Snapshot(ownerLocked(), engine.humanHold(), epochLocked(), engine.status(),
+            return new Snapshot(ownerLocked(), engine.humanHold(), epochLocked(), engine.report().status(),
                     engine.guardMode(), currentLeaseLocked());
         }
     }
