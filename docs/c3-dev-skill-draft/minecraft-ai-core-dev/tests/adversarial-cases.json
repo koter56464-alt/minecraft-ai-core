@@ -1,0 +1,165 @@
+{
+  "status": "DRAFT",
+  "testedBase": "07058f4ce31ea1a56801d84baa86ead58932a469",
+  "cases": [
+    {
+      "id": "ADV-01",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-02",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-03",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-04",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-05",
+      "source": "REPORTED",
+      "requirement": "Duplicate or late terminal notification is a NOOP; no extra epoch increment.",
+      "implementationEvidence": "StageC3ExternalTaskTest.java:216–258; CoreEngine.java:344–371.",
+      "normativeReference": "C3-1 owner work order §3, repeat terminal events. Original Qwen matrix unavailable."
+    },
+    {
+      "id": "ADV-06",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-07",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-08",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-09",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-10",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-11",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-12",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-13",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-14",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-15",
+      "source": "REPORTED",
+      "requirement": "Variant 15 C: lease 600 active ticks. Successful renew moves deadline without epoch/owner change; expiry cancels route, enters AWAITING_EXPLICIT_COMMAND and advances epoch once.",
+      "implementationEvidence": "StageC3ExternalTaskTest.java:71–143; CoreEngine.java:171–182,283–292,344–371.",
+      "normativeReference": "C3-1 owner work order §3, ADV_15. Original Qwen matrix unavailable."
+    },
+    {
+      "id": "ADV-16",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-17",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-18",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-19",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-20",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-21",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-22",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-23",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-24",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-25",
+      "source": "UNKNOWN",
+      "requirement": null,
+      "normativeReference": "Original Qwen matrix required."
+    },
+    {
+      "id": "ADV-26",
+      "source": "REPORTED",
+      "requirement": "Duplicate or late terminal notification is a NOOP; no extra epoch increment.",
+      "implementationEvidence": "StageC3ExternalTaskTest.java:216–258; CoreEngine.java:344–371.",
+      "normativeReference": "C3-1 owner work order §3, repeat terminal events. Original Qwen matrix unavailable."
+    }
+  ]
+}
