@@ -13,7 +13,7 @@
 | `C:\Users\user\Documents\Codex\2026-11-17\files-pasted-by-the-user-minecraft\work\SB-RISK-01-candidate\project\fabric\build\libs\mcaicore-0.3.0-dev.jar` | `e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` | `2026-11-19T23:10:27.7740940+03:00` |
 | `C:\Users\user\AppData\Roaming\ModrinthApp\profiles\Minecraft-AI-Core-local\mods\mcaicore-0.3.0-dev.jar` | `e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` | `2026-11-19T23:10:27.7740940+03:00` |
 
-Хэши совпадают. JAR в профиле Modrinth и JAR из каталога сборки представляют один принятый локальный артефакт C2. В таблице указано время изменения файлов. Артефакты проверены без пересборки.
+**C3-CARRY-03 / C2_DOC_CARRYOVER_01 — CLOSED по документации.** Исторический `C2_DEV_JAR_SHA256=e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` зафиксирован в коммите `bcd053b` и независимо встречается в сохранённом `outputs/c3-evidence/game-jar-hashes.json` за 20.11.2026 для копии Modrinth. `C2_DEV_JAR_PHYSICAL=NOT_AVAILABLE` в проверенных локальных каталогах. Указанные в таблице пути исторические, сейчас на них J5. Повторно вычислить хэш C2 по бинарнику не удалось. Перечень `CoreEngine.Status` сверен по исходникам `0e93ee1`. Семантика F8/F9 того же HEAD приведена ниже.
 
 Канонический JAR Stage B остаётся **FROZEN** с SHA-256 `08f5339f4c8c1bec2787ac2f62ea6032bc41114d10a7191773428f4fcd960df4`. Артефакт C2 не заменяет канонический Stage B, даже если имя и относительный путь совпадают. См. [закрытие Stage B](STAGE_B_CLOSURE.md).
 
