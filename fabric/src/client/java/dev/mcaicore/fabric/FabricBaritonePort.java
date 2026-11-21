@@ -29,6 +29,7 @@ final class FabricBaritonePort implements BaritonePort {
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
     record Failure(TaskOutcome outcome, String reason) { }
     record Sample(CoreEngine.ProgressSample progress, CoreEngine.DropObservation drops, Failure failure) { }
+    private record RadiusExit(String source, BlockPos position, BlockPos pathEnd) { }
 
     private final Minecraft client;
     private final IBaritone baritone;
@@ -38,7 +39,7 @@ final class FabricBaritonePort implements BaritonePort {
     private int radius;
     private int brokenTargetBlocks;
     private boolean issued;
-    private boolean radiusViolation;
+    private BlockPos rejectedAttack;
     private Goal retiredGoal;
     private IPathExecutor checkedPath;
     private IPathExecutor checkedNext;
@@ -67,7 +68,7 @@ final class FabricBaritonePort implements BaritonePort {
         radius = maxRadius;
         brokenTargetBlocks = 0;
         attackedBlock = null;
-        radiusViolation = false;
+        rejectedAttack = null;
         checkedPath = null;
         checkedNext = null;
         issued = true;
@@ -113,7 +114,7 @@ final class FabricBaritonePort implements BaritonePort {
     boolean blocksAttack(BlockPos pos, StatusSnapshot task, int breakLimit) {
         if (!issued || task.activeTaskId() == null || task.targetBlockId() == null) return false;
         if (!insideRadius(pos)) {
-            radiusViolation = true;
+            if (rejectedAttack == null) rejectedAttack = pos.immutable();
             return true;
         }
         if (brokenTargetBlocks >= breakLimit) return true;
@@ -129,7 +130,8 @@ final class FabricBaritonePort implements BaritonePort {
                 pathing.isPathing(), issued || guardIssued);
     }
 
-    Sample sample(StatusSnapshot task, String targetItem, int count, boolean pendingReceipt, int breakLimit) {
+    Sample sample(StatusSnapshot task, String targetItem, int count, boolean pendingReceipt, int breakLimit,
+                  boolean c4Mining) {
         var player = client.player;
         var pathing = baritone.getPathingBehavior();
         var cursor = client.hitResult instanceof BlockHitResult hit ? hit.getBlockPos() : null;
@@ -148,13 +150,20 @@ final class FabricBaritonePort implements BaritonePort {
                                 entity -> entity.isAlive() && entity.getItem().is(item)).isEmpty());
         Failure failure = null;
         if (task.status() != CoreEngine.Status.FINALIZING_DROPS && brokenTargetBlocks < breakLimit) {
+            RadiusExit exit;
             if (!loaded(player.blockPosition()) || (mining && cursor != null && !loaded(cursor))
                     || nextStepUnloaded(path)) {
                 failure = new Failure(TaskOutcome.CHUNK_UNLOADED, "PLAYER_OR_TARGET_CHUNK_UNLOADED");
-            } else if (radiusViolation || !insideRadius(player.blockPosition())
-                    || (mining && cursor != null && !insideRadius(cursor))
-                    || pathOutsideRadius(path, checkedPath) || pathOutsideRadius(next, checkedNext)) {
+            } else if ((exit = radiusExit(player.blockPosition(), mining ? cursor : null, path, next)) != null) {
                 failure = new Failure(TaskOutcome.PATH_FAILED, "MAX_RADIUS_EXCEEDED");
+                if (c4Mining) {
+                    LOG.info("MCAICORE C4 mining_envelope task={} epoch={} source={} origin={} player={} "
+                                    + "radius={} firstOutside={} pathEnd={} distanceSquared={} broken={}",
+                            task.activeTaskId(), task.controlEpoch(), exit.source(), origin.toShortString(),
+                            player.blockPosition().toShortString(), radius, exit.position().toShortString(),
+                            exit.pathEnd() == null ? "-" : exit.pathEnd().toShortString(),
+                            origin.distSqr(exit.position()), brokenTargetBlocks);
+                }
             } else if (item != Items.AIR && player.getInventory().getFreeSlot() < 0
                     && player.getInventory().getSlotWithRemainingSpace(new ItemStack(item)) < 0) {
                 failure = new Failure(TaskOutcome.INVENTORY_FULL, "NO_SPACE_FOR_TARGET_ITEM");
@@ -167,9 +176,19 @@ final class FabricBaritonePort implements BaritonePort {
         return new Sample(progress, drops, failure);
     }
 
-    private boolean pathOutsideRadius(IPathExecutor candidate, IPathExecutor checked) {
-        return candidate != null && candidate != checked
-                && candidate.getPath().positions().stream().anyMatch(pos -> !insideRadius(pos));
+    private RadiusExit radiusExit(BlockPos player, BlockPos cursor, IPathExecutor path, IPathExecutor next) {
+        if (rejectedAttack != null) return new RadiusExit("ATTACK", rejectedAttack, null);
+        if (!insideRadius(player)) return new RadiusExit("PLAYER", player, null);
+        if (cursor != null && !insideRadius(cursor)) return new RadiusExit("CURSOR", cursor, null);
+        RadiusExit current = pathRadiusExit("CURRENT_PATH", path, checkedPath);
+        return current == null ? pathRadiusExit("NEXT_PATH", next, checkedNext) : current;
+    }
+
+    private RadiusExit pathRadiusExit(String source, IPathExecutor candidate, IPathExecutor checked) {
+        if (candidate == null || candidate == checked) return null;
+        var path = candidate.getPath();
+        return path.positions().stream().filter(pos -> !insideRadius(pos)).findFirst()
+                .map(pos -> new RadiusExit(source, pos, path.getDest())).orElse(null);
     }
 
     private boolean nextStepUnloaded(IPathExecutor path) {

@@ -534,7 +534,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         String item = engine.report().targetItem();
         boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
         var sample = navigation.sample(task, item, world.inventoryCount(item), pendingReceipt,
-                oakMission.miningBreakLimit(task));
+                oakMission.miningBreakLimit(task), oakMission.ownsMining(task));
         engine.tickExternalTask(sample.progress(), oakMission.miningObservation(task, sample.drops()));
         if (sample.failure() != null) {
             engine.finishExternalTask(task.activeTaskId(), task.controlEpoch(),

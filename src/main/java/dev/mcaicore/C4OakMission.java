@@ -63,10 +63,14 @@ public final class C4OakMission {
     }
 
     public int miningBreakLimit(StatusSnapshot task) {
-        if (phase == Phase.MINING && leg.equals(task.activeTaskId()) && epoch == task.controlEpoch()) {
+        if (ownsMining(task)) {
             return task.targetCount() + PICKUP_BREAK_HEADROOM;
         }
         return task.targetCount();
+    }
+
+    public boolean ownsMining(StatusSnapshot task) {
+        return phase == Phase.MINING && leg.equals(task.activeTaskId()) && epoch == task.controlEpoch();
     }
 
     /** Keep MineProcess collecting while there is bounded headroom and proof is still missing. */
@@ -134,6 +138,17 @@ public final class C4OakMission {
                 applyPlan(planNumber == 1 ? Plan.NEAR : Plan.WIDE);
             } else if (ready(snapshot) && ticket.equals(replyTicket) && reply != null) {
                 applyPlan(reply);
+            }
+            return;
+        }
+
+        if (phase == Phase.RETURNING && leg == null) {
+            if (epoch != snapshot.controlEpoch() || snapshot.owner() != ControlOwner.NONE) {
+                cancel("EPOCH_CHANGED");
+            } else if (snapshot.activeWorldTick() >= deadline) {
+                finish(Phase.FAILED, "RETURN_RETRY_NOT_READY");
+            } else if (ready(snapshot)) {
+                returnHome();
             }
             return;
         }
@@ -210,7 +225,15 @@ public final class C4OakMission {
                 }
             }
             if (planNumber < MAX_PLANS) {
-                requestPlan(snapshot.activeWorldTick(), snapshot.lastTaskReason());
+                if (phase == Phase.RETURNING) {
+                    // Use the existing mission attempt budget. A mining-plan reply cannot change a HOME route.
+                    planNumber++;
+                    leg = null;
+                    reason = snapshot.lastTaskReason();
+                    deadline = snapshot.activeWorldTick() + PLAN_TIMEOUT;
+                } else {
+                    requestPlan(snapshot.activeWorldTick(), snapshot.lastTaskReason());
+                }
                 return;
             }
             finish(Phase.FAILED, snapshot.lastTaskReason());

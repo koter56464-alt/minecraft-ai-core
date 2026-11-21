@@ -125,6 +125,45 @@ final class C4OakMissionTest {
     }
 
     @Test
+    void returnRecoversLocallyWithoutAnotherModelTicketAndKeepsTheExistingBudget() {
+        var f = new Fixture();
+        f.start(true);
+        String initialTicket = f.state().ticket();
+        f.mission.tick(initialTicket, C4OakMission.Plan.NEAR);
+        f.credit(16);
+        f.terminate(TaskOutcome.COMPLETED_CONFIRMED);
+        for (int attempt = 2; attempt <= 3; attempt++) {
+            var oldTask = f.snapshot();
+            f.terminate(TaskOutcome.STUCK_TIMEOUT);
+            assertEquals(RETURNING, f.state().phase());
+            assertEquals(attempt, f.state().planNumber());
+            assertNull(f.state().ticket());
+            assertNull(f.snapshot().activeTaskId());
+            f.mission.tick(initialTicket, C4OakMission.Plan.ABORT);
+            assertEquals(attempt, f.returnStarts);
+            assertFalse(f.engine.completePrototypeReturn(oldTask.activeTaskId(), oldTask.controlEpoch()));
+        }
+        f.terminate(TaskOutcome.PATH_FAILED);
+        assertEquals(FAILED, f.state().phase());
+        assertEquals(3, f.returnStarts);
+    }
+
+    @Test
+    void f8BetweenReturnAttemptsFencesThePendingRecovery() {
+        var f = new Fixture();
+        f.start(false);
+        f.mission.tick(null, null);
+        f.credit(16);
+        f.terminate(TaskOutcome.COMPLETED_CONFIRMED);
+        f.terminate(TaskOutcome.STUCK_TIMEOUT);
+        f.control.humanStop("F8");
+        f.control.humanRelease("F9");
+        f.mission.tick(null, null);
+        assertEquals(CANCELLED, f.state().phase());
+        assertEquals(1, f.returnStarts);
+    }
+
+    @Test
     void guardRevokesRouteWithoutPermittingPlannerToResume() {
         var f = new Fixture();
         f.start(false);
