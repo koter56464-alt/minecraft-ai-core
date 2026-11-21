@@ -2,6 +2,7 @@ package dev.mcaicore.fabric;
 
 import baritone.api.IBaritone;
 import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.path.IPathExecutor;
 import dev.mcaicore.BaritonePort;
 import dev.mcaicore.CoreEngine;
@@ -45,6 +46,18 @@ final class FabricBaritonePort implements BaritonePort {
     FabricBaritonePort(Minecraft client, IBaritone baritone) {
         this.client = client;
         this.baritone = baritone;
+    }
+
+    void startReturn(BlockPos home) {
+        retiredGoal = null;
+        issued = true;
+        baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(home));
+    }
+
+    CoreEngine.ProgressSample returnProgress() {
+        var player = client.player;
+        return new CoreEngine.ProgressSample(baritone.getPathingBehavior().isPathing(),
+                player.getX(), player.getY(), player.getZ(), 0, null, 0, false);
     }
 
     @Override public void startMine(String targetBlockId, int maxRadius) {
@@ -98,7 +111,7 @@ final class FabricBaritonePort implements BaritonePort {
     }
 
     boolean blocksAttack(BlockPos pos, StatusSnapshot task) {
-        if (!issued || task.activeTaskId() == null) return false;
+        if (!issued || task.activeTaskId() == null || task.targetBlockId() == null) return false;
         if (!insideRadius(pos)) {
             radiusViolation = true;
             return true;

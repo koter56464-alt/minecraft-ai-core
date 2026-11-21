@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "mcaicore",
   "version": "${version}",
-  "name": "Minecraft AI Core (Stage B skeleton)",
-  "description": "Client-only experimental safety supervisor; no AI bridge or auto-mining templates.",
+  "name": "Minecraft AI Core (C4 oak prototype)",
+  "description": "Experimental single-player oak mission with a local MCP planner bridge.",
   "environment": "client",
   "mixins": ["mcaicore.mixins.json"],
   "entrypoints": {

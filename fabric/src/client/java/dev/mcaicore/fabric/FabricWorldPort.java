@@ -669,7 +669,7 @@ public final class FabricWorldPort implements GuardPort {
                 SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
     }
 
-    private boolean isSafeAnchor(BlockPos origin) {
+    boolean isSafeAnchor(BlockPos origin) {
         if (client.level == null || client.player == null) return false;
         return SafeAnchorPolicy.acceptable(new SafeAnchorPolicy.Probe() {
             @Override public boolean loaded(int x, int y, int z) {

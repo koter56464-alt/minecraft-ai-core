@@ -201,6 +201,27 @@ public final class CoreEngine {
         return CommandResult.ACCEPTED;
     }
 
+    /** Experimental C4 route, under the same authority, lease and cancellation as a C3 task. */
+    public CommandResult startPrototypeReturn(String sessionId, long controlEpoch, String taskId, Runnable start) {
+        ExternalTaskState state = externalState();
+        CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, taskId);
+        if (error != null) return error;
+        if (state.world.threatPresent()) return rejected(Rejection.REJECTED_NOT_READY);
+        if (!previousTaskSettled(state)) return rejected(Rejection.REJECTED_PREVIOUS_TASK_SETTLING);
+        if (state.baritone.isExternalBusy()) return rejected(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL);
+        if (state.hasTaskId(taskId)) return rejected(Rejection.REJECTED_DUPLICATE_TASK_ID);
+        Objects.requireNonNull(start);
+        beginTask(null, 0, 0, Status.PLANNING);
+        state.rememberTaskId(taskId);
+        state.active = new ExternalTaskState.Task(taskId, null, 0, 0, state.activeWorldTick, 0, 0);
+        try {
+            start.run();
+        } catch (RuntimeException failure) {
+            finishExternalTask(taskId, epoch, TaskOutcome.PATH_FAILED, "START_RETURN_FAILED");
+        }
+        return CommandResult.ACCEPTED;
+    }
+
     public CommandResult stopExternalTask(String sessionId, long controlEpoch, String commandId,
                                           String taskId, String reason) {
         ExternalTaskState state = externalState();
@@ -255,7 +276,16 @@ public final class CoreEngine {
     }
 
     public boolean acceptsExternalPickup(Token token) {
-        return hasExternalTask() && token != null && token.equals(currentToken()) && !leaseExpired(external);
+        return hasExternalTask() && external.active.block != null
+                && token != null && token.equals(currentToken()) && !leaseExpired(external);
+    }
+
+    /** The prototype game adapter calls this only after observing a safe arrival. */
+    public boolean completePrototypeReturn(String taskId, long taskEpoch) {
+        if (!hasExternalTask() || external.active.block != null || leaseExpired(external)
+                || external.world.paused() || !external.inputReady() || external.world.threatPresent()
+                || external.world.manualMovementActive()) return false;
+        return finishExternalTask(taskId, taskEpoch, TaskOutcome.COMPLETED_CONFIRMED, "WITHIN_HOME_RADIUS");
     }
 
     private static boolean previousTaskSettled(ExternalTaskState state) {
@@ -466,7 +496,8 @@ public final class CoreEngine {
                     int delta = confirmedDelta(task);
                     var terminal = outcome;
                     String terminalReason = reason;
-                    if (outcome == TaskOutcome.COMPLETED_CONFIRMED || outcome == TaskOutcome.COMPLETED_UNCONFIRMED) {
+                    if (task.block != null && (outcome == TaskOutcome.COMPLETED_CONFIRMED
+                            || outcome == TaskOutcome.COMPLETED_UNCONFIRMED)) {
                         if (delta >= task.count) {
                             terminal = TaskOutcome.COMPLETED_CONFIRMED;
                             terminalReason = "CONFIRMED_DROPS";

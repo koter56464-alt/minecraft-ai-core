@@ -39,7 +39,6 @@ import org.slf4j.LoggerFactory;
 import dev.mcaicore.GuardPlan;
 
 /**
- * Stage B manual test harness: no MCP, shell, Codex or remote stop API.
  * F6: start a bounded C3 mining task.
  * F7: save local home; F8: emergency stop; F9: local emergency reset; F10: local return home.
  * Exercises real tick and sensor plumbing on a throwaway test world.
@@ -97,6 +96,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
     private GuardPlan previousPlan;
+    private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG);
+    private dev.mcaicore.C4OakMission oakMission;
 
     @Override public void onInitializeClient() {
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
@@ -123,6 +124,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         LevelRenderEvents.END_MAIN.register(context -> renderTicks++);
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         commands.register();
+        c4Commands.register();
         ClientPlayerBlockBreakEvents.AFTER.register((level, player, pos, state) -> {
             if (navigation != null) navigation.afterBlockBreak(level, player, pos, state);
         });
@@ -182,6 +184,30 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
         guard = new SurvivalGuard(control, world, world::readSurvival);
+        oakMission = new dev.mcaicore.C4OakMission(engine, new dev.mcaicore.C4OakMission.Game() {
+            @Override public dev.mcaicore.C4OakMission.Home captureSafeHome() {
+                var pos = client.player.blockPosition();
+                return world.isSafeAnchor(pos)
+                        ? new dev.mcaicore.C4OakMission.Home(pos.getX(), pos.getY(), pos.getZ()) : null;
+            }
+
+            @Override public int oakCount() { return world.inventoryCount(dev.mcaicore.C4OakMission.OAK); }
+
+            @Override public boolean homeIsSafe(dev.mcaicore.C4OakMission.Home home) {
+                return world.isSafeAnchor(position(home));
+            }
+
+            @Override public boolean atHome(dev.mcaicore.C4OakMission.Home home) {
+                var player = client.player;
+                return home.contains(player.getX(), player.getY(), player.getZ());
+            }
+
+            @Override public void miningAccepted() { onTaskAccepted(client); }
+
+            @Override public void startReturn(dev.mcaicore.C4OakMission.Home home) {
+                navigation.startReturn(position(home));
+            }
+        });
         attribution = new InventoryProvenanceGate(engine, world);
         observedDrops = new ClientDropObserver();
         previousPlan = null;
@@ -246,6 +272,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     private void onPlayerLifeChanged(Minecraft client, boolean dimensionChanged) {
+        c4Commands.invalidate(oakMission, "PLAYER_LIFE_CHANGED");
         boolean guardOwnedControl = control.owner() == ControlManager.Authority.GUARD;
         boolean revoked = engine.revokeExternalForRespawn();
         if (revoked) {
@@ -279,6 +306,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void disconnectTask() {
         control.runLocked(() -> {
+            c4Commands.invalidate(oakMission, "DISCONNECTED");
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
             if (!hasTask) navigation.cancelBaritoneRoute();
@@ -304,8 +332,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void logTransition(ControlManager.Transition t) {
         if (t == null || t.kind() == ControlManager.TransitionKind.NOOP) return;
         switch (t.kind()) {
-            case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE ->
-                    commands.invalidatePending(t.epochAfter(), t.kind().name());
+            case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE -> {
+                commands.invalidatePending(t.epochAfter(), t.kind().name());
+                c4Commands.invalidate(oakMission, t.kind().name());
+            }
             default -> { }
         }
         LOG.warn("MCAICORE control_transition kind={} from={} to={} controlEpoch={}->{} taskStopped={} reason={}",
@@ -422,6 +452,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         commands.tick(engine, () -> onTaskAccepted(client));
         updateProvenance(client);
         tickExternalTask();
+        c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null);
         publishProvenanceToken(client);
         commands.observeStopPositions(engine.statusSnapshot(), manualMovementDown);
         var controlSnapshot = control.snapshot();
@@ -484,6 +515,18 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void tickExternalTask() {
         var task = engine.statusSnapshot();
         if (task.activeTaskId() == null || task.paused()) return;
+        if (task.targetBlockId() == null) {
+            engine.tickExternalTask(navigation.returnProgress());
+            var home = oakMission.state().home();
+            var player = Minecraft.getInstance().player;
+            if (home != null && home.contains(player.getX(), player.getY(), player.getZ())
+                    && world.isSafeAnchor(position(home))
+                    && engine.completePrototypeReturn(task.activeTaskId(), task.controlEpoch())) {
+                LOG.info("MCAICORE C4 arrival home={} position={} oak={}",
+                        home, playerPosition(), world.inventoryCount(dev.mcaicore.C4OakMission.OAK));
+            }
+            return;
+        }
         String item = engine.report().targetItem();
         boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
         var sample = navigation.sample(task, item, world.inventoryCount(item), pendingReceipt);
@@ -503,7 +546,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void publishProvenanceToken(Minecraft client) {
         CoreEngine.Token liveToken = dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
-                && client.getSingleplayerServer() != null
+                && client.getSingleplayerServer() != null && engine.statusSnapshot().targetBlockId() != null
                 ? engine.currentToken() : null;
         // Already spawned drops keep their task binding through the vanilla
         // pickup delay even after Baritone's MineProcess becomes inactive.
@@ -538,13 +581,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             // Inventory can arrive before the receipt is visible in the queue.
             // Retain this item's baseline for the live C3 task; the frozen
             // gate still requires a matching server receipt and exact delta.
-            if (engine.statusSnapshot().activeTaskId() != null
+            if (engine.statusSnapshot().targetBlockId() != null
                     && dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)) {
                 pendingItems.add(engine.report().targetItem());
             }
             int changes = attribution.reconcileUnattributedChanges(pendingItems);
             if (changes > 0) LOG.warn("MCAICORE inventory_anomaly changed_item_types={} trusted_mining=0", changes);
         }
+    }
+
+    private static net.minecraft.core.BlockPos position(dev.mcaicore.C4OakMission.Home home) {
+        return new net.minecraft.core.BlockPos(home.x(), home.y(), home.z());
     }
 
     private boolean canReconcileProofs(Minecraft client, CoreEngine.Token token) {
