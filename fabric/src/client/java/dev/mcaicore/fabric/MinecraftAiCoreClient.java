@@ -129,8 +129,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (navigation != null) navigation.afterBlockBreak(level, player, pos, state);
         });
         AttackBlockCallback.EVENT.register((player, level, hand, pos, direction) -> {
-            if (level == lastLevel && navigation != null && engine != null
-                    && navigation.blocksAttack(pos, engine.statusSnapshot())) return InteractionResult.FAIL;
+            if (level == lastLevel && navigation != null && engine != null) {
+                var task = engine.statusSnapshot();
+                if (task.targetBlockId() != null && navigation.blocksAttack(pos, task, oakMission.miningBreakLimit(task))) {
+                    return InteractionResult.FAIL;
+                }
+            }
             return InteractionResult.PASS;
         });
         ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
@@ -529,8 +533,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         String item = engine.report().targetItem();
         boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
-        var sample = navigation.sample(task, item, world.inventoryCount(item), pendingReceipt);
-        engine.tickExternalTask(sample.progress(), sample.drops());
+        var sample = navigation.sample(task, item, world.inventoryCount(item), pendingReceipt,
+                oakMission.miningBreakLimit(task));
+        engine.tickExternalTask(sample.progress(), oakMission.miningObservation(task, sample.drops()));
         if (sample.failure() != null) {
             engine.finishExternalTask(task.activeTaskId(), task.controlEpoch(),
                     sample.failure().outcome(), sample.failure().reason());

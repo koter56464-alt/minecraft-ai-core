@@ -10,6 +10,7 @@ public final class C4OakMission {
     private static final int MAX_PLANS = 3;
     private static final int PLAN_TIMEOUT = 300;
     private static final int LEG_TIMEOUT = 1800;
+    private static final int PICKUP_BREAK_HEADROOM = 8;
 
     public enum Phase { IDLE, PLANNING, MINING, RETURNING, SUCCEEDED, FAILED, CANCELLED }
     public enum Plan { NEAR, WIDE, ABORT }
@@ -59,6 +60,23 @@ public final class C4OakMission {
 
     public boolean active() {
         return phase == Phase.PLANNING || phase == Phase.MINING || phase == Phase.RETURNING;
+    }
+
+    public int miningBreakLimit(StatusSnapshot task) {
+        if (phase == Phase.MINING && leg.equals(task.activeTaskId()) && epoch == task.controlEpoch()) {
+            return task.targetCount() + PICKUP_BREAK_HEADROOM;
+        }
+        return task.targetCount();
+    }
+
+    /** Keep MineProcess collecting while there is bounded headroom and proof is still missing. */
+    public CoreEngine.DropObservation miningObservation(StatusSnapshot task, CoreEngine.DropObservation drops) {
+        if (drops.brokenTargetBlocks() >= task.targetCount() && drops.brokenTargetBlocks() < miningBreakLimit(task)
+                && engine.report().confirmedTargetCount() < task.targetCount()) {
+            return new CoreEngine.DropObservation(task.targetCount() - 1, drops.targetInventoryCount(),
+                    drops.relevantDropsNearby());
+        }
+        return drops;
     }
 
     public boolean start(String requestedSession, long requestedEpoch, boolean externalPlanner) {

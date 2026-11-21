@@ -110,13 +110,13 @@ final class FabricBaritonePort implements BaritonePort {
         }
     }
 
-    boolean blocksAttack(BlockPos pos, StatusSnapshot task) {
+    boolean blocksAttack(BlockPos pos, StatusSnapshot task, int breakLimit) {
         if (!issued || task.activeTaskId() == null || task.targetBlockId() == null) return false;
         if (!insideRadius(pos)) {
             radiusViolation = true;
             return true;
         }
-        if (brokenTargetBlocks >= task.targetCount()) return true;
+        if (brokenTargetBlocks >= breakLimit) return true;
         if (client.level.getBlockState(pos).is(target)) attackedBlock = pos.immutable();
         return false;
     }
@@ -129,7 +129,7 @@ final class FabricBaritonePort implements BaritonePort {
                 pathing.isPathing(), issued || guardIssued);
     }
 
-    Sample sample(StatusSnapshot task, String targetItem, int count, boolean pendingReceipt) {
+    Sample sample(StatusSnapshot task, String targetItem, int count, boolean pendingReceipt, int breakLimit) {
         var player = client.player;
         var pathing = baritone.getPathingBehavior();
         var cursor = client.hitResult instanceof BlockHitResult hit ? hit.getBlockPos() : null;
@@ -147,7 +147,7 @@ final class FabricBaritonePort implements BaritonePort {
                                 player.getBoundingBox().inflate(1, 0.5, 1),
                                 entity -> entity.isAlive() && entity.getItem().is(item)).isEmpty());
         Failure failure = null;
-        if (task.status() != CoreEngine.Status.FINALIZING_DROPS && brokenTargetBlocks < task.targetCount()) {
+        if (task.status() != CoreEngine.Status.FINALIZING_DROPS && brokenTargetBlocks < breakLimit) {
             if (!loaded(player.blockPosition()) || (mining && cursor != null && !loaded(cursor))
                     || nextStepUnloaded(path)) {
                 failure = new Failure(TaskOutcome.CHUNK_UNLOADED, "PLAYER_OR_TARGET_CHUNK_UNLOADED");

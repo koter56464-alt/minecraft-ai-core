@@ -51,6 +51,32 @@ final class C4OakMissionTest {
     }
 
     @Test
+    void cuttingSixteenBlocksDoesNotStopCollectionBeforeProofButTheBreakBudgetIsBounded() {
+        var f = new Fixture();
+        f.start(false);
+        f.mission.tick(null, null);
+        f.credit(14);
+        var task = f.snapshot();
+        assertEquals(24, f.mission.miningBreakLimit(task));
+        var drops = new CoreEngine.DropObservation(16, f.inventory, true);
+        var sample = new CoreEngine.ProgressSample(true, 1, 64, 0, 0, null, f.inventory, false);
+        f.engine.tickExternalTask(sample, f.mission.miningObservation(task, drops));
+        assertEquals(CoreEngine.Status.RUNNING, f.snapshot().status());
+        f.credit(2);
+        f.engine.tickExternalTask(sample, f.mission.miningObservation(task, drops));
+        f.mission.tick(null, null);
+        assertEquals(RETURNING, f.state().phase());
+
+        var capped = new Fixture();
+        capped.start(false);
+        capped.mission.tick(null, null);
+        var cappedTask = capped.snapshot();
+        capped.engine.tickExternalTask(sample, capped.mission.miningObservation(cappedTask,
+                new CoreEngine.DropObservation(24, capped.inventory, true)));
+        assertEquals(CoreEngine.Status.FINALIZING_DROPS, capped.snapshot().status());
+    }
+
+    @Test
     void plannerRepliesAreSingleUseAndThirdFailureEndsWithoutAFourthPlan() {
         var f = new Fixture();
         f.start(true);
