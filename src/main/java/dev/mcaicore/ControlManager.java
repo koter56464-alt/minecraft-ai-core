@@ -232,25 +232,15 @@ public final class ControlManager {
         synchronized (lock) {
             Authority from = ownerLocked();
             long before = epochLocked();
-            if (engine.humanHold() == HumanHold.NONE) {
-                if (engine.clearAwaitingExplicitCommand()) {
-                    return new Transition(TransitionKind.HUMAN_RELEASE, from, ownerLocked(),
-                            before, epochLocked(), false, reason);
-                }
+            if (from == Authority.NONE && engine.status() == CoreEngine.Status.AWAITING_EXPLICIT_COMMAND) {
+                engine.clearAwaitingExplicitCommand();
+            } else if (from == Authority.HUMAN
+                    || (from == Authority.NONE && engine.status() == CoreEngine.Status.BLOCKED)) {
+                engine.resetLocalControl();
+            } else {
                 return new Transition(TransitionKind.NOOP, from, from, before, before, false, reason);
             }
-            try {
-                if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
-                    engine.onLocalUserClearEmergencyStop();
-                } else if (engine.guardMode() == CoreEngine.GuardMode.OVERRIDDEN) {
-                    engine.clearSurvivalOverride();
-                } else {
-                    engine.revokeTaskControl("HUMAN_RELEASED");
-                }
-                engine.setHumanHold(HumanHold.NONE);
-            } finally {
-                reconcileLocked();
-            }
+            reconcileLocked();
             return new Transition(TransitionKind.HUMAN_RELEASE, from, ownerLocked(),
                     before, epochLocked(), false, reason);
         }

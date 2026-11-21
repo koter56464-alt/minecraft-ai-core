@@ -8,6 +8,7 @@ import java.util.Set;
 final class ExternalTaskState {
     final BaritonePort baritone;
     final BlockValidationPort blocks;
+    final C3TaskReceipts receipts;
     final int planningTimeout;
     final Set<String> commandIds = new HashSet<>();
     private final LinkedHashSet<String> taskIds = new LinkedHashSet<>();
@@ -16,17 +17,20 @@ final class ExternalTaskState {
     CoreEngine.WorldTick world = CoreEngine.WorldTick.NOT_IN_WORLD;
     Task active;
     Finished last;
+    Settling settling;
 
-    ExternalTaskState(BaritonePort baritone, BlockValidationPort blocks, int planningTimeout) {
+    ExternalTaskState(BaritonePort baritone, BlockValidationPort blocks, int planningTimeout, C3TaskReceipts receipts) {
         this.baritone = baritone;
         this.blocks = blocks;
         this.planningTimeout = planningTimeout;
+        this.receipts = receipts;
     }
 
     void resetSession(String newSessionId) {
         sessionId = newSessionId;
         activeWorldTick = 0;
         last = null;
+        settling = null;
         commandIds.clear();
         taskIds.clear();
     }
@@ -44,6 +48,7 @@ final class ExternalTaskState {
     }
 
     record Finished(String id, TaskOutcome outcome, String reason, int mined, int confirmedDelta) { }
+    record Settling(CoreEngine.Token token, long terminalTick) { }
 
     static final class Task {
         final String id;

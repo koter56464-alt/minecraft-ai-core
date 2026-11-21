@@ -2,14 +2,16 @@
 # Windows. This script never starts Minecraft.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Check','Start','Locate','BeforeExit','Finish')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Check','Start','Locate','BeforeExit','Finish','Consolidate')][string]$Action,
     [Parameter(Mandatory)][string]$RunDirectory,
     [string]$ProfilePath,
     [string]$ExpectedJarSha256,
     [string]$BuildHead,
     [string]$LoaderJar,
     [string]$JcmdPath,
-    [int]$GamePid
+    [int]$GamePid,
+    [int[]]$CaseNumber = (1..15),
+    [string[]]$Sessions
 )
 
 Set-StrictMode -Version Latest
@@ -42,6 +44,70 @@ function Read-Mod([string]$Path) {
         try { $reader.ReadToEnd() | ConvertFrom-Json }
         finally { $reader.Dispose() }
     } finally { $zip.Dispose() }
+}
+
+function Get-CaseIds([int[]]$Numbers) {
+    $allowed = @(1..15) + @(18..27)
+    if (!$Numbers.Count -or @($Numbers | Where-Object { $_ -notin $allowed }).Count -or
+        @($Numbers | Sort-Object -Unique).Count -ne $Numbers.Count) {
+        throw 'Supply distinct CASE numbers from 01–15 or 18–27.'
+    }
+    $Numbers | Sort-Object | ForEach-Object { 'CASE_{0:d2}' -f $_ }
+}
+
+function Get-EvidenceMarkers([string[]]$Lines) {
+    for ($i=0; $i -lt $Lines.Count; $i++) {
+        if ($Lines[$i] -match 'MCAICORE dev start outcome=(REJECTED_BLOCKED_AWAITING_RESET|REJECTED_PAUSED|REJECTED_PREVIOUS_TASK_SETTLING|REJECTED_BARITONE_BUSY_EXTERNAL)\b') {
+            [ordered]@{Line=$i+1;Event=$Matches[1];Text=$Lines[$i]}
+        } elseif ($Lines[$i] -match '(?:/|\[)(WARN|ERROR)\]: .*?MCAICORE emergency_stopped\b') {
+            [ordered]@{Line=$i+1;Event='emergency_stopped';Level=$Matches[1];Text=$Lines[$i]}
+        }
+    }
+}
+
+if ($Action -eq 'Consolidate') {
+    if (!$Sessions -or $Sessions.Count -gt 3) { throw 'Provide one to three finished session directories.' }
+    if (Test-Path -LiteralPath $runPath) { throw 'Use a new campaign directory.' }
+    $manifests = foreach ($session in $Sessions) {
+        $path = (Resolve-Path -LiteralPath (Join-Path $session 'sidecar.json')).Path
+        $data = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json -DateKind String
+        if ($data.JAR_MATCH -ne 'yes' -or $data.GIT_STATUS_PORCELAIN_EMPTY -ne 'yes' -or
+            $data.JAR_SHA256 -ne $data.BUILD_LIBS_JAR_SHA256 -or
+            (Hash $data.ARCHIVE_PATH) -ne $data.ARCHIVE_SHA256 -or
+            (Hash $data.LOG_COPY_PATH) -ne $data.LOG_COPY_SHA256 -or $data.LOG_SHA256 -ne $data.LOG_COPY_SHA256) {
+            throw "Evidence identity mismatch: $path"
+        }
+        [ordered]@{Path=$path;Sha256=(Hash $path);Data=$data}
+    }
+    $first = @($manifests)[0].Data
+    foreach ($field in 'GIT_HEAD','JAR_SHA256','BARITONE_JAR_SHA256','FABRIC_API_JAR_SHA256','PROFILE_NAME') {
+        if (!$first.$field -or @($manifests | Where-Object { $_.Data.$field -cne $first.$field }).Count) {
+            throw "Session manifests disagree on $field."
+        }
+    }
+    if (@($manifests | ForEach-Object { $_.Data.RUN_ID } | Sort-Object -Unique).Count -ne $Sessions.Count -or
+        @($manifests | ForEach-Object { $_.Data.SESSION_ID } | Sort-Object -Unique).Count -ne $Sessions.Count) {
+        throw 'Campaign session and run IDs must be distinct.'
+    }
+    $coverage = foreach ($case in (Get-CaseIds (@(1..15) + @(18..27)))) {
+        $observations = @(foreach ($manifest in $manifests) {
+            foreach ($entry in $manifest.Data.CASE_COVERAGE | Where-Object Case -CEQ $case) {
+                [ordered]@{RunId=$manifest.Data.RUN_ID;SessionId=$manifest.Data.SESSION_ID;Result=$entry.Result;Evidence=$entry.Evidence}
+            }
+        })
+        $results = @($observations | ForEach-Object Result)
+        $result = if ('FAIL' -in $results) { 'FAIL' }
+                  elseif ('PASS' -in $results) { 'PASS' } else { 'NOT_VERIFIED' }
+        [ordered]@{Case=$case;Result=$result;Sessions=$observations}
+    }
+    [IO.Directory]::CreateDirectory($runPath) | Out-Null
+    Write-Json (Join-Path $runPath 'campaign.json') ([ordered]@{
+        GIT_HEAD=$first.GIT_HEAD;JAR_SHA256=$first.JAR_SHA256;BARITONE_JAR_SHA256=$first.BARITONE_JAR_SHA256
+        FABRIC_API_JAR_SHA256=$first.FABRIC_API_JAR_SHA256;PROFILE_NAME=$first.PROFILE_NAME
+        SESSIONS=@($manifests | ForEach-Object { [ordered]@{Path=$_.Path;Sha256=$_.Sha256;RunId=$_.Data.RUN_ID} })
+        CASE_COVERAGE=@($coverage)
+    })
+    return
 }
 
 function Find-GameProcess([string]$Profile) {
@@ -95,7 +161,7 @@ if ($Action -in 'Check','Start') {
         throw 'Check and Start need -ProfilePath, -LoaderJar, -ExpectedJarSha256 and -BuildHead.'
     }
     if ($ExpectedJarSha256 -notmatch '^[a-f0-9]{64}$' -or $BuildHead -notmatch '^[a-f0-9]{40}$') {
-        throw 'Supply the full J6 SHA-256 and build commit.'
+        throw 'Supply the full build JAR SHA-256 and build commit.'
     }
     if (Test-Path -LiteralPath $runPath) { throw 'Use a new run directory.' }
     $profile = (Resolve-Path -LiteralPath $ProfilePath).Path.TrimEnd('\','/')
@@ -111,7 +177,7 @@ if ($Action -in 'Check','Start') {
     Invoke-Git @('merge-base','--is-ancestor',$BuildHead,$head) | Out-Null
     $installedJar = Join-Path $profile 'mods/mcaicore-0.3.0-dev.jar'
     if ((Hash $buildJar) -ne $ExpectedJarSha256 -or (Hash $installedJar) -ne $ExpectedJarSha256) {
-        throw 'Build and installed JARs must both match J6.'
+        throw 'Build and installed JARs must both match the pinned build SHA-256.'
     }
     $mods = @(Get-ChildItem -LiteralPath (Join-Path $profile 'mods') -Force)
     if ($mods.Count -ne 3 -or @($mods | Where-Object { $_.PSIsContainer -or $_.Extension -ne '.jar' }).Count) {
@@ -137,8 +203,9 @@ if ($Action -in 'Check','Start') {
     if ($loaderMeta.id -ne 'fabricloader' -or $loaderMeta.version -ne '0.20.1') { throw 'Expected Fabric Loader 0.20.1.' }
     $verified.Add('fabricloader',[ordered]@{Version=$loaderMeta.version;Path=$loader;Sha256=(Hash $loader)})
 
+    $caseIds = @(Get-CaseIds $CaseNumber)
     if ($Action -eq 'Check') {
-        Write-Host "Verified $profile, three pinned mods, Fabric Loader $($loaderMeta.version), build and installed J6 $ExpectedJarSha256."
+        Write-Host "Verified $profile, three pinned mods, Fabric Loader $($loaderMeta.version), build and installed JAR $ExpectedJarSha256."
         return
     }
 
@@ -147,7 +214,7 @@ if ($Action -in 'Check','Start') {
     [IO.Directory]::CreateDirectory($rawPath) | Out-Null
     $beforeExit = Join-Path $rawPath 'screenshots'
     [IO.Directory]::CreateDirectory($beforeExit) | Out-Null
-    $cases = @(1..15 | ForEach-Object { [ordered]@{Case=('CASE_{0:d2}' -f $_);Result='NOT_VERIFIED';Evidence=@()} })
+    $cases = @($caseIds | ForEach-Object { [ordered]@{Case=$_;Result='NOT_VERIFIED';Evidence=@()} })
     Write-Json $coveragePath $cases
     Write-Json $statePath ([ordered]@{
         RUN_ID=[guid]::NewGuid().ToString()
@@ -156,7 +223,7 @@ if ($Action -in 'Check','Start') {
         PROFILE_PATH=$profile; PROFILE_NAME=$profileItem.Name
         JAR_PATH=$installedJar; JAR_SHA256=(Hash $installedJar)
         BUILD_LIBS_JAR_SHA256=(Hash $buildJar); JAR_MATCH='yes'
-        LOG_SOURCE_PATH=$logSource; PREVIOUS_LOG_HASH=$priorHash; VERIFIED_JARS=$verified
+        LOG_SOURCE_PATH=$logSource; PREVIOUS_LOG_HASH=$priorHash; VERIFIED_JARS=$verified; CASE_IDS=$caseIds
     })
     Write-Host "Preflight recorded in $statePath. Start the prepared profile manually."
     return
@@ -191,7 +258,7 @@ if ($Action -eq 'BeforeExit') {
     $headers = [regex]::Matches($dumpText,'(?m)^"(?<name>[^"\r\n]+)"[^\r\n]*')
     $threads = for ($i=0; $i -lt $headers.Count; $i++) {
         $header = $headers[$i]
-        if ($header.Value -match '\bdaemon\b') { continue }
+        if ($header.Value -match '^"[^"]+"\s+#\d+\s+(?:\[\d+\]\s+)?daemon\s+prio=') { continue }
         if ($header.Value -notmatch '^"[^"]+"\s+#\d+') { continue }
         $end = if ($i+1 -lt $headers.Count) { $headers[$i+1].Index } else { $dumpText.Length }
         $block = $dumpText.Substring($header.Index,$end-$header.Index)
@@ -247,8 +314,8 @@ $sessionIds = @([regex]::Matches(($lines -join [char]10),'MCAICORE .*?sessionId=
 if ($sessionIds.Count -ne 1) { throw 'The run must bind to exactly one MCAICORE session.' }
 
 $coverage = @(Get-Content -Raw -LiteralPath $coveragePath | ConvertFrom-Json)
-$caseIds = @(1..15 | ForEach-Object { 'CASE_{0:d2}' -f $_ })
-if (($coverage.Case -join ',') -cne ($caseIds -join ',')) { throw 'Coverage must list CASE_01 through CASE_15 exactly once and in order.' }
+$caseIds = if ($state.PSObject.Properties['CASE_IDS']) { @($state.CASE_IDS) } else { @(Get-CaseIds (1..15)) }
+if (($coverage.Case -join ',') -cne ($caseIds -join ',')) { throw 'Coverage must list the cases recorded at Start exactly once and in order.' }
 foreach ($case in $coverage) {
     if ($case.Result -notin @('PASS','FAIL','NOT_VERIFIED')) { throw "Invalid coverage result for $($case.Case)" }
     if ($case.Result -ne 'NOT_VERIFIED' -and !@($case.Evidence | Where-Object { $_ -is [string] -and $_.Trim() }).Count) {
@@ -270,11 +337,14 @@ Write-Json (Join-Path $rawPath 'shutdown-observations.json') ([ordered]@{
     ThreadDumpScope='PRE_GUI_QUIT'
 })
 Copy-Item -LiteralPath $statePath,$coveragePath -Destination $rawPath
+Write-Json (Join-Path $rawPath 'log-markers.json') @(Get-EvidenceMarkers $lines)
 [IO.Compression.ZipFile]::CreateFromDirectory($rawPath,$archives)
 Write-Json $sidecar ([ordered]@{
     RUN_ID=$state.RUN_ID; SESSION_ID=$sessionIds[0]; UTC_START=$state.UTC_START; UTC_END=$exitRecord.UTC_END
     GIT_HEAD=$state.GIT_HEAD; GIT_STATUS_PORCELAIN_EMPTY=$state.GIT_STATUS_PORCELAIN_EMPTY
     JAR_PATH=$state.JAR_PATH; JAR_SHA256=$state.JAR_SHA256; BUILD_LIBS_JAR_SHA256=$state.BUILD_LIBS_JAR_SHA256
+    BARITONE_JAR_SHA256=$state.VERIFIED_JARS.baritone.Sha256
+    FABRIC_API_JAR_SHA256=$state.VERIFIED_JARS.'fabric-api'.Sha256
     JAR_MATCH=$state.JAR_MATCH; MOD_COUNT=$inventory.Count; MOD_LIST=$inventory; PROFILE_NAME=$state.PROFILE_NAME
     LOG_SOURCE_PATH=$state.LOG_SOURCE_PATH; LOG_COPY_PATH=$copy; LOG_SHA256=$sourceHash; LOG_COPY_SHA256=$copyHash
     ARCHIVE_PATH=$archives; ARCHIVE_SHA256=(Hash $archives); CASE_COVERAGE=$coverage

@@ -1,6 +1,7 @@
 package dev.mcaicore.fabric;
 
 import baritone.api.IBaritone;
+import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.path.IPathExecutor;
 import dev.mcaicore.BaritonePort;
 import dev.mcaicore.CoreEngine;
@@ -19,9 +20,12 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Client-thread adapter. The domain owns task lifetime and all terminal decisions. */
 final class FabricBaritonePort implements BaritonePort {
+    private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
     record Failure(TaskOutcome outcome, String reason) { }
     record Sample(CoreEngine.ProgressSample progress, CoreEngine.DropObservation drops, Failure failure) { }
 
@@ -34,6 +38,7 @@ final class FabricBaritonePort implements BaritonePort {
     private int brokenTargetBlocks;
     private boolean issued;
     private boolean radiusViolation;
+    private Goal retiredGoal;
     private IPathExecutor checkedPath;
     private IPathExecutor checkedNext;
 
@@ -43,6 +48,7 @@ final class FabricBaritonePort implements BaritonePort {
     }
 
     @Override public void startMine(String targetBlockId, int maxRadius) {
+        retiredGoal = null;
         target = FabricBlockValidationPort.findBlock(targetBlockId);
         origin = client.player.blockPosition().immutable();
         radius = maxRadius;
@@ -58,15 +64,30 @@ final class FabricBaritonePort implements BaritonePort {
     }
 
     @Override public void cancelBaritoneRoute() {
-        issued = false;
         var pathing = baritone.getPathingBehavior();
+        var ownedGoal = issued ? pathing.getGoal() : null;
+        issued = false;
         try {
             baritone.getMineProcess().cancel();
             baritone.getCustomGoalProcess().onLostControl();
             if (!pathing.cancelEverything()) pathing.forceCancel();
+            if (ownedGoal != null && ownedGoal == pathing.getGoal()) retiredGoal = ownedGoal;
         } finally {
             baritone.getInputOverrideHandler().clearAllKeys();
         }
+        LOG.info("MCAICORE route_cancelled reason=c3_task_route baritone={} mining={}",
+                status(false), baritone.getMineProcess().isActive());
+    }
+
+    @Override public boolean isExternalBusy() {
+        var pathing = baritone.getPathingBehavior();
+        var goal = pathing.getGoal();
+        // A completed cancellation can leave the old goal object visible.
+        // Never suppress a live path, pending calculation, or active process.
+        if (goal != retiredGoal) retiredGoal = null;
+        return baritone.getMineProcess().isActive() || baritone.getCustomGoalProcess().isActive()
+                || pathing.isPathing() || pathing.getInProgress().isPresent()
+                || (goal != null && goal != retiredGoal);
     }
 
     void afterBlockBreak(ClientLevel level, LocalPlayer player, BlockPos pos, BlockState oldState) {

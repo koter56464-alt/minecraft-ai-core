@@ -48,6 +48,18 @@ CASE_COVERAGE=<список CASE_ID, результат, строки журна
 
 ## C3-CARRY-02 — манифест JUnit
 
+| Проверка J7 | Тест |
+| --- | --- |
+| Порядок drain, терминал, release | `dev.mcaicore.StageC3ExternalTaskTest#terminalDrainsThroughStageBThenRecordsBeforeReleasingTheToken` |
+| Граница аренды | `dev.mcaicore.StageC3ExternalTaskTest#leaseDeadlineKeepsEarlierCreditAndExcludesNewlyDrainedProof` |
+| Запоздавшая репликация | `dev.mcaicore.StageC3ExternalTaskTest#proofThatHasNotReplicatedIsExcludedFromTheTerminalDelta` |
+| Отзыв при смене жизни | `dev.mcaicore.StageC3ExternalTaskTest#respawnRevokesOnceButAnIdleLifeChangeDoesNotAdvanceEpoch` |
+| Пауза и чужой токен | `dev.mcaicore.StageC3ExternalTaskTest#settleFreezesInPauseAndIgnoresReceiptsForAnyOtherToken` |
+| Верхний предел settle | `dev.mcaicore.StageC3ExternalTaskTest#settleQuarantinesOnlyTheRevokedTokenAtItsHardLimit` |
+| Перехват GUARD и F9 | `dev.mcaicore.StageC3ExternalTaskTest#guardRevocationAndPhysicalOverrideUseOneF9Reset` |
+
+Подготовка игрового прогона приведена в [runbook J7](C3_J7_RUNTIME_RUNBOOK.md).
+
 Точные имена сверены по исходникам `ae1699b`, утверждениям внутри тестов и сохранённым `build/test-results/test/TEST-*.xml`. Проверки выполнены ранее. Здесь тесты не запускались.
 
 | Контракт | Класс#метод | Что проверяет |

@@ -51,6 +51,36 @@ final class StageC3ExternalTaskTest {
     }
 
     @Test
+    void neutralBlockedRequiresOneLocalResetEvenWhilePaused() {
+        var f = new Fixture();
+        f.ready();
+        var task = f.engine.startMining("minecraft:stone", 1, 20);
+        assertEquals(CoreEngine.StopResult.ACCEPTED, f.engine.stopTask(task));
+        f.observe(ready(true, false, false));
+        var blocked = f.start("task");
+        assertRejection(REJECTED_BLOCKED_AWAITING_RESET, false, blocked);
+        assertEquals("LOCAL_EXPLICIT_RESET", blocked.requires());
+        long blockedEpoch = f.epoch();
+        assertEquals(CoreEngine.Status.IDLE, f.afterF9().status());
+        assertEquals(blockedEpoch + 1, f.epoch());
+        assertRejection(REJECTED_PAUSED, true, f.start("task"));
+    }
+
+    @Test
+    void externalBaritoneActivityDoesNotIssueOrCancelARoute() {
+        var f = new Fixture();
+        f.ready();
+        f.nav.externalBusy = true;
+        long epoch = f.epoch();
+        assertRejection(REJECTED_BARITONE_BUSY_EXTERNAL, true, f.start("task"));
+        assertEquals(epoch, f.epoch());
+        assertEquals(0, f.nav.starts);
+        assertEquals(0, f.nav.cancels);
+        f.nav.externalBusy = false;
+        f.accept("task");
+    }
+
+    @Test
     void validatesTargetCountRadiusAndAirOrUnbreakableBlocks() {
         var f = new Fixture();
         f.ready();
@@ -100,7 +130,7 @@ final class StageC3ExternalTaskTest {
         assertEquals(epoch + 1, f.epoch());
         assertEquals(1, f.nav.cancels);
         assertNull(f.snapshot().leaseExpiresInTicks());
-        f.observe(ready(false, false, false));
+        f.advance(CoreEngine.SETTLE_TICKS);
         f.accept("next");
         assertTrue(f.renew("same", "next").accepted());
     }
@@ -148,6 +178,7 @@ final class StageC3ExternalTaskTest {
         for (int i = 0; i < 64; i++) {
             f.accept("t" + i);
             assertTrue(f.stop("same", "t" + i).accepted());
+            f.advance(CoreEngine.SETTLE_TICKS);
         }
         for (int i = 0; i < 64; i++) {
             assertRejection(REJECTED_DUPLICATE_TASK_ID, false, f.start("t" + i));
@@ -155,6 +186,7 @@ final class StageC3ExternalTaskTest {
         assertRejection(REJECTED_INVALID_TARGET, false, f.start("x", "t64", "nope", 1, 1));
         f.accept("t64");
         assertTrue(f.stop("same", "t64").accepted());
+        f.advance(CoreEngine.SETTLE_TICKS);
         assertRejection(REJECTED_DUPLICATE_TASK_ID, false, f.start("t1"));
         f.accept("t0");
     }
@@ -213,12 +245,17 @@ final class StageC3ExternalTaskTest {
     }
 
     @Test
-    void allThirteenTerminalOutcomesCancelExactlyOnceAndAreFencedByEpoch() {
-        assertEquals(13, TaskOutcome.values().length);
+    void allTerminalOutcomesCancelExactlyOnceAndAreFencedByEpoch() {
+        assertEquals(14, TaskOutcome.values().length);
         for (TaskOutcome outcome : TaskOutcome.values()) {
             var f = new Fixture();
             f.ready();
             f.accept("task");
+            if (outcome == TaskOutcome.COMPLETED_CONFIRMED) {
+                f.inventory = 1;
+                assertEquals(InventoryProvenanceGate.Attribution.CREDITED,
+                        f.attribution.onVerifiedMiningPickup("minecraft:stone", 0, 1));
+            }
             long epoch = f.epoch();
             assertFalse(f.engine.finishExternalTask("other", epoch, outcome, "wrong id"));
             assertFalse(f.engine.finishExternalTask("task", epoch - 1, outcome, "wrong epoch"));
@@ -228,8 +265,9 @@ final class StageC3ExternalTaskTest {
             assertEquals(outcome, f.snapshot().lastTaskOutcome());
             assertEquals("task", f.snapshot().lastTaskId());
             assertEquals(Integer.valueOf(0), f.snapshot().lastTaskMined());
-            assertEquals(Integer.valueOf(0), f.snapshot().lastTaskConfirmedDelta());
-            assertEquals("event", f.snapshot().lastTaskReason());
+            boolean confirmed = outcome == TaskOutcome.COMPLETED_CONFIRMED;
+            assertEquals(Integer.valueOf(confirmed ? 1 : 0), f.snapshot().lastTaskConfirmedDelta());
+            assertEquals(confirmed ? "CONFIRMED_DROPS" : "event", f.snapshot().lastTaskReason());
             assertEquals(epoch + 1, f.epoch());
             assertEquals(1, f.nav.cancels);
             assertNull(f.engine.currentToken());
@@ -243,7 +281,7 @@ final class StageC3ExternalTaskTest {
                     assertEquals(ControlOwner.HUMAN, f.snapshot().owner());
                     assertEquals(CoreEngine.Status.BLOCKED, f.snapshot().status());
                 }
-                case TASK_LEASE_EXPIRED -> {
+                case TASK_LEASE_EXPIRED, CANCELLED_BY_RESPAWN -> {
                     assertEquals(ControlOwner.NONE, f.snapshot().owner());
                     assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.snapshot().status());
                 }
@@ -253,6 +291,125 @@ final class StageC3ExternalTaskTest {
                 }
             }
         }
+    }
+
+    @Test
+    void terminalDrainsThroughStageBThenRecordsBeforeReleasingTheToken() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        f.advance(CoreEngine.LEASE_TICKS - 1);
+        f.inventory = 1;
+        f.receipts.offer = true;
+        var token = f.engine.currentToken();
+        assertTrue(f.stop("stop", "task").accepted());
+        assertEquals(InventoryProvenanceGate.Attribution.CREDITED, f.receipts.decision);
+        assertEquals(Long.valueOf(CoreEngine.BOOTSTRAP_MIN_TICKS + CoreEngine.LEASE_TICKS - 1L), f.receipts.tick);
+        assertEquals(1, f.receipts.deltaAtRelease);
+        assertEquals(TaskOutcome.CANCELLED_BY_STOP, f.receipts.terminalAtRelease);
+        assertEquals(token, f.receipts.released);
+        assertFalse(f.engine.acceptsExternalPickup(token));
+    }
+
+    @Test
+    void leaseDeadlineKeepsEarlierCreditAndExcludesNewlyDrainedProof() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        f.advance(CoreEngine.LEASE_TICKS - 1);
+        var token = f.engine.currentToken();
+        assertTrue(f.engine.acceptsExternalPickup(token));
+        f.inventory = 1;
+        assertEquals(InventoryProvenanceGate.Attribution.CREDITED,
+                f.attribution.onVerifiedMiningPickup("minecraft:stone", 0, 1));
+        f.advance(1);
+        assertEquals(Long.valueOf(0), f.snapshot().leaseExpiresInTicks());
+        assertFalse(f.engine.acceptsExternalPickup(token));
+        f.inventory = 2;
+        f.receipts.offer = true;
+        f.engine.tickExternalTask(null);
+        assertFalse(f.receipts.leaseValidAtDrain);
+        assertNull(f.receipts.decision);
+        assertEquals(TaskOutcome.TASK_LEASE_EXPIRED, f.receipts.terminalAtRelease);
+        assertEquals(1, f.receipts.deltaAtRelease);
+    }
+
+    @Test
+    void proofThatHasNotReplicatedIsExcludedFromTheTerminalDelta() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("task");
+        f.receipts.offer = true; // The server proof says +1. Client inventory is unchanged.
+        f.control.humanStop("F8");
+        assertTrue(f.receipts.leaseValidAtDrain);
+        assertEquals(InventoryProvenanceGate.Attribution.UNTRUSTED_DELTA, f.receipts.decision);
+        assertEquals(TaskOutcome.CANCELLED_BY_HUMAN, f.receipts.terminalAtRelease);
+        assertEquals(0, f.receipts.deltaAtRelease);
+    }
+
+    @Test
+    void respawnRevokesOnceButAnIdleLifeChangeDoesNotAdvanceEpoch() {
+        var f = new Fixture();
+        assertFalse(f.control.tick(f.engine::revokeExternalForRespawn));
+        assertEquals(0L, f.epoch());
+        f.ready();
+        f.accept("task");
+        long epoch = f.epoch();
+        assertTrue(f.control.tick(f.engine::revokeExternalForRespawn));
+        assertFalse(f.control.tick(f.engine::revokeExternalForRespawn));
+        assertEquals(epoch + 1, f.epoch());
+        assertEquals(1, f.nav.cancels);
+        assertEquals(ControlOwner.NONE, f.snapshot().owner());
+        assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.snapshot().status());
+        assertEquals(TaskOutcome.CANCELLED_BY_RESPAWN, f.snapshot().lastTaskOutcome());
+        assertNull(f.control.currentLease());
+        f.session = "other-dimension";
+        f.engine.rotateExternalDimension(f.session);
+        f.ready();
+        assertEquals(TaskOutcome.CANCELLED_BY_RESPAWN, f.snapshot().lastTaskOutcome());
+        f.accept("next");
+    }
+
+    @Test
+    void settleFreezesInPauseAndIgnoresReceiptsForAnyOtherToken() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("old");
+        var token = f.engine.currentToken();
+        assertTrue(f.stop("stop", "old").accepted());
+        long terminalTick = f.snapshot().activeWorldTick();
+        var other = new CoreEngine.Token(java.util.UUID.randomUUID(), token.controlEpoch());
+        f.receipts.remaining.put(other, 1);
+        f.advance(CoreEngine.SETTLE_TICKS - 1);
+        for (int i = 0; i < 50; i++) f.observe(ready(true, false, false));
+        assertEquals(terminalTick + CoreEngine.SETTLE_TICKS - 1, f.snapshot().activeWorldTick());
+        assertRejection(REJECTED_PAUSED, true, f.start("next"));
+        f.engine.refreshWorldReading(ready(false, false, false));
+        assertRejection(REJECTED_PREVIOUS_TASK_SETTLING, true, f.start("next"));
+        f.advance(1);
+        f.accept("next");
+        assertEquals(Integer.valueOf(1), f.receipts.remaining.get(other));
+        assertEquals("SETTLED", f.receipts.settleReason);
+    }
+
+    @Test
+    void settleQuarantinesOnlyTheRevokedTokenAtItsHardLimit() {
+        var f = new Fixture();
+        f.ready();
+        f.accept("old");
+        var token = f.engine.currentToken();
+        assertTrue(f.stop("stop", "old").accepted());
+        f.receipts.remaining.put(token, 2);
+        var other = new CoreEngine.Token(java.util.UUID.randomUUID(), token.controlEpoch());
+        f.receipts.remaining.put(other, 3);
+        f.advance(CoreEngine.MAX_SETTLE_TICKS - 1);
+        assertRejection(REJECTED_PREVIOUS_TASK_SETTLING, true, f.start("next"));
+        assertEquals("PENDING_RECEIPTS", f.receipts.settleReason);
+        f.advance(1);
+        f.accept("next");
+        assertFalse(f.receipts.remaining.containsKey(token));
+        assertEquals(Integer.valueOf(3), f.receipts.remaining.get(other));
+        assertEquals("TIMEOUT_DISCARDED", f.receipts.settleReason);
     }
 
     @Test
@@ -278,7 +435,10 @@ final class StageC3ExternalTaskTest {
             assertEquals(TaskOutcome.CANCELLED_BY_HUMAN, f.snapshot().lastTaskOutcome());
             assertEquals(1, f.nav.cancels);
             assertRejection(REJECTED_WRONG_OWNER, false, f.start("t2"));
-            assertEquals(emergency ? CoreEngine.Status.IDLE : CoreEngine.Status.BLOCKED, f.afterF9().status());
+            f.observe(ready(true, false, false));
+            assertEquals(CoreEngine.Status.IDLE, f.afterF9().status());
+            assertEquals(epoch + 2, f.epoch());
+            assertRejection(REJECTED_PAUSED, true, f.start("t2"));
         }
     }
 
@@ -301,7 +461,7 @@ final class StageC3ExternalTaskTest {
     }
 
     @Test
-    void p4UsesGuardRevocationAndGuardOverrideF9StillEntersAwaiting() {
+    void guardRevocationAndPhysicalOverrideUseOneF9Reset() {
         var f = new Fixture();
         f.ready();
         f.accept("task");
@@ -310,10 +470,12 @@ final class StageC3ExternalTaskTest {
         assertEquals(TaskOutcome.CANCELLED_BY_GUARD, f.snapshot().lastTaskOutcome());
         assertEquals(1, f.nav.cancels);
         assertEquals(ControlOwner.GUARD, f.snapshot().owner());
-        f.control.onHumanInput(true, false);
+        var override = f.guard.tick(f.engine::tick, true);
+        assertEquals(ControlManager.TransitionKind.HUMAN_OVERRIDE, override.transition().kind());
+        assertEquals(ControlOwner.HUMAN, f.snapshot().owner());
         assertEquals(CoreEngine.GuardMode.OVERRIDDEN, f.engine.guardMode());
-        assertEquals(CoreEngine.Status.AWAITING_EXPLICIT_COMMAND, f.afterF9().status());
         assertEquals(CoreEngine.Status.IDLE, f.afterF9().status());
+        assertEquals(ControlManager.TransitionKind.NOOP, f.control.humanRelease("F9").kind());
     }
 
     @Test
@@ -414,7 +576,9 @@ final class StageC3ExternalTaskTest {
 
     private static final class Navigation implements BaritonePort {
         int starts, cancels, radius;
+        boolean externalBusy;
         String block;
+        @Override public boolean isExternalBusy() { return externalBusy; }
         @Override public void startMine(String targetBlockId, int maxRadius) {
             starts++;
             block = targetBlockId;
@@ -428,13 +592,16 @@ final class StageC3ExternalTaskTest {
         final CoreEngine engine;
         final ControlManager control;
         final SurvivalGuard guard;
+        final InventoryProvenanceGate attribution;
+        final Receipts receipts = new Receipts();
         String session = "world";
         int inventory, blockLookups;
         boolean criticalTool = true;
 
         Fixture() { this(CoreEngine.PLANNING_TIMEOUT); }
         Fixture(int planningTimeout) {
-            engine = new CoreEngine(this, nav, this::block, planningTimeout);
+            engine = new CoreEngine(this, nav, this::block, planningTimeout, receipts);
+            attribution = new InventoryProvenanceGate(engine, this);
             control = new ControlManager(engine, this);
             guard = new SurvivalGuard(control, this,
                     () -> new SurvivalGuard.Reading(readSafety(), false, false, 20, criticalTool));
@@ -473,7 +640,45 @@ final class StageC3ExternalTaskTest {
             return control.tick(() -> engine.startExternalTask(session, epoch(), command, task, block, count, radius));
         }
         CoreEngine.CommandResult start(String task) { return start("same", task, "minecraft:stone", 1, 1); }
-        void accept(String task) { assertTrue(start(task).accepted()); }
+        void accept(String task) {
+            assertTrue(start(task).accepted());
+            attribution.onTaskAccepted();
+        }
+        void advance(int ticks) {
+            for (int i = 0; i < ticks; i++) observe(StageC3ExternalTaskTest.ready(false, false, false));
+        }
+        final class Receipts implements C3TaskReceipts {
+            final Map<CoreEngine.Token, Integer> remaining = new java.util.HashMap<>();
+            boolean offer, leaseValidAtDrain;
+            Long tick;
+            InventoryProvenanceGate.Attribution decision;
+            TaskOutcome terminalAtRelease;
+            int deltaAtRelease;
+            CoreEngine.Token released;
+            String settleReason;
+
+            @Override public void drain(CoreEngine.Token token, long activeWorldTick, boolean leaseValid) {
+                tick = activeWorldTick;
+                leaseValidAtDrain = leaseValid;
+                assertEquals(token, engine.currentToken());
+                if (offer && leaseValid) decision = attribution.onVerifiedMiningPickup("minecraft:stone", 0, 1);
+                offer = false;
+            }
+
+            @Override public void release(CoreEngine.Token token) {
+                var snapshot = engine.statusSnapshot();
+                terminalAtRelease = snapshot.lastTaskOutcome();
+                deltaAtRelease = snapshot.lastTaskConfirmedDelta();
+                assertNull(engine.currentToken());
+                released = token;
+            }
+
+            @Override public int pending(CoreEngine.Token token) { return remaining.getOrDefault(token, 0); }
+            @Override public void discard(CoreEngine.Token token) { remaining.remove(token); }
+            @Override public void settleDecision(CoreEngine.Token token, long activeWorldTick, int count, String reason) {
+                settleReason = reason;
+            }
+        }
         CoreEngine.CommandResult renew(String command, String task) {
             return control.tick(() -> engine.renewExternalTask(session, epoch(), command, task));
         }

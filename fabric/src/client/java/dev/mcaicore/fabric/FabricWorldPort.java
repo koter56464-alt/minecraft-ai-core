@@ -51,7 +51,7 @@ public final class FabricWorldPort implements GuardPort {
     private boolean retreatRecoveryPending;
     private BlockPos guardRouteDestination;
     private static final int MAX_SEEK_AIR_ATTEMPTS = 3;
-    private boolean forcingFoodKey;
+    private final C3PhysicalInput.FoodUseOverride foodUse = new C3PhysicalInput.FoodUseOverride();
     private int eatTicks;
     private boolean eatTimedOut;
     private int lastFoodAtEatTimeout = -1;
@@ -77,20 +77,34 @@ public final class FabricWorldPort implements GuardPort {
     /** Called on disconnect and every level transition, even when reusing CoreEngine. */
     public void clearLevelScopedState() {
         stopAllMovement();
+        clearLevelReferences();
+    }
+
+    void resetAfterLifeChange(boolean dimensionChanged, boolean guardOwnedControl) {
+        if (guardOwnedControl || guardRouteIssued) {
+            stopAllMovement();
+        } else {
+            try {
+                releaseSwimUpOverride();
+            } finally {
+                releaseFoodUseKey();
+                pause.setPaused(false);
+                resetStoppedMovement();
+            }
+        }
+        if (dimensionChanged) clearLevelReferences();
+        else clearLifeReferences();
+    }
+
+    private void clearLevelReferences() {
         home = null;
         safeAnchor = null;
+        clearLifeReferences();
+    }
+
+    private void clearLifeReferences() {
         safetyRestored = false;
-        guardRouteIssued = false;
-        retreatRouteActive = false;
-        rescueRouteActive = false;
-        retreatRecoveryPending = false;
-        guardRouteDestination = null;
-        airSearchFailed = false;
-        seekAirEpisode.resetOnReleaseOrEmergency();
         lastSeenPlayer = null;
-        lastSeekAirPos = null;
-        lastDistanceToTargetSqr = Double.MAX_VALUE;
-        eatTicks = 0;
         eatTimedOut = false;
         lastFoodAtEatTimeout = -1;
         loggedNegativeAir = false;
@@ -358,10 +372,26 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void stopAllMovement() {
-        releaseSwimUpOverride();
-        releaseFoodUseKey();
-        pause.setPaused(false);
-        cancelBaritoneRouteImmediately("stop_all_movement");
+        try {
+            try {
+                try {
+                    releaseSwimUpOverride();
+                } finally {
+                    releaseFoodUseKey();
+                }
+            } finally {
+                try {
+                    pause.setPaused(false);
+                } finally {
+                    cancelBaritoneRouteImmediately("stop_all_movement");
+                }
+            }
+        } finally {
+            resetStoppedMovement();
+        }
+    }
+
+    private void resetStoppedMovement() {
         guardRouteIssued = false;
         retreatRouteActive = false;
         rescueRouteActive = false;
@@ -616,15 +646,21 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private void cancelBaritoneRoute(String reason) {
-        baritone.getPathingBehavior().cancelEverything();
-        baritone.getInputOverrideHandler().clearAllKeys();
+        try {
+            baritone.getPathingBehavior().cancelEverything();
+        } finally {
+            baritone.getInputOverrideHandler().clearAllKeys();
+        }
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
     private void cancelBaritoneRouteImmediately(String reason) {
-        var pathing = baritone.getPathingBehavior();
-        if (!pathing.cancelEverything()) pathing.forceCancel();
-        baritone.getInputOverrideHandler().clearAllKeys();
+        try {
+            var pathing = baritone.getPathingBehavior();
+            if (!pathing.cancelEverything()) pathing.forceCancel();
+        } finally {
+            baritone.getInputOverrideHandler().clearAllKeys();
+        }
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
@@ -711,16 +747,14 @@ public final class FabricWorldPort implements GuardPort {
         }
         inventory.setSelectedSlot(chosen);
         // Work-in-progress: server-side acceptance must be validated in game.
-        client.options.keyUse.setDown(true);
-        forcingFoodKey = true;
+        foodUse.hold(client.options.keyUse::setDown);
     }
 
     private void releaseFoodUseKey() {
-        if (forcingFoodKey) {
-            client.options.keyUse.setDown(false);
-            forcingFoodKey = false;
-        }
         eatTicks = 0;
+        var use = client.options.keyUse;
+        // Remove the Guard's contribution using the current physical binding.
+        foodUse.release(() -> isPhysicalKeyDown(use), use::setDown);
     }
 
     private void applySwimUpOverride(boolean active) {
@@ -743,7 +777,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     /**
-     * Stage C1 human-takeover sensor: physical movement keys are held while no
+     * Stage C1 human-takeover sensor: physical movement bindings are held while no
      * screen/overlay consumes them. Reads physical key state, never Baritone's
      * forced inputs, so the Guard's own swim-up override cannot trigger it.
      */
@@ -779,7 +813,9 @@ public final class FabricWorldPort implements GuardPort {
         if (mapping == null) return false;
         var bound = KeyMappingHelper.getBoundKeyOf(mapping);
         if (bound == null || bound.equals(InputConstants.UNKNOWN)) return false;
-        return bound.getType() != InputConstants.Type.MOUSE
-                && InputConstants.isKeyDown(bound.getValue());
+        return switch (bound.getType()) {
+            case KEYBOARD -> InputConstants.isKeyDown(bound.getValue());
+            case MOUSE -> C3PhysicalInput.isMouseDown(bound.getValue());
+        };
     }
 }

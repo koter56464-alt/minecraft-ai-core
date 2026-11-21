@@ -27,13 +27,17 @@ public final class CoreEngine {
     public static final int PLANNING_TIMEOUT = 120;
     public static final int STUCK_TIMEOUT = 60;
     public static final int LEASE_TICKS = 600;
+    public static final int SETTLE_TICKS = 20;
+    public static final int MAX_SETTLE_TICKS = 100;
     private static final int FINALIZING_DROPS_REPLICATION_GRACE_TICKS = 4;
     public static final int FINALIZING_DROPS_TIMEOUT = 15;
     public static final int TASK_ID_HISTORY_SIZE = 64;
 
     public enum Rejection {
         REJECTED_SESSION_MISMATCH, REJECTED_STALE_EPOCH, REJECTED_DUPLICATE_COMMAND,
-        REJECTED_WRONG_OWNER, REJECTED_NOT_READY, REJECTED_HUMAN_INPUT_ACTIVE,
+        REJECTED_WRONG_OWNER, REJECTED_BLOCKED_AWAITING_RESET, REJECTED_PAUSED,
+        REJECTED_NOT_READY, REJECTED_HUMAN_INPUT_ACTIVE, REJECTED_PREVIOUS_TASK_SETTLING,
+        REJECTED_BARITONE_BUSY_EXTERNAL,
         REJECTED_DUPLICATE_TASK_ID, REJECTED_TASK_MISMATCH, REJECTED_LEASE_EXPIRED,
         REJECTED_INVALID_TARGET, REJECTED_INVALID_PARAMS
     }
@@ -41,6 +45,9 @@ public final class CoreEngine {
     public record CommandResult(Rejection rejection, boolean retryable) {
         private static final CommandResult ACCEPTED = new CommandResult(null, false);
         public boolean accepted() { return rejection == null; }
+        public String requires() {
+            return rejection == Rejection.REJECTED_BLOCKED_AWAITING_RESET ? "LOCAL_EXPLICIT_RESET" : null;
+        }
     }
 
     /** The adapter supplies focus/GUI readiness and the current local game state once per tick. */
@@ -99,10 +106,15 @@ public final class CoreEngine {
     }
 
     public CoreEngine(WorldPort world, BaritonePort baritone, BlockValidationPort blocks, int planningTimeout) {
+        this(world, baritone, blocks, planningTimeout, C3TaskReceipts.NONE);
+    }
+
+    public CoreEngine(WorldPort world, BaritonePort baritone, BlockValidationPort blocks, int planningTimeout,
+                      C3TaskReceipts receipts) {
         if (planningTimeout <= 0) throw new IllegalArgumentException("Non-positive planning timeout");
         this.world = Objects.requireNonNull(world);
         external = new ExternalTaskState(Objects.requireNonNull(baritone), Objects.requireNonNull(blocks),
-                planningTimeout);
+                planningTimeout, Objects.requireNonNull(receipts));
     }
 
     /** Preferred API for the AI bridge: BUSY is a typed outcome, never an exception. */
@@ -143,6 +155,12 @@ public final class CoreEngine {
         CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId);
         if (error != null) return error;
         if (state.world.threatPresent()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
+        if (!previousTaskSettled(state)) {
+            return new CommandResult(Rejection.REJECTED_PREVIOUS_TASK_SETTLING, true);
+        }
+        if (state.baritone.isExternalBusy()) {
+            return new CommandResult(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL, true);
+        }
         if (blank(taskId)) return rejected(Rejection.REJECTED_INVALID_PARAMS);
         if (state.hasTaskId(taskId)) return rejected(Rejection.REJECTED_DUPLICATE_TASK_ID);
         if (targetCount < 1 || targetCount > 64 || maxRadius < 1 || maxRadius > 64) {
@@ -208,11 +226,15 @@ public final class CoreEngine {
         if (controlOwner() != (starting ? ControlOwner.NONE : ControlOwner.AGENT)) {
             return rejected(Rejection.REJECTED_WRONG_OWNER);
         }
+        if (starting && status == Status.BLOCKED) {
+            return rejected(Rejection.REJECTED_BLOCKED_AWAITING_RESET);
+        }
         boolean allowedStatus = starting ? status == Status.IDLE || status == Status.AWAITING_EXPLICIT_COMMAND
                 : activeTaskStatus();
         if (!allowedStatus) return new CommandResult(Rejection.REJECTED_NOT_READY, command != Command.STOP);
         // Steps 7 and 8: stop remains available during pause and manual input.
         if (command != Command.STOP) {
+            if (starting && state.world.paused()) return new CommandResult(Rejection.REJECTED_PAUSED, true);
             if (state.world.paused() || !state.inputReady()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
             if (state.world.manualMovementActive()) {
                 return new CommandResult(Rejection.REJECTED_HUMAN_INPUT_ACTIVE, starting);
@@ -230,6 +252,29 @@ public final class CoreEngine {
 
     private static boolean leaseExpired(ExternalTaskState state) {
         return state.activeWorldTick >= state.active.leaseDeadline;
+    }
+
+    public boolean acceptsExternalPickup(Token token) {
+        return hasExternalTask() && token != null && token.equals(currentToken()) && !leaseExpired(external);
+    }
+
+    private static boolean previousTaskSettled(ExternalTaskState state) {
+        var settling = state.settling;
+        if (settling == null) return true;
+        long elapsed = state.activeWorldTick - settling.terminalTick();
+        int remaining = state.receipts.pending(settling.token());
+        String reason;
+        if (elapsed >= MAX_SETTLE_TICKS && remaining > 0) {
+            state.receipts.discard(settling.token());
+            reason = "TIMEOUT_DISCARDED";
+        } else if (elapsed < SETTLE_TICKS) {
+            reason = "MIN_INTERVAL";
+        } else {
+            reason = remaining == 0 ? "SETTLED" : "PENDING_RECEIPTS";
+        }
+        state.receipts.settleDecision(settling.token(), state.activeWorldTick, remaining, reason);
+        if (reason.equals("SETTLED") || reason.equals("TIMEOUT_DISCARDED")) state.settling = null;
+        return state.settling == null;
     }
 
     private ExternalTaskState externalState() {
@@ -261,6 +306,45 @@ public final class CoreEngine {
         if (state.active != null) {
             finishExternalTask(state.active.id, epoch, TaskOutcome.CANCELLED_BY_DISCONNECT, "WORLD_DISCONNECTED");
         }
+    }
+
+    /** Called by the local adapter when it observes a different player life or dimension. */
+    public boolean revokeExternalForRespawn() {
+        var state = externalState();
+        if (state.active != null) {
+            return finishExternalTask(state.active.id, epoch, TaskOutcome.CANCELLED_BY_RESPAWN, "PLAYER_LIFE_CHANGED");
+        }
+        var owner = controlOwner();
+        if (owner == ControlOwner.HUMAN) {
+            guardMode = GuardMode.NONE;
+            preGuardStatus = Status.IDLE;
+        }
+        if (owner != ControlOwner.GUARD) return false;
+        advanceEpoch();
+        guardMode = GuardMode.NONE;
+        status = Status.AWAITING_EXPLICIT_COMMAND;
+        blockReason = null;
+        return true;
+    }
+
+    /** A dimension replacement rotates the session but keeps the last terminal and its settle window. */
+    public void rotateExternalDimension(String nextSession) {
+        var state = externalState();
+        if (blank(nextSession) || state.active != null) throw new IllegalStateException("Dimension still owns a task");
+        var terminal = state.last;
+        var settling = state.settling;
+        long previousTick = state.activeWorldTick;
+        state.resetSession(nextSession);
+        state.world = WorldTick.NOT_IN_WORLD;
+        state.last = terminal;
+        if (settling != null) {
+            state.settling = new ExternalTaskState.Settling(settling.token(), settling.terminalTick() - previousTick);
+        }
+    }
+
+    /** Refreshes threat/route signals after Guard without spending another world tick. */
+    public void refreshWorldReading(WorldTick reading) {
+        externalState().world = Objects.requireNonNull(reading);
     }
 
     private void resetExternalSessionControl() {
@@ -347,30 +431,68 @@ public final class CoreEngine {
         ExternalTaskState state = externalState();
         if (taskEpoch != epoch || !matchesActiveTask(state, taskId)) return false;
         Objects.requireNonNull(outcome, "outcome");
-        int confirmedDelta = confirmedDelta(state.active);
-        switch (outcome) {
-            case CANCELLED_BY_GUARD -> { acquireSurvivalGuard(reason); return true; }
-            case CANCELLED_BY_HUMAN -> {
-                humanHold = ControlManager.HumanHold.CANCELLED;
-                status = Status.BLOCKED;
-            }
-            case TASK_LEASE_EXPIRED -> status = Status.AWAITING_EXPLICIT_COMMAND;
-            default -> status = Status.IDLE;
+        if (outcome == TaskOutcome.CANCELLED_BY_GUARD) {
+            acquireSurvivalGuard(reason);
+            return true;
         }
-        blockReason = status == Status.BLOCKED ? reason : null;
-        this.taskId = null;
-        advanceEpoch();
-        closeExternalTask(outcome, reason, confirmedDelta);
+        closeExternalTask(outcome, reason, () -> {
+            switch (outcome) {
+                case CANCELLED_BY_HUMAN -> {
+                    humanHold = ControlManager.HumanHold.CANCELLED;
+                    status = Status.BLOCKED;
+                }
+                case TASK_LEASE_EXPIRED, CANCELLED_BY_RESPAWN -> status = Status.AWAITING_EXPLICIT_COMMAND;
+                default -> status = Status.IDLE;
+            }
+            blockReason = status == Status.BLOCKED ? reason : null;
+            this.taskId = null;
+            advanceEpoch();
+        });
         return true;
     }
 
-    private void closeExternalTask(TaskOutcome outcome, String reason, int confirmedDelta) {
-        if (external == null || external.active == null) return;
+    private void closeExternalTask(TaskOutcome outcome, String reason, Runnable transition) {
+        if (!hasExternalTask()) {
+            transition.run();
+            return;
+        }
         var task = external.active;
-        external.last = new ExternalTaskState.Finished(task.id, outcome,
-                blank(reason) ? outcome.name() : reason, task.mined, confirmedDelta);
-        external.active = null;
-        external.baritone.cancelBaritoneRoute();
+        var token = new Token(taskId, epoch);
+        try {
+            external.receipts.withTerminalFence(() -> {
+                try {
+                    external.receipts.drain(token, external.activeWorldTick, !leaseExpired(external));
+                } finally {
+                    int delta = confirmedDelta(task);
+                    var terminal = outcome;
+                    String terminalReason = reason;
+                    if (outcome == TaskOutcome.COMPLETED_CONFIRMED || outcome == TaskOutcome.COMPLETED_UNCONFIRMED) {
+                        if (delta >= task.count) {
+                            terminal = TaskOutcome.COMPLETED_CONFIRMED;
+                            terminalReason = "CONFIRMED_DROPS";
+                        } else {
+                            terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
+                            if (outcome == TaskOutcome.COMPLETED_CONFIRMED) terminalReason = "UNCONFIRMED_DROPS";
+                        }
+                    }
+                    external.last = new ExternalTaskState.Finished(task.id, terminal,
+                            blank(terminalReason) ? terminal.name() : terminalReason, task.mined, delta);
+                    external.active = null;
+                    if (switch (terminal) {
+                        case CANCELLED_BY_HUMAN, CANCELLED_BY_GUARD, CANCELLED_BY_STOP,
+                                CANCELLED_BY_RESPAWN, CANCELLED_BY_DEATH -> true;
+                        default -> false;
+                    }) external.settling = new ExternalTaskState.Settling(token, external.activeWorldTick);
+                    try {
+                        transition.run();
+                    } finally {
+                        external.receipts.release(token);
+                    }
+                }
+            });
+        } finally {
+            external.baritone.cancelBaritoneRoute();
+        }
     }
 
     public StatusSnapshot statusSnapshot() {
@@ -516,16 +638,18 @@ public final class CoreEngine {
      */
     public void onLocalUserEmergencyStop() {
         if (status == Status.EMERGENCY_STOPPED) return;
-        int confirmedDelta = hasExternalTask() ? confirmedDelta(external.active) : 0;
-        advanceEpoch();
-        humanHold = ControlManager.HumanHold.EMERGENCY_STOP;
-        guardMode = guardMode == GuardMode.ACTIVE || guardMode == GuardMode.OVERRIDDEN
-                ? GuardMode.OVERRIDDEN : GuardMode.NONE;
-        status = Status.EMERGENCY_STOPPED;
-        blockReason = "USER_EMERGENCY_STOP";
+        String reason = "USER_EMERGENCY_STOP";
         try {
-            if (hasExternalTask()) taskId = null;
-            closeExternalTask(TaskOutcome.CANCELLED_BY_HUMAN, blockReason, confirmedDelta);
+            boolean clearTask = hasExternalTask();
+            closeExternalTask(TaskOutcome.CANCELLED_BY_HUMAN, reason, () -> {
+                advanceEpoch();
+                humanHold = ControlManager.HumanHold.EMERGENCY_STOP;
+                guardMode = guardMode == GuardMode.ACTIVE || guardMode == GuardMode.OVERRIDDEN
+                        ? GuardMode.OVERRIDDEN : GuardMode.NONE;
+                status = Status.EMERGENCY_STOPPED;
+                blockReason = reason;
+                if (clearTask) taskId = null;
+            });
         } finally {
             world.stopAllMovement();
         }
@@ -534,6 +658,10 @@ public final class CoreEngine {
     /** Local-user-only reset. An AI command cannot restart emergency-stopped work. */
     public void onLocalUserClearEmergencyStop() {
         if (status != Status.EMERGENCY_STOPPED) return;
+        resetLocalControl();
+    }
+
+    void resetLocalControl() {
         advanceEpoch();
         humanHold = ControlManager.HumanHold.NONE;
         guardMode = GuardMode.NONE;
@@ -586,15 +714,15 @@ public final class CoreEngine {
     boolean hasExternalTask() { return external != null && external.active != null; }
 
     void acquireSurvivalGuard(String reason) {
-        int confirmedDelta = hasExternalTask() ? confirmedDelta(external.active) : 0;
-        advanceEpoch();
-        taskId = null;
-        preGuardStatus = Status.IDLE;
-        guardMode = GuardMode.ACTIVE;
-        status = Status.GUARD_ACTIVE;
-        blockReason = reason;
         try {
-            closeExternalTask(TaskOutcome.CANCELLED_BY_GUARD, reason, confirmedDelta);
+            closeExternalTask(TaskOutcome.CANCELLED_BY_GUARD, reason, () -> {
+                advanceEpoch();
+                taskId = null;
+                preGuardStatus = Status.IDLE;
+                guardMode = GuardMode.ACTIVE;
+                status = Status.GUARD_ACTIVE;
+                blockReason = reason;
+            });
         } finally {
             world.stopAllMovement();
         }
@@ -606,13 +734,6 @@ public final class CoreEngine {
         status = humanOverride ? Status.BLOCKED : Status.AWAITING_EXPLICIT_COMMAND;
         blockReason = humanOverride ? reason : null;
         world.stopAllMovement();
-    }
-
-    void clearSurvivalOverride() {
-        advanceEpoch();
-        guardMode = GuardMode.NONE;
-        status = Status.AWAITING_EXPLICIT_COMMAND;
-        blockReason = null;
     }
 
     boolean clearAwaitingExplicitCommand() {

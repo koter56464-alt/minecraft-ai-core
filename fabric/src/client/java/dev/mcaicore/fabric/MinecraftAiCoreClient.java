@@ -5,6 +5,7 @@ import baritone.api.IBaritone;
 import baritone.api.event.events.ChatEvent;
 import baritone.api.event.listener.AbstractGameEventListener;
 import dev.mcaicore.ControlManager;
+import dev.mcaicore.C3TaskReceipts;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.SurvivalGuard;
 import dev.mcaicore.StatusSnapshot;
@@ -31,6 +32,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,6 +53,8 @@ import dev.mcaicore.GuardPlan;
 public final class MinecraftAiCoreClient implements ClientModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
     private ClientLevel lastLevel;
+    private final C3PlayerLife playerLife = new C3PlayerLife();
+    private LocalPlayer receiptPlayer;
     private IBaritone baritone;
     private BaritonePauseProcess pauseProcess;
     private FabricWorldPort world;
@@ -63,6 +67,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private SurvivalGuard guard;
     private String sessionId;
     private boolean joining;
+    private boolean disconnecting;
     private boolean worldWasDisconnected;
     private dev.mcaicore.FabricAdapterPolicy.ConnectionCapability capability =
             dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
@@ -104,6 +109,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         returnHomeKey = bind("return_home", InputConstants.KEY_F10);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             joining = true;
+            disconnecting = false;
             commands.reset();
             worldJoinTick = clientTicks;
             firstInputTick = -1;
@@ -113,6 +119,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             LOG.info("MCAICORE world_join worldJoinTick={} renderTick={} windowActive={}",
                     worldJoinTick, renderTicks, client.isWindowActive());
         });
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> disconnecting = true);
         LevelRenderEvents.END_MAIN.register(context -> renderTicks++);
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         commands.register();
@@ -150,6 +157,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         pendingProofs.clear();
         pendingConsumptions.clear();
         lastLevel = client.level;
+        playerLife.reset();
+        receiptPlayer = null;
         worldWasDisconnected = false;
         joining = false;
         sessionId = UUID.randomUUID().toString();
@@ -169,7 +178,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         world = new FabricWorldPort(client, baritone, pauseProcess);
         navigation = new FabricBaritonePort(client, baritone);
-        engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client));
+        engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client),
+                CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
         guard = new SurvivalGuard(control, world, world::readSurvival);
         attribution = new InventoryProvenanceGate(engine, world);
@@ -179,6 +189,82 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         previousEpoch = -1;
         previousOwner = null;
         previousHold = null;
+    }
+
+    private C3TaskReceipts taskReceipts(Minecraft client) {
+        return new C3TaskReceipts() {
+            @Override public void withTerminalFence(Runnable terminal) {
+                // All frozen Stage B receipt producers use this monitor. No route
+                // cancellation or Guard action runs inside this receipt fence.
+                synchronized (IntegratedServerProvenance.class) {
+                    terminal.run();
+                }
+            }
+
+            @Override public void drain(CoreEngine.Token token, long tick, boolean leaseValid) {
+                try {
+                    collectServerProofs();
+                    if (leaseValid && canReconcileProofs(client, token)) reconcileServerProofs(true);
+                } finally {
+                    int outstanding = pending(token);
+                    if (outstanding > 0) {
+                        LOG.info("MCAICORE proof_excluded_at_terminal taskToken={} activeWorldTick={} count={} reason={}",
+                                token, tick, outstanding, leaseValid ? "INVENTORY_NOT_VERIFIED" : "LEASE_DEADLINE");
+                        discard(token);
+                    }
+                }
+            }
+
+            @Override public void release(CoreEngine.Token token) {
+                try {
+                    LOG.info("MCAICORE c3_terminal {}", engine.statusSnapshot());
+                } finally {
+                    IntegratedServerProvenance.setActiveTask(null, null);
+                    IntegratedServerProvenance.arm(null, null);
+                    receiptPlayer = null;
+                }
+            }
+
+            @Override public int pending(CoreEngine.Token token) {
+                return (int) pendingProofs.stream().filter(p -> token.equals(p.taskToken())).count();
+            }
+
+            @Override public void discard(CoreEngine.Token token) {
+                pendingProofs.removeIf(p -> token.equals(p.taskToken()));
+            }
+
+            @Override public void settleDecision(CoreEngine.Token token, long tick, int remaining, String reason) {
+                LOG.info("MCAICORE settle_decision reason={} activeWorldTick={} taskToken={} remaining={}",
+                        reason, tick, token, remaining);
+            }
+        };
+    }
+
+    private void onTaskAccepted(Minecraft client) {
+        receiptPlayer = client.player;
+        attribution.onTaskAccepted();
+    }
+
+    private void onPlayerLifeChanged(Minecraft client, boolean dimensionChanged) {
+        boolean guardOwnedControl = control.owner() == ControlManager.Authority.GUARD;
+        boolean revoked = engine.revokeExternalForRespawn();
+        if (revoked) {
+            var snapshot = engine.statusSnapshot();
+            commands.invalidatePending(snapshot.controlEpoch(), "CANCELLED_BY_RESPAWN");
+            LOG.info("MCAICORE c3_respawn_revoke {}", snapshot);
+        } else if (dimensionChanged) {
+            commands.reset();
+        }
+        world.resetAfterLifeChange(dimensionChanged, guardOwnedControl);
+        guard = new SurvivalGuard(control, world, world::readSurvival);
+        observedDrops = new ClientDropObserver();
+        pendingConsumptions.clear();
+        IntegratedServerProvenance.resetSession();
+        if (dimensionChanged) {
+            lastLevel = client.level;
+            sessionId = UUID.randomUUID().toString();
+            engine.rotateExternalDimension(sessionId);
+        }
     }
 
     private StatusSnapshot taskSnapshot() {
@@ -195,8 +281,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         control.runLocked(() -> {
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
-            if (hasTask) LOG.info("MCAICORE c3_terminal {}", engine.statusSnapshot());
-            else navigation.cancelBaritoneRoute();
+            if (!hasTask) navigation.cancelBaritoneRoute();
             guard.worldDisconnected();
             world.clearLevelScopedState();
             commands.reset();
@@ -216,8 +301,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         logTransition(cm.onHumanBaritoneCommand(message, prefix));
     }
 
-    private static void logTransition(ControlManager.Transition t) {
+    private void logTransition(ControlManager.Transition t) {
         if (t == null || t.kind() == ControlManager.TransitionKind.NOOP) return;
+        switch (t.kind()) {
+            case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE ->
+                    commands.invalidatePending(t.epochAfter(), t.kind().name());
+            default -> { }
+        }
         LOG.warn("MCAICORE control_transition kind={} from={} to={} controlEpoch={}->{} taskStopped={} reason={}",
                 t.kind(), t.from(), t.to(), t.epochBefore(), t.epochAfter(), t.taskStopped(), t.reason());
     }
@@ -235,20 +325,21 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void onTick(Minecraft client) {
         clientTicks++;
-        if (client.player == null || client.level == null) {
+        if (disconnecting || client.player == null || client.level == null) {
+            if (!disconnecting && lastLevel != null && !joining) return;
+            if (guard != null && !worldWasDisconnected) {
+                disconnectTask();
+            }
             IntegratedServerProvenance.clearPendingProofsOnDisconnect();
             capability = dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
             pendingProofs.clear();
             pendingConsumptions.clear();
-            if (guard != null && !worldWasDisconnected) {
-                disconnectTask();
-            }
             worldWasDisconnected = true;
             lastLevel = null;
             observedDrops = null;
             return;
         }
-        if (guard == null || joining || worldWasDisconnected || client.level != lastLevel) {
+        if (guard == null || joining || worldWasDisconnected) {
             newSession(client);
         }
         // Stage C1: the whole connected tick is atomic with respect to the
@@ -273,6 +364,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 || (manualMovementDown && !manualMovementWasDown);
         manualMovementWasDown = manualMovementDown;
         boolean inputReady = client.isWindowActive() && !world.isGuiOpen();
+        boolean paused = client.isPaused();
+        boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();
+        boolean dimensionChanged = client.level != lastLevel;
+        boolean lifeChanged = playerLife.observe(client.player, alive) || dimensionChanged;
+        commands.observePause(engine.statusSnapshot(), paused, clientTicks);
+        engine.observeWorldTick(sessionId, new CoreEngine.WorldTick(true, paused, inputReady,
+                alive && client.gameMode != null, true, baritone != null,
+                false, manualMovementDown, navigation.status(world.isGuardRouteIssued())));
+        if (lifeChanged) onPlayerLifeChanged(client, dimensionChanged);
         boolean firstInputObserved = keyObserved && firstInputTick < 0;
         if (firstInputObserved) firstInputTick = clientTicks;
         if (keyObserved) lastKeyEventTick = clientTicks;
@@ -293,15 +393,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             }
         }
         world.onConnectedTick();
-        boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();
-        var beforeGuard = engine.statusSnapshot();
-        if (!alive && beforeGuard.activeTaskId() != null) {
-            engine.finishExternalTask(beforeGuard.activeTaskId(), beforeGuard.controlEpoch(),
-                    TaskOutcome.CANCELLED_BY_DEATH, "PLAYER_DIED");
-        }
         SurvivalGuard.TickResult guardResult;
         try {
-            if (alive) {
+            if (alive && !lifeChanged) {
                 guardTicks++;
                 guardResult = guard.tick(engine::tick, manualMovementDown);
             } else {
@@ -315,19 +409,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         logTransition(guardResult.transition());
         GuardPlan plan = guardResult.plan();
-        boolean paused = client.isPaused();
-        commands.observePause(beforeGuard, paused, clientTicks);
-        engine.observeWorldTick(sessionId, new CoreEngine.WorldTick(true, paused, inputReady,
+        engine.refreshWorldReading(new CoreEngine.WorldTick(true, paused, inputReady,
                 alive && client.gameMode != null, client.level != null, baritone != null,
                 guardResult.threatPresent(), manualMovementDown, navigation.status(world.isGuardRouteIssued())));
         if (startPressed) {
             if (!stopPressed && !clearPressed) {
-                commands.hotkey(engine, attribution::onTaskAccepted);
+                commands.hotkey(engine, () -> onTaskAccepted(client));
             } else {
                 commands.suppressedHotkey(engine.statusSnapshot(), stopPressed ? "LOCAL_F8_PRIORITY" : "LOCAL_F9_PRIORITY");
             }
         }
-        commands.tick(engine, attribution::onTaskAccepted);
+        commands.tick(engine, () -> onTaskAccepted(client));
         updateProvenance(client);
         tickExternalTask();
         publishProvenanceToken(client);
@@ -381,7 +473,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     report.status(), engine.elapsedTicks(), report.confirmedTargetCount(),
                     report.controlEpoch(), engine.blockReason());
             if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
-                LOG.error("MCAICORE emergency_stopped controlEpoch={} reason={}",
+                LOG.warn("MCAICORE emergency_stopped expected_event=true controlEpoch={} reason={}",
                         report.controlEpoch(), engine.blockReason());
             }
             previousStatus = report.status();
@@ -402,7 +494,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         var after = engine.statusSnapshot();
         if (after.controlEpoch() != task.controlEpoch()) {
-            LOG.info("MCAICORE c3_terminal {}", after);
+            if (after.lastTaskOutcome() == TaskOutcome.TASK_LEASE_EXPIRED
+                    || after.lastTaskOutcome() == TaskOutcome.CANCELLED_BY_HUMAN) {
+                commands.invalidatePending(after.controlEpoch(), after.lastTaskOutcome().name());
+            }
         }
     }
 
@@ -427,7 +522,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         publishProvenanceToken(client);
         if (dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
                 && client.getSingleplayerServer() != null) {
-            processServerProofs(client);
+            collectServerProofs();
+            if (canReconcileProofs(client, engine.currentToken())) reconcileServerProofs(false);
             processServerConsumptions(client);
         }
 
@@ -451,17 +547,25 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
     }
 
-    private void processServerProofs(Minecraft client) {
+    private boolean canReconcileProofs(Minecraft client, CoreEngine.Token token) {
+        return client.level == lastLevel && client.player != null && client.player == receiptPlayer
+                && engine.acceptsExternalPickup(token);
+    }
+
+    private void collectServerProofs() {
+        var token = engine.currentToken();
         IntegratedServerProvenance.PickupProof proof;
         while ((proof = IntegratedServerProvenance.poll()) != null) {
-            // Do not count cross-world/player/task or expired-control-epoch receipts.
-            if (engine.currentToken() != null && engine.currentToken().equals(proof.taskToken())
-                    && client.player.getUUID().equals(proof.playerId())) {
+            if (token != null && token.equals(proof.taskToken()) && receiptPlayer != null
+                    && receiptPlayer.getUUID().equals(proof.playerId())) {
                 pendingProofs.add(new PendingPickup(proof, clientTicks));
             } else {
-                LOG.warn("MCAICORE proof_rejected reason=token_or_player_mismatch entity={}",proof.entityId());
+                LOG.info("MCAICORE proof_rejected reason=token_or_player_mismatch entity={}", proof.entityId());
             }
         }
+    }
+
+    private void reconcileServerProofs(boolean terminal) {
         // Discard expired/foreign-epoch receipts across the ENTIRE queue,
         // including tails behind an item whose inventory sync is still late.
         while (!pendingProofs.isEmpty()) {
@@ -471,6 +575,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 PendingPickup old = pendingProofs.remove((int) expired.get(i));
                 LOG.warn("MCAICORE proof_quarantined reason=expired_or_guard entity={}",
                         old.proof().entityId());
+                if (terminal) logExcludedProof(old.taskToken(), 1, "EXPIRED_OR_GUARD");
             }
             // Malformed receipts cannot be a head-of-line blocker either.
             for (int i = pendingProofs.size()-1; i >= 0; i--) {
@@ -483,6 +588,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     pendingProofs.remove(i);
                     LOG.warn("MCAICORE proof_quarantined reason=malformed_receipt entity={}",
                             queuedProof.entityId());
+                    if (terminal) logExcludedProof(queuedProof.taskToken(), 1, "MALFORMED_RECEIPT");
                 }
             }
             if (pendingProofs.isEmpty()) break;
@@ -507,15 +613,26 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 LOG.info("MCAICORE integrated_pickup entityIds={} taskId={} controlEpoch={} itemId={} count={} confirmedTargetCount={} attribution={}",
                         entityIds, pickupToken.taskId(), pickupToken.controlEpoch(), ready.itemId(),
                         batch.quantity(), engine.report().confirmedTargetCount(), result.name());
+                if (terminal && result != InventoryProvenanceGate.Attribution.CREDITED) {
+                    logExcludedProof(pickupToken, batch.indices().size(), result.name());
+                }
             } else {
                 attribution.onNonMiningChange(ready.itemId());
                 LOG.warn("MCAICORE proof_quarantined reason=client_inventory_disagrees item={}",
                         ready.itemId());
+                if (terminal) {
+                    logExcludedProof(pickupToken, batch.indices().size(), "INVENTORY_DISAGREES");
+                }
             }
             // At least one receipt was consumed. Repeat until no item can
             // progress, while preserving original per-item chain order.
         }
 
+    }
+
+    private void logExcludedProof(CoreEngine.Token token, int count, String reason) {
+        LOG.info("MCAICORE proof_excluded_at_terminal taskToken={} activeWorldTick={} count={} reason={}",
+                token, engine.statusSnapshot().activeWorldTick(), count, reason);
     }
 
     private void processServerConsumptions(Minecraft client) {

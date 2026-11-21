@@ -19,11 +19,11 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
 
 /** Commands run after the next clock/input sample, with one slot for a delayed start. */
 final class C3DevCommands {
-    private enum Action { START, RENEW, STOP }
+    enum Action { START, RENEW, STOP }
     private enum StartSource { LOCAL_F6, DEV_CMD }
     private record Request(Action action, String block, int count, int radius, int delay,
                            Long epoch, String taskId, String reason) { }
-    private record Pending(Request request, FabricClientCommandSource source, long due) { }
+    private record Pending(Request request, FabricClientCommandSource source, String sessionId, long due) { }
 
     private final Supplier<StatusSnapshot> snapshots;
     private final Supplier<C3Diagnostics.Position> positions;
@@ -54,13 +54,17 @@ final class C3DevCommands {
         });
     }
 
-    private int submit(Action action, String args, FabricClientCommandSource source) {
+    int submit(Action action, String args, FabricClientCommandSource source) {
         Request request = null;
         try {
             request = parse(action, args);
             StatusSnapshot snapshot = snapshots.get();
             if (snapshot == null || !snapshot.inWorld()) throw new IllegalArgumentException("No active world");
-            var pending = new Pending(request, source, snapshot.activeWorldTick() + request.delay());
+            request = new Request(request.action(), request.block(), request.count(), request.radius(),
+                    request.delay(), request.epoch() == null ? snapshot.controlEpoch() : request.epoch(),
+                    request.taskId(), request.reason());
+            var pending = new Pending(request, source, snapshot.sessionId(),
+                    snapshot.activeWorldTick() + request.delay());
             if (request.delay() > 0) {
                 if (delayedStart != null) throw new IllegalArgumentException("Delayed start slot is occupied");
                 delayedStart = pending;
@@ -83,13 +87,13 @@ final class C3DevCommands {
         if (immediate != null) {
             var pending = immediate;
             immediate = null;
-            execute(engine, pending.request(), pending.source(), StartSource.DEV_CMD, onStart);
+            execute(engine, pending.request(), pending.source(), pending.sessionId(), StartSource.DEV_CMD, onStart);
         }
         var snapshot = engine.statusSnapshot();
         if (delayedStart != null && !snapshot.paused() && snapshot.activeWorldTick() >= delayedStart.due()) {
             var pending = delayedStart;
             delayedStart = null;
-            execute(engine, pending.request(), pending.source(), StartSource.DEV_CMD, onStart);
+            execute(engine, pending.request(), pending.source(), pending.sessionId(), StartSource.DEV_CMD, onStart);
         }
     }
 
@@ -122,17 +126,31 @@ final class C3DevCommands {
         diagnostics.reset();
     }
 
+    void invalidatePending(long controlEpoch, String reason) {
+        logInvalidated(immediate, controlEpoch, reason);
+        logInvalidated(delayedStart, controlEpoch, reason);
+        immediate = null;
+        delayedStart = null;
+    }
+
+    private void logInvalidated(Pending pending, long controlEpoch, String reason) {
+        if (pending == null) return;
+        var request = pending.request();
+        log.info("MCAICORE pending_invalidated action={} taskId={} requestedEpoch={} controlEpoch={} reason={}",
+                request.action(), request.taskId(), request.epoch(), controlEpoch, reason);
+    }
+
     void suppressedHotkey(StatusSnapshot snapshot, String reason) {
         logStartNotDispatched(StartSource.LOCAL_F6, null, snapshot, reason);
     }
 
     void hotkey(CoreEngine engine, Runnable onStart) {
         execute(engine, new Request(Action.START, "minecraft:stone", 1, 8, 0, null, null, null),
-                null, StartSource.LOCAL_F6, onStart);
+                null, engine.statusSnapshot().sessionId(), StartSource.LOCAL_F6, onStart);
     }
 
     private void execute(CoreEngine engine, Request request, FabricClientCommandSource source,
-                         StartSource startSource, Runnable onStart) {
+                         String sessionId, StartSource startSource, Runnable onStart) {
         var snapshot = engine.statusSnapshot();
         long epoch = request.epoch() == null ? snapshot.controlEpoch() : request.epoch();
         String task = request.taskId();
@@ -146,10 +164,10 @@ final class C3DevCommands {
             logStopPosition("stop_position_before", task, snapshots.get(), before);
         }
         var result = switch (request.action()) {
-            case START -> engine.startExternalTask(snapshot.sessionId(), epoch, command, task,
+            case START -> engine.startExternalTask(sessionId, epoch, command, task,
                     request.block(), request.count(), request.radius());
-            case RENEW -> engine.renewExternalTask(snapshot.sessionId(), epoch, command, task);
-            case STOP -> engine.stopExternalTask(snapshot.sessionId(), epoch, command, task, request.reason());
+            case RENEW -> engine.renewExternalTask(sessionId, epoch, command, task);
+            case STOP -> engine.stopExternalTask(sessionId, epoch, command, task, request.reason());
         };
         if (result.accepted() && request.action() == Action.START && engine.currentToken() != null) onStart.run();
         var after = engine.statusSnapshot();
@@ -158,10 +176,14 @@ final class C3DevCommands {
             logStopPosition("stop_position_accepted", task, live, positions.get());
             diagnostics.acceptedStop(live.sessionId(), task, live.controlEpoch(), live.activeWorldTick(), before);
         }
+        if (request.action() != Action.START && after.controlEpoch() != snapshot.controlEpoch()) {
+            invalidatePending(after.controlEpoch(), String.valueOf(after.lastTaskOutcome()));
+        }
         report(source, request.action().name().toLowerCase(java.util.Locale.ROOT) + " outcome="
                 + (result.accepted() ? "ACCEPTED" : result.rejection())
                 + " retryable=" + result.retryable() + " taskId=" + task
                 + " requestedEpoch=" + epoch + " controlEpoch=" + after.controlEpoch()
+                + (result.requires() == null ? "" : " requires=" + result.requires())
                 + (request.action() == Action.START ? " source=" + startSource + " expectedEpoch=" + epoch : ""));
     }
 
