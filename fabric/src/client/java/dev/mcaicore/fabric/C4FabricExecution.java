@@ -339,7 +339,9 @@ final class C4FabricExecution implements C4OakMission.Game {
     private boolean oak(Point p) { return loaded(p) && client.level.getBlockState(pos(p)).is(Blocks.OAK_LOG); }
 
     private boolean loaded(Point p) {
-        return client.level.hasChunk(SectionPos.blockToSectionCoord(p.x()), SectionPos.blockToSectionCoord(p.z()));
+        // ClientLevel.hasChunk is unconditional in 26.3. The cache tests actual residency without loading.
+        return client.level.getChunkSource().hasChunk(
+                SectionPos.blockToSectionCoord(p.x()), SectionPos.blockToSectionCoord(p.z()));
     }
 
     private boolean clear(Point p) {
