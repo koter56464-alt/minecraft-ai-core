@@ -12,6 +12,9 @@ C4 uses its own bounded walk planner with Baritone input overrides. It verifies 
 
 HOME is the exact START position and dimension. Settlement requires 10 consecutive active ticks within a 2-block sphere and a 1-block vertical band, with no pending/active Baritone route or active mining. The existing Stage B gate must confirm 16 new oak logs and the inventory must retain an increase of at least 16. SB-RISK-03 remains OPEN_UNPROVEN. A failed or cancelled mission is terminal and needs an explicit new START.
 
+The same oak mission is available through the [C4 sequential execution bridge](C4_SEQUENTIAL_EXECUTION.md).
+The original single-mission commands retain their baseline behavior.
+
 ## Scoped development evidence
 
 S1–S4 and S6 passed on `6eed8ab` in the isolated Minecraft profile. S3 traversed two approach segments of 32 and 12 edges to reach oak 14 blocks above HOME. S6 returned `HOME_RETURN_FAILED` with the player's position outside tolerance. S7 remains `BLOCKED_HUMAN_INPUT`.

@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /** Isolated domain prototype. No Fabric/Baritone runtime is linked in Stage A/B. */
 public final class CoreEngine {
@@ -90,6 +91,12 @@ public final class CoreEngine {
     private String blockReason;
     private UUID taskId;
     private long epoch;
+    // An authority epoch spans task-token rotation. Any epoch change revokes the sequence.
+    private boolean sequenceLease;
+    private boolean sequenceTask;
+    private boolean strictSettle;
+    private BooleanSupplier sequenceQuota = () -> false;
+    private BooleanSupplier breakClear = () -> false;
     private int elapsedTicks;
     private int maxTicks;
     private String targetItem;
@@ -119,23 +126,23 @@ public final class CoreEngine {
 
     /** Preferred API for the AI bridge: BUSY is a typed outcome, never an exception. */
     public StartResult tryStartMining(String itemId, int goalCount, int tickBudget) {
-        if (activeTaskStatus() || guardMode != GuardMode.NONE
+        if (sequenceLease || activeTaskStatus() || guardMode != GuardMode.NONE
                 || status == Status.EMERGENCY_STOPPED) {
             return new StartResult(StartOutcome.BUSY, null, status);
         }
         if (itemId == null || itemId.isBlank() || goalCount <= 0 || tickBudget <= 0) {
             throw new IllegalArgumentException("Invalid task");
         }
-        beginTask(itemId, goalCount, tickBudget, Status.RUNNING);
+        beginTask(itemId, goalCount, tickBudget, Status.RUNNING, true);
         return new StartResult(StartOutcome.ACCEPTED, new Token(taskId, epoch), status);
     }
 
-    private Map<String, Integer> beginTask(String itemId, int goalCount, int tickBudget, Status initialStatus) {
+    private Map<String, Integer> beginTask(String itemId, int goalCount, int tickBudget, Status initialStatus, boolean acquireAuthority) {
         // Snapshot first: an invalid adapter must not destroy the previous report.
         Map<String, Integer> initial = Map.copyOf(
                 Objects.requireNonNull(world.inventorySnapshot(), "inventorySnapshot"));
         taskId = UUID.randomUUID();
-        advanceEpoch();
+        if (acquireAuthority) advanceEpoch();
         elapsedTicks = 0;
         maxTicks = tickBudget;
         targetItem = itemId;
@@ -151,22 +158,65 @@ public final class CoreEngine {
     /** When shared with ControlManager, invoke the C3 entry points under its existing lock. */
     public CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId,
                                            String taskId, String targetBlockId, int targetCount, int maxRadius) {
-        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false);
+        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false, false);
     }
 
     /** C4 drives selection, routing and fixed-block mining under the ordinary external lease. */
     public CommandResult startPrototypeOakTask(String sessionId, long controlEpoch, String taskId,
                                                int targetCount, int searchRadius) {
-        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK, targetCount, searchRadius, true);
+        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK, targetCount, searchRadius, true, false);
+    }
+
+    void sequenceBreakSensor(BooleanSupplier sensor) {
+        breakClear = Objects.requireNonNull(sensor);
+    }
+
+    boolean hasSequenceLease() { return sequenceLease; }
+
+    boolean sequenceControlReady() {
+        var reading = externalState().world;
+        return reading.inWorld() && reading.playerReady() && reading.worldReady() && reading.baritoneReady();
+    }
+
+    CommandResult openOakSequence(String session, long expectedEpoch, String command) {
+        var error = validateExternal(Command.START, session, expectedEpoch, command, false);
+        if (error != null) return error;
+        var state = externalState();
+        if (state.world.threatPresent()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
+        if (state.baritone.isExternalBusy()) return new CommandResult(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL, true);
+        advanceEpoch();
+        sequenceLease = true;
+        return CommandResult.ACCEPTED;
+    }
+
+    boolean sequenceSettled() { return previousTaskSettled(externalState(), true); }
+
+    boolean sequenceBaritoneBusy() { return externalState().baritone.isExternalBusy(); }
+
+    boolean closeOakSequence(long expectedEpoch, String reason) {
+        if (!sequenceLease || epoch != expectedEpoch) return false;
+        if (sequenceTask && hasExternalTask()) {
+            return finishExternalTask(external.active.id, epoch, TaskOutcome.CANCELLED_BY_STOP, reason);
+        }
+        advanceEpoch();
+        return true;
+    }
+
+    CommandResult startSequencedOakTask(String session, long expectedEpoch, String command, String task, int radius,
+                                       BooleanSupplier quota) {
+        var result = startExternalTask(session, expectedEpoch, command, task, C4OakMission.OAK, C4OakMission.REQUIRED,
+                radius, true, true);
+        if (result.accepted()) sequenceQuota = quota;
+        return result;
     }
 
     private CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId, String taskId,
-                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype) {
+                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype, boolean sequenced) {
         ExternalTaskState state = externalState();
-        CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId);
+        CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId, sequenced);
         if (error != null) return error;
         if (state.world.threatPresent()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
-        if (!previousTaskSettled(state)) {
+        if (!previousTaskSettled(state, sequenced)) {
             return new CommandResult(Rejection.REJECTED_PREVIOUS_TASK_SETTLING, true);
         }
         if (state.baritone.isExternalBusy()) {
@@ -186,7 +236,9 @@ public final class CoreEngine {
             return rejected(Rejection.REJECTED_INVALID_TARGET);
         }
         String targetItemId = blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
-        Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, prototype ? Status.RUNNING : Status.PLANNING);
+        Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, prototype ? Status.RUNNING : Status.PLANNING,
+                !sequenced);
+        sequenceTask = sequenced;
         state.rememberTaskId(taskId);
         state.active = new ExternalTaskState.Task(taskId, targetBlockId, targetCount, maxRadius,
                 state.activeWorldTick, initial.getOrDefault(targetItemId, 0), report().confirmedTargetCount());
@@ -199,8 +251,17 @@ public final class CoreEngine {
     }
 
     public CommandResult renewExternalTask(String sessionId, long controlEpoch, String commandId, String taskId) {
+        return renewExternalTask(sessionId, controlEpoch, commandId, taskId, false);
+    }
+
+    CommandResult renewSequenceTask(String session, long expectedEpoch, String command, String task) {
+        return renewExternalTask(session, expectedEpoch, command, task, true);
+    }
+
+    private CommandResult renewExternalTask(String sessionId, long controlEpoch, String commandId,
+                                            String taskId, boolean sequenced) {
         ExternalTaskState state = externalState();
-        CommandResult error = validateExternal(Command.RENEW, sessionId, controlEpoch, commandId);
+        CommandResult error = validateExternal(Command.RENEW, sessionId, controlEpoch, commandId, sequenced);
         if (error != null) return error;
         if (!matchesActiveTask(state, taskId)) return rejected(Rejection.REJECTED_TASK_MISMATCH);
         if (leaseExpired(state)) {
@@ -215,14 +276,15 @@ public final class CoreEngine {
     public CommandResult stopExternalTask(String sessionId, long controlEpoch, String commandId,
                                           String taskId, String reason) {
         ExternalTaskState state = externalState();
-        CommandResult error = validateExternal(Command.STOP, sessionId, controlEpoch, commandId);
+        CommandResult error = validateExternal(Command.STOP, sessionId, controlEpoch, commandId, false);
         if (error != null) return error;
         if (!matchesActiveTask(state, taskId)) return rejected(Rejection.REJECTED_TASK_MISMATCH);
         finishExternalTask(taskId, epoch, TaskOutcome.CANCELLED_BY_STOP, reason);
         return CommandResult.ACCEPTED;
     }
 
-    private CommandResult validateExternal(Command command, String sessionId, long controlEpoch, String commandId) {
+    private CommandResult validateExternal(Command command, String sessionId, long controlEpoch, String commandId,
+                                           boolean sequenced) {
         ExternalTaskState state = externalState();
         // Step 3 precedes every command cache check.
         if (sessionId == null || !sessionId.equals(state.sessionId)) return rejected(Rejection.REJECTED_SESSION_MISMATCH);
@@ -234,7 +296,8 @@ public final class CoreEngine {
         }
         // Steps 5 and 6.
         boolean starting = command == Command.START;
-        if (controlOwner() != (starting ? ControlOwner.NONE : ControlOwner.AGENT)) {
+        if (sequenceLease != sequenced
+                || controlOwner() != (starting && !sequenced ? ControlOwner.NONE : ControlOwner.AGENT)) {
             return rejected(Rejection.REJECTED_WRONG_OWNER);
         }
         if (starting && status == Status.BLOCKED) {
@@ -269,13 +332,15 @@ public final class CoreEngine {
         return hasExternalTask() && token != null && token.equals(currentToken()) && !leaseExpired(external);
     }
 
-    private static boolean previousTaskSettled(ExternalTaskState state) {
+    private boolean previousTaskSettled(ExternalTaskState state, boolean sequenced) {
         var settling = state.settling;
+        boolean strict = strictSettle || sequenced;
+        if (strict && (state.world.paused() || !breakClear.getAsBoolean())) return false;
         if (settling == null) return true;
         long elapsed = state.activeWorldTick - settling.terminalTick();
         int remaining = state.receipts.pending(settling.token());
         String reason;
-        if (elapsed >= MAX_SETTLE_TICKS && remaining > 0) {
+        if (!strict && elapsed >= MAX_SETTLE_TICKS && remaining > 0) {
             state.receipts.discard(settling.token());
             reason = "TIMEOUT_DISCARDED";
         } else if (elapsed < SETTLE_TICKS) {
@@ -284,7 +349,10 @@ public final class CoreEngine {
             reason = remaining == 0 ? "SETTLED" : "PENDING_RECEIPTS";
         }
         state.receipts.settleDecision(settling.token(), state.activeWorldTick, remaining, reason);
-        if (reason.equals("SETTLED") || reason.equals("TIMEOUT_DISCARDED")) state.settling = null;
+        if (reason.equals("SETTLED") || reason.equals("TIMEOUT_DISCARDED")) {
+            state.settling = null;
+            strictSettle = false;
+        }
         return state.settling == null;
     }
 
@@ -304,6 +372,7 @@ public final class CoreEngine {
                 if (state.sessionId != null) resetExternalSessionControl();
             } finally {
                 state.resetSession(sessionId);
+                strictSettle = false;
                 state.world = reading;
             }
             return;
@@ -325,6 +394,7 @@ public final class CoreEngine {
         if (state.active != null) {
             return finishExternalTask(state.active.id, epoch, TaskOutcome.CANCELLED_BY_RESPAWN, "PLAYER_LIFE_CHANGED");
         }
+        if (sequenceLease) return closeOakSequence(epoch, "PLAYER_LIFE_CHANGED");
         var owner = controlOwner();
         if (owner == ControlOwner.HUMAN) {
             guardMode = GuardMode.NONE;
@@ -446,6 +516,7 @@ public final class CoreEngine {
             acquireSurvivalGuard(reason);
             return true;
         }
+        boolean keepSequence = sequenceTask && outcome == TaskOutcome.COMPLETED_CONFIRMED;
         closeExternalTask(outcome, reason, () -> {
             switch (outcome) {
                 case CANCELLED_BY_HUMAN -> {
@@ -457,7 +528,7 @@ public final class CoreEngine {
             }
             blockReason = status == Status.BLOCKED ? reason : null;
             this.taskId = null;
-            advanceEpoch();
+            if (!keepSequence) advanceEpoch();
         });
         return true;
     }
@@ -469,6 +540,7 @@ public final class CoreEngine {
         }
         var task = external.active;
         var token = new Token(taskId, epoch);
+        boolean sequenced = sequenceTask;
         try {
             external.receipts.withTerminalFence(() -> {
                 try {
@@ -477,7 +549,12 @@ public final class CoreEngine {
                     int delta = confirmedDelta(task);
                     var terminal = outcome;
                     String terminalReason = reason;
-                    if (outcome == TaskOutcome.COMPLETED_CONFIRMED || outcome == TaskOutcome.COMPLETED_UNCONFIRMED) {
+                    if (sequenced && outcome == TaskOutcome.COMPLETED_CONFIRMED && !sequenceQuota.getAsBoolean()) {
+                        terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
+                        terminalReason = "SESSION_PROOF_UNAVAILABLE";
+                    }
+                    if (!sequenced && (outcome == TaskOutcome.COMPLETED_CONFIRMED
+                            || outcome == TaskOutcome.COMPLETED_UNCONFIRMED)) {
                         if (delta >= task.count) {
                             terminal = TaskOutcome.COMPLETED_CONFIRMED;
                             terminalReason = "CONFIRMED_DROPS";
@@ -489,7 +566,8 @@ public final class CoreEngine {
                     external.last = new ExternalTaskState.Finished(task.id, terminal,
                             blank(terminalReason) ? terminal.name() : terminalReason, task.mined, delta);
                     external.active = null;
-                    if (switch (terminal) {
+                    if (sequenced) strictSettle = true;
+                    if (sequenced || switch (terminal) {
                         case CANCELLED_BY_HUMAN, CANCELLED_BY_GUARD, CANCELLED_BY_STOP,
                                 CANCELLED_BY_RESPAWN, CANCELLED_BY_DEATH -> true;
                         default -> false;
@@ -497,6 +575,8 @@ public final class CoreEngine {
                     try {
                         transition.run();
                     } finally {
+                        sequenceTask = false;
+                        sequenceQuota = () -> false;
                         external.receipts.release(token);
                     }
                 }
@@ -529,14 +609,19 @@ public final class CoreEngine {
     }
 
     private void advanceEpoch() {
+        boolean idleSequence = sequenceLease && !sequenceTask;
+        sequenceLease = false;
         epoch++;
         if (external != null) external.commandIds.clear();
+        if (idleSequence && !hasExternalTask() && !external.baritone.isExternalBusy()) {
+            external.baritone.cancelBaritoneRoute();
+        }
     }
 
-    private ControlOwner controlOwner() {
+    ControlOwner controlOwner() {
         if (humanHold != ControlManager.HumanHold.NONE) return ControlOwner.HUMAN;
         if (guardMode != GuardMode.NONE) return ControlOwner.GUARD;
-        return currentToken() == null ? ControlOwner.NONE : ControlOwner.AGENT;
+        return sequenceLease || currentToken() != null ? ControlOwner.AGENT : ControlOwner.NONE;
     }
 
     private boolean activeTaskStatus() {
@@ -719,7 +804,7 @@ public final class CoreEngine {
     }
 
     boolean hasRunningOrParkedTask() {
-        return guardMode == GuardMode.NONE ? activeTaskStatus() : preGuardStatus == Status.RUNNING;
+        return guardMode == GuardMode.NONE ? sequenceLease || activeTaskStatus() : preGuardStatus == Status.RUNNING;
     }
 
     boolean hasExternalTask() { return external != null && external.active != null; }

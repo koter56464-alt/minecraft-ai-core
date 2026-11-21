@@ -100,6 +100,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private long previousEpoch = -1;
     private GuardPlan previousPlan;
     private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG);
+    private final dev.mcaicore.C4SessionCredit c4Credit = new dev.mcaicore.C4SessionCredit();
     private dev.mcaicore.C4OakMission oakMission;
 
     @Override public void onInitializeClient() {
@@ -197,6 +198,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         guard = new SurvivalGuard(control, world, world::readSurvival);
         var c4Game = new C4FabricExecution(client, baritone, world, () -> onTaskAccepted(client), LOG);
         oakMission = new dev.mcaicore.C4OakMission(engine, c4Game);
+        c4Commands.attach(new dev.mcaicore.C4Sequence(engine, oakMission, c4Credit,
+                () -> client.gameMode != null && !c4Game.keepingBreak() && !client.gameMode.isDestroying(),
+                () -> client.getSingleplayerServer() != null
+                        && dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability),
+                () -> client.isWindowActive() && world.isC4ManualInput()));
         navigation.onPrototypeCancel(c4Game::stop);
         c4OwnedBreak = () -> c4Game.keepingBreak() && client.level == lastLevel && client.player == receiptPlayer
                 && client.isWindowActive() && !client.isPaused() && !world.isGuiOpen()
@@ -237,7 +243,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
             @Override public void release(CoreEngine.Token token) {
                 try {
-                    LOG.info("MCAICORE c3_terminal {}", engine.statusSnapshot());
+                    var terminal = engine.statusSnapshot();
+                    if (c4Commands.isSequenceTask(terminal.lastTaskId())) {
+                        LOG.info("MCAICORE c3_terminal taskAttribution=ATTRIBUTION_UNVERIFIED {}", terminal);
+                    } else {
+                        LOG.info("MCAICORE c3_terminal {}", terminal);
+                    }
                 } finally {
                     IntegratedServerProvenance.setActiveTask(null, null);
                     IntegratedServerProvenance.arm(null, null);
@@ -286,6 +297,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             sessionId = UUID.randomUUID().toString();
             engine.rotateExternalDimension(sessionId);
         }
+        c4Commands.observeSequence();
     }
 
     private StatusSnapshot taskSnapshot() {
@@ -303,6 +315,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             c4Commands.invalidate(oakMission, "DISCONNECTED");
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
+            c4Commands.observeSequence();
             if (!hasTask) navigation.cancelBaritoneRoute();
             guard.worldDisconnected();
             world.clearLevelScopedState();
@@ -329,6 +342,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE -> {
                 commands.invalidatePending(t.epochAfter(), t.kind().name());
                 c4Commands.invalidate(oakMission, t.kind().name());
+                c4Commands.observeSequence();
             }
             default -> { }
         }
@@ -350,7 +364,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void onTick(Minecraft client) {
         clientTicks++;
         if (disconnecting || client.player == null || client.level == null) {
-            if (!disconnecting && lastLevel != null && !joining) return;
+            if (!disconnecting && lastLevel != null && !joining) {
+                control.runLocked(c4Commands::suspendSequence);
+                return;
+            }
             if (guard != null && !worldWasDisconnected) {
                 disconnectTask();
             }
@@ -384,7 +401,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean returnPressed = consumeAll(returnHomeKey);
         boolean startPressed = consumeAll(startKey);
         boolean manualMovementDown = client.isWindowActive()
-                && (oakMission.active() ? world.isC4ManualInput() : world.isManualMovementTakeover());
+                && (oakMission.active() || c4Commands.sequenceReserved()
+                        ? world.isC4ManualInput() : world.isManualMovementTakeover());
         boolean keyObserved = stopPressed || clearPressed || setHomePressed || returnPressed || startPressed
                 || (manualMovementDown && !manualMovementWasDown);
         manualMovementWasDown = manualMovementDown;
@@ -437,6 +455,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         engine.refreshWorldReading(new CoreEngine.WorldTick(true, paused, inputReady,
                 alive && client.gameMode != null, client.level != null, baritone != null,
                 guardResult.threatPresent(), manualMovementDown, navigation.status(world.isGuardRouteIssued())));
+        try {
+            c4Commands.observeSequence();
+        } catch (RuntimeException ex) {
+            stopFromClient("C4_READINESS_CONTAINMENT");
+            LOG.error("MCAICORE C4 readiness check failed", ex);
+            return;
+        }
         if (startPressed) {
             if (!stopPressed && !clearPressed) {
                 commands.hotkey(engine, () -> onTaskAccepted(client));
@@ -635,9 +660,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             var ready = next.get();
             var batch = ready.selection();
             var pickupToken = pendingProofs.get(batch.indices().getFirst()).proof().taskToken();
-            var entityIds = batch.indices().stream()
-                    .map(index -> pendingProofs.get(index).proof().entityId())
-                    .toList();
+            var proofs = batch.indices().stream().map(index -> pendingProofs.get(index).proof()).toList();
+            var entityIds = proofs.stream().map(IntegratedServerProvenance.PickupProof::entityId).toList();
             for (int i = batch.indices().size()-1; i >= 0; i--)
                 pendingProofs.remove((int) batch.indices().get(i));
             if (ready.matches()) {
@@ -646,6 +670,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 LOG.info("MCAICORE integrated_pickup entityIds={} taskId={} controlEpoch={} itemId={} count={} confirmedTargetCount={} attribution={}",
                         entityIds, pickupToken.taskId(), pickupToken.controlEpoch(), ready.itemId(),
                         batch.quantity(), engine.report().confirmedTargetCount(), result.name());
+                if (result == InventoryProvenanceGate.Attribution.CREDITED) {
+                    c4Credit.record(sessionId, result, proofs.stream().map(proof -> new dev.mcaicore.C4SessionCredit.Receipt(
+                            proof.entityId(), proof.itemId(), proof.serverInventoryBefore(), proof.serverInventoryAfter()))
+                            .toList(), batch.quantity());
+                }
                 if (terminal && result != InventoryProvenanceGate.Attribution.CREDITED) {
                     logExcludedProof(pickupToken, batch.indices().size(), result.name());
                 }

@@ -2,6 +2,7 @@ package dev.mcaicore;
 
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 
 /** C4 owns one renewable external task from accepted START through the HOME terminal. */
 public final class C4OakMission {
@@ -43,6 +44,7 @@ public final class C4OakMission {
     private String reason;
     private int confirmed;
     private int planNumber;
+    private LongSupplier sessionCredit;
 
     public C4OakMission(CoreEngine engine, Game game) {
         this.engine = Objects.requireNonNull(engine);
@@ -66,6 +68,16 @@ public final class C4OakMission {
     public boolean mining() { return phase == Phase.MINING; }
 
     public boolean start(String requestedSession, long requestedEpoch, boolean externalPlanner, int radius) {
+        return start(requestedSession, requestedEpoch, UUID.randomUUID().toString(), null, externalPlanner, radius, null);
+    }
+
+    boolean startSequenced(String session, long epoch, String command, String task, int radius,
+                           LongSupplier creditSinceArm) {
+        return start(session, epoch, task, command, false, radius, creditSinceArm);
+    }
+
+    private boolean start(String requestedSession, long requestedEpoch, String nextTask, String command,
+                          boolean externalPlanner, int radius, LongSupplier creditSinceArm) {
         if (active()) return false;
         var snapshot = engine.statusSnapshot();
         if (!snapshot.inputReady() || snapshot.paused() || snapshot.threatPresent() || snapshot.manualMovementActive()
@@ -74,9 +86,12 @@ public final class C4OakMission {
         }
         Home candidate = game.safeHome();
         if (candidate == null) return false;
-        String nextTask = UUID.randomUUID().toString();
-        var result = engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, radius);
+        var result = creditSinceArm == null
+                ? engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, radius)
+                : engine.startSequencedOakTask(requestedSession, requestedEpoch, command, nextTask, radius,
+                        () -> creditSinceArm.getAsLong() >= REQUIRED);
         if (!result.accepted()) return false;
+        sessionCredit = creditSinceArm;
         home = candidate;
         session = requestedSession;
         task = nextTask;
@@ -122,7 +137,9 @@ public final class C4OakMission {
             return;
         }
         if (now >= renewAt) {
-            var renewed = engine.renewExternalTask(session, epoch, UUID.randomUUID().toString(), task);
+            String command = UUID.randomUUID().toString();
+            var renewed = sessionCredit == null ? engine.renewExternalTask(session, epoch, command, task)
+                    : engine.renewSequenceTask(session, epoch, command, task);
             if (!renewed.accepted()) {
                 if (owns(engine.statusSnapshot())) end(Phase.CANCELLED, "LEASE_RENEWAL_REJECTED", TaskOutcome.CANCELLED_BY_STOP);
                 else cancel("LEASE_RENEWAL_REJECTED");
@@ -139,11 +156,16 @@ public final class C4OakMission {
             }
             return;
         }
+        long credit = sessionCredit == null ? engine.report().confirmedTargetCount() : sessionCredit.getAsLong();
+        if (credit < 0) {
+            end(Phase.FAILED, "SESSION_PROOF_UNAVAILABLE", TaskOutcome.COMPLETED_UNCONFIRMED);
+            return;
+        }
         confirmed = engine.report().confirmedTargetCount();
-        Step next = game.tick(phase, now, confirmed);
+        Step next = game.tick(phase, now, (int) Math.min(Integer.MAX_VALUE, credit));
         switch (next.phase()) {
             case SUCCEEDED -> {
-                if (confirmed >= REQUIRED) end(next.phase(), next.reason(), TaskOutcome.COMPLETED_CONFIRMED);
+                if (credit >= REQUIRED) end(next.phase(), next.reason(), TaskOutcome.COMPLETED_CONFIRMED);
                 else end(Phase.FAILED, "PROOF_QUOTA_MISSING", TaskOutcome.COMPLETED_UNCONFIRMED);
             }
             case FAILED -> end(next.phase(), next.reason(), TaskOutcome.PATH_FAILED);
@@ -159,8 +181,9 @@ public final class C4OakMission {
         engine.finishExternalTask(task, epoch, outcome, why);
         var settled = engine.statusSnapshot();
         if (task.equals(settled.lastTaskId())) confirmed = settled.lastTaskConfirmedDelta();
-        phase = terminal;
-        reason = why;
+        boolean downgraded = terminal == Phase.SUCCEEDED && settled.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED;
+        phase = downgraded ? Phase.FAILED : terminal;
+        reason = downgraded ? settled.lastTaskReason() : why;
         ticket = null;
     }
 }

@@ -436,15 +436,17 @@ public final class ControlManager {
     private long epochLocked() { return engine.report().controlEpoch(); }
 
     private Authority ownerLocked() {
-        if (engine.humanHold() != HumanHold.NONE) return Authority.HUMAN;
-        if (engine.guardMode() != CoreEngine.GuardMode.NONE) return Authority.GUARD;
-        if (engine.currentToken() != null) return Authority.AGENT;
-        return Authority.NONE;
+        return switch (engine.controlOwner()) {
+            case HUMAN -> Authority.HUMAN;
+            case GUARD -> Authority.GUARD;
+            case AGENT -> Authority.AGENT;
+            case NONE -> Authority.NONE;
+        };
     }
 
     private boolean canHumanOverrideLocked(boolean baritoneDriving) {
         Authority owner = ownerLocked();
-        return (owner == Authority.AGENT && (baritoneDriving || engine.hasExternalTask()))
+        return (owner == Authority.AGENT && (baritoneDriving || engine.hasExternalTask() || engine.hasSequenceLease()))
                 || (owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE);
     }
 
@@ -491,7 +493,7 @@ public final class ControlManager {
         boolean parked = engine.hasRunningOrParkedTask()
                 && leasedTaskId.equals(engine.report().taskId());
         if (parked) return;
-        if (epochLocked() == lastLeaseEpoch) {
+        if (!engine.hasSequenceLease() && epochLocked() == lastLeaseEpoch) {
             engine.revokeTaskControl("AGENT_LEASE_ENDED_" + status);
         }
         leasedTaskId = null;
