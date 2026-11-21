@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.mcaicore.fabric.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["C4AttackRetentionMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

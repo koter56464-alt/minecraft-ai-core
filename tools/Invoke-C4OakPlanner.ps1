@@ -29,17 +29,11 @@ function Read-Mission {
 }
 
 function Get-Plan([string] $Ticket, [int] $Attempt, [string] $Reason, [int] $Confirmed) {
-    $grammar = 'root ::= "NEAR" | "WIDE" | "ABORT"'
-    $instruction = 'Choose NEAR initially and consider WIDE after a path, planning, or progress failure.'
-    if ($Reason -eq 'MAX_RADIUS_EXCEEDED') {
-        $grammar = 'root ::= "WIDE" | "ABORT"'
-        $instruction = 'The prior route exceeded the working radius. Choose WIDE to continue or ABORT to stop.'
-    }
+    $grammar = 'root ::= "NEAR" | "ABORT"'
     $prompt = @"
 Choose a plan for a Minecraft agent gathering 16 oak logs and returning to its recorded home.
 The agent has confirmed $Confirmed logs. Planning attempt: $Attempt of 3. Last result: $Reason.
-NEAR uses a working radius of 32 blocks. WIDE allows 64 blocks. ABORT ends the mission.
-$instruction
+NEAR authorizes the initial fixed-tree scan within the radius supplied by the player. ABORT ends the mission.
 Output only the chosen plan.
 Answer:
 "@
@@ -78,7 +72,7 @@ $activeSeen = $false
 $lastTicket = ''
 while ($true) {
     $status = Read-Mission
-    if ($status -match 'phase=(PLANNING|MINING|RETURNING)') { $activeSeen = $true }
+    if ($status -match 'phase=(PLANNING|SELECTING_TARGET|ROUTE|MINING|RETURNING_HOME)') { $activeSeen = $true }
     if ($activeSeen -and $status -match 'phase=(SUCCEEDED|FAILED|CANCELLED)') {
         Write-Output $status
         break

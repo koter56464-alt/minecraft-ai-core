@@ -1,0 +1,17 @@
+package dev.mcaicore.fabric.mixin;
+
+import dev.mcaicore.fabric.MinecraftAiCoreClient;
+import net.minecraft.client.Minecraft;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Keep vanilla from resetting a fixed C4 break between its client-tick updates. */
+@Mixin(Minecraft.class)
+abstract class C4AttackRetentionMixin {
+    @Inject(method = "continueAttack", at = @At("HEAD"), cancellable = true)
+    private void mcaicore$retainOwnedAttack(boolean playerAttacking, CallbackInfo callback) {
+        if (!playerAttacking && MinecraftAiCoreClient.retainC4Break()) callback.cancel();
+    }
+}

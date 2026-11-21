@@ -785,6 +785,11 @@ public final class FabricWorldPort implements GuardPort {
         return !isGuiOpen() && isManualOverridePressed();
     }
 
+    boolean isC4ManualInput() {
+        return isManualMovementTakeover() || !isGuiOpen()
+                && (isPhysicalKeyDown(client.options.keyAttack) || isPhysicalKeyDown(client.options.keyUse));
+    }
+
     /** Stage C1: Baritone is actually moving the player (path or task process). Query only. */
     public boolean isBaritoneDriving() {
         return baritone.getPathingBehavior().isPathing()

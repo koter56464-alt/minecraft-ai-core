@@ -7,19 +7,30 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /** Experimental route coordinator. Its caller supplies policy, validated paths and fenced leg terminals. */
-final class C4SegmentedRoute {
-    record Policy(int maxPathSteps, int maxSegments, int maxRecoveriesPerSegment) {
-        Policy {
+public final class C4SegmentedRoute {
+    public static final int MAX_LENGTH = 32;
+    public static final int MAX_COUNT = 8;
+    public static final double ENDPOINT_TOLERANCE = 2.0;
+    public static final double MAX_DY = 1.5;
+    public static final int PLANNING_TIMEOUT = 120;
+    public static final int MAX_REPLANS = 2;
+    public static final int TASK_MAX_REPLANS = 6;
+    public static final int STUCK_MAX_RECOVERY_ATTEMPTS = 1;
+
+    public record Policy(int maxPathSteps, int maxSegments, int maxRecoveriesPerSegment) {
+        public Policy {
             if (maxPathSteps < 1 || maxSegments < 1 || maxRecoveriesPerSegment < 0) {
                 throw new IllegalArgumentException("Invalid segment budget");
             }
         }
     }
 
-    record Point(int x, int y, int z) { }
-    record Leg(Point from, Point waypoint) { }
-    enum Outcome { REACHED, STALLED, PATH_FAILED, CHUNK_UNAVAILABLE, REVOKED }
-    enum Status { NEED_PATH, RUNNING, ROUTE_COMPLETE, RECOVERY_EXHAUSTED, SEGMENT_LIMIT, REVOKED }
+    public record Point(int x, int y, int z) {
+        public Point offset(int dx, int dy, int dz) { return new Point(x + dx, y + dy, z + dz); }
+    }
+    public record Leg(Point from, Point waypoint) { }
+    public enum Outcome { REACHED, STALLED, PATH_FAILED, CHUNK_UNAVAILABLE, REVOKED }
+    public enum Status { NEED_PATH, RUNNING, ROUTE_COMPLETE, RECOVERY_EXHAUSTED, SEGMENT_LIMIT, REVOKED }
 
     private final Point destination;
     private final Policy policy;
@@ -31,7 +42,7 @@ final class C4SegmentedRoute {
     private int completed;
     private int recoveries;
 
-    C4SegmentedRoute(Point position, Point destination, Policy policy) {
+    public C4SegmentedRoute(Point position, Point destination, Policy policy) {
         this.position = Objects.requireNonNull(position);
         this.destination = Objects.requireNonNull(destination);
         this.policy = Objects.requireNonNull(policy);
@@ -39,13 +50,13 @@ final class C4SegmentedRoute {
         status = position.equals(destination) ? Status.ROUTE_COMPLETE : Status.NEED_PATH;
     }
 
-    Status status() { return status; }
+    public Status status() { return status; }
 
     /**
      * Select the farthest admissible stop in an observed path prefix towards destination.
      * The caller checks the path's provenance, traversability and loaded chunks before handing it in.
      */
-    Leg next(List<Point> path, Predicate<Point> safeStop) {
+    public Leg next(List<Point> path, Predicate<Point> safeStop) {
         if (status != Status.NEED_PATH || path.isEmpty() || !position.equals(path.getFirst())) return null;
         int end = Math.min(path.size() - 1, policy.maxPathSteps());
         for (int i = 1; i <= end; i++) {
@@ -68,7 +79,7 @@ final class C4SegmentedRoute {
     }
 
     /** Only the exact issued leg may change state. The caller also checks session, epoch and lease. */
-    boolean terminal(Leg leg, Outcome outcome, Point observedPosition) {
+    public boolean terminal(Leg leg, Outcome outcome, Point observedPosition) {
         if (status != Status.RUNNING || active != leg) return false;
         Objects.requireNonNull(outcome);
         Objects.requireNonNull(observedPosition);
@@ -95,7 +106,7 @@ final class C4SegmentedRoute {
         return true;
     }
 
-    void revoke() {
+    public void revoke() {
         if (status == Status.RUNNING || status == Status.NEED_PATH) {
             active = null;
             status = Status.REVOKED;

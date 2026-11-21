@@ -1,7 +1,9 @@
 package dev.mcaicore.fabric;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import dev.mcaicore.C4OakMission;
+import dev.mcaicore.C4TreeSearch;
 import dev.mcaicore.StatusSnapshot;
 import java.util.function.Supplier;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -11,10 +13,11 @@ import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
+import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
 
 /** Human starts through the client. MCP Fabric can read or answer one pending plan via command.run. */
 final class C4Commands {
-    private record Start(String session, long epoch, long deadline, boolean llm) { }
+    private record Start(String session, long epoch, long deadline, boolean llm, int radius) { }
     private record Reply(String ticket, C4OakMission.Plan plan) { }
 
     private final Supplier<StatusSnapshot> snapshots;
@@ -31,8 +34,12 @@ final class C4Commands {
     void register() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
             var root = literal("mcaicore-c4")
-                    .then(literal("oak").executes(ctx -> queue(false))
-                            .then(literal("llm").executes(ctx -> queue(true))))
+                    .then(literal("oak").executes(ctx -> queue(false, C4TreeSearch.DEFAULT_RADIUS))
+                            .then(argument("radius", IntegerArgumentType.integer(1, 64))
+                                    .executes(ctx -> queue(false, IntegerArgumentType.getInteger(ctx, "radius"))))
+                            .then(literal("llm").executes(ctx -> queue(true, C4TreeSearch.DEFAULT_RADIUS))
+                                    .then(argument("radius", IntegerArgumentType.integer(1, 64))
+                                            .executes(ctx -> queue(true, IntegerArgumentType.getInteger(ctx, "radius"))))))
                     .then(literal("status").executes(ctx -> {
                         ctx.getSource().sendFeedback(Component.literal(status()));
                         return 1;
@@ -59,10 +66,10 @@ final class C4Commands {
         });
     }
 
-    private int queue(boolean llm) {
+    private int queue(boolean llm, int radius) {
         var snapshot = snapshots.get();
         if (snapshot == null || !snapshot.inWorld() || start != null) return 0;
-        start = new Start(snapshot.sessionId(), snapshot.controlEpoch(), snapshot.activeWorldTick() + 40, llm);
+        start = new Start(snapshot.sessionId(), snapshot.controlEpoch(), snapshot.activeWorldTick() + 40, llm, radius);
         return 1;
     }
 
@@ -87,7 +94,7 @@ final class C4Commands {
                 log.warn("MCAICORE C4 start rejected: world, epoch or readiness");
             } else if (snapshot.inputReady() && !snapshot.paused()) {
                 start = null;
-                if (!mission.start(request.session(), request.epoch(), request.llm())) {
+                if (!mission.start(request.session(), request.epoch(), request.llm(), request.radius())) {
                     log.warn("MCAICORE C4 start rejected: control busy, unsafe HOME or input");
                 }
             }

@@ -151,6 +151,17 @@ public final class CoreEngine {
     /** When shared with ControlManager, invoke the C3 entry points under its existing lock. */
     public CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId,
                                            String taskId, String targetBlockId, int targetCount, int maxRadius) {
+        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false);
+    }
+
+    /** C4 drives selection, routing and fixed-block mining under the ordinary external lease. */
+    public CommandResult startPrototypeOakTask(String sessionId, long controlEpoch, String taskId,
+                                               int targetCount, int searchRadius) {
+        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK, targetCount, searchRadius, true);
+    }
+
+    private CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId, String taskId,
+                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype) {
         ExternalTaskState state = externalState();
         CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId);
         if (error != null) return error;
@@ -175,12 +186,12 @@ public final class CoreEngine {
             return rejected(Rejection.REJECTED_INVALID_TARGET);
         }
         String targetItemId = blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
-        Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, Status.PLANNING);
+        Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, prototype ? Status.RUNNING : Status.PLANNING);
         state.rememberTaskId(taskId);
         state.active = new ExternalTaskState.Task(taskId, targetBlockId, targetCount, maxRadius,
                 state.activeWorldTick, initial.getOrDefault(targetItemId, 0), report().confirmedTargetCount());
         try {
-            state.baritone.startMine(targetBlockId, maxRadius);
+            if (!prototype) state.baritone.startMine(targetBlockId, maxRadius);
         } catch (RuntimeException failure) {
             finishExternalTask(taskId, epoch, TaskOutcome.PATH_FAILED, "START_MINE_FAILED");
         }
@@ -198,27 +209,6 @@ public final class CoreEngine {
         }
         state.commandIds.add(commandId);
         state.active.leaseDeadline = state.activeWorldTick + LEASE_TICKS;
-        return CommandResult.ACCEPTED;
-    }
-
-    /** Experimental C4 route, under the same authority, lease and cancellation as a C3 task. */
-    public CommandResult startPrototypeReturn(String sessionId, long controlEpoch, String taskId, Runnable start) {
-        ExternalTaskState state = externalState();
-        CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, taskId);
-        if (error != null) return error;
-        if (state.world.threatPresent()) return rejected(Rejection.REJECTED_NOT_READY);
-        if (!previousTaskSettled(state)) return rejected(Rejection.REJECTED_PREVIOUS_TASK_SETTLING);
-        if (state.baritone.isExternalBusy()) return rejected(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL);
-        if (state.hasTaskId(taskId)) return rejected(Rejection.REJECTED_DUPLICATE_TASK_ID);
-        Objects.requireNonNull(start);
-        beginTask(null, 0, 0, Status.PLANNING);
-        state.rememberTaskId(taskId);
-        state.active = new ExternalTaskState.Task(taskId, null, 0, 0, state.activeWorldTick, 0, 0);
-        try {
-            start.run();
-        } catch (RuntimeException failure) {
-            finishExternalTask(taskId, epoch, TaskOutcome.PATH_FAILED, "START_RETURN_FAILED");
-        }
         return CommandResult.ACCEPTED;
     }
 
@@ -276,16 +266,7 @@ public final class CoreEngine {
     }
 
     public boolean acceptsExternalPickup(Token token) {
-        return hasExternalTask() && external.active.block != null
-                && token != null && token.equals(currentToken()) && !leaseExpired(external);
-    }
-
-    /** The prototype game adapter calls this only after observing a safe arrival. */
-    public boolean completePrototypeReturn(String taskId, long taskEpoch) {
-        if (!hasExternalTask() || external.active.block != null || leaseExpired(external)
-                || external.world.paused() || !external.inputReady() || external.world.threatPresent()
-                || external.world.manualMovementActive()) return false;
-        return finishExternalTask(taskId, taskEpoch, TaskOutcome.COMPLETED_CONFIRMED, "WITHIN_HOME_RADIUS");
+        return hasExternalTask() && token != null && token.equals(currentToken()) && !leaseExpired(external);
     }
 
     private static boolean previousTaskSettled(ExternalTaskState state) {
@@ -496,8 +477,7 @@ public final class CoreEngine {
                     int delta = confirmedDelta(task);
                     var terminal = outcome;
                     String terminalReason = reason;
-                    if (task.block != null && (outcome == TaskOutcome.COMPLETED_CONFIRMED
-                            || outcome == TaskOutcome.COMPLETED_UNCONFIRMED)) {
+                    if (outcome == TaskOutcome.COMPLETED_CONFIRMED || outcome == TaskOutcome.COMPLETED_UNCONFIRMED) {
                         if (delta >= task.count) {
                             terminal = TaskOutcome.COMPLETED_CONFIRMED;
                             terminalReason = "CONFIRMED_DROPS";

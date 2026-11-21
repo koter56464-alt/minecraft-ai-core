@@ -5,7 +5,7 @@
   "name": "Minecraft AI Core (C4 oak prototype)",
   "description": "Experimental single-player oak mission with a local MCP planner bridge.",
   "environment": "client",
-  "mixins": ["mcaicore.mixins.json"],
+  "mixins": ["mcaicore.mixins.json", "mcaicore.c4.mixins.json"],
   "entrypoints": {
     "main": ["dev.mcaicore.fabric.server.IntegratedServerProvenance"],
     "client": ["dev.mcaicore.fabric.MinecraftAiCoreClient"]

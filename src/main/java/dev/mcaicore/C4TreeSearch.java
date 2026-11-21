@@ -1,0 +1,115 @@
+package dev.mcaicore;
+
+import dev.mcaicore.C4SegmentedRoute.Point;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+
+/** Tick-driven search. The probe must return UNLOADED without reading absent chunks. */
+public final class C4TreeSearch {
+    public static final int DEFAULT_RADIUS = 8;
+    public static final int CHECKS_PER_TICK = 8192;
+    public static final int TIMEOUT = 200;
+    public static final int EXCLUSION_TICKS = 1200;
+    private static final int[][] FACES = {{-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1}};
+    public enum Block { UNLOADED, OTHER, LOG, LEAF }
+    public record Tree(Point anchor, List<Point> logs) { }
+
+    private final Point center;
+    private final int radius;
+    private final double dx, dy, dz;
+    private final Function<Point, Block> probe;
+    private final LinkedHashSet<Point> logs = new LinkedHashSet<>();
+    private final Set<Point> leaves = new HashSet<>();
+    private final ArrayDeque<Point> open = new ArrayDeque<>();
+    private final ArrayList<Point> component = new ArrayList<>();
+    private final ArrayList<Tree> trees = new ArrayList<>();
+    private final Comparator<Point> order;
+    private int x, y, z;
+    private int loaded, skipped;
+    private boolean oversized, done;
+
+    public C4TreeSearch(double px, double py, double pz, int radius, Function<Point, Block> probe) {
+        if (radius < 1 || radius > 64) throw new IllegalArgumentException("Radius must be 1–64");
+        this.radius = radius;
+        this.probe = probe;
+        center = new Point((int) Math.floor(px), (int) Math.floor(py), (int) Math.floor(pz));
+        dx = center.x() + .5 - px;
+        dy = center.y() - py;
+        dz = center.z() + .5 - pz;
+        x = y = z = -radius;
+        order = Comparator.comparingDouble((Point p) -> squared(p.x() + .5 - px, p.y() - py, p.z() + .5 - pz))
+                .thenComparingInt(Point::y).thenComparingInt(Point::x).thenComparingInt(Point::z);
+    }
+
+    public boolean tick() {
+        if (done) return true;
+        int budget = CHECKS_PER_TICK;
+        while (x <= radius && budget > 0) {
+            if (squared(x + dx, y + dy, z + dz) <= radius * radius) {
+                budget--;
+                Point p = center.offset(x, y, z);
+                switch (probe.apply(p)) {
+                    case UNLOADED -> skipped++;
+                    case OTHER -> loaded++;
+                    case LOG -> { loaded++; logs.add(p); }
+                    case LEAF -> { loaded++; leaves.add(p); }
+                }
+            }
+            if (++z > radius) {
+                z = -radius;
+                if (++y > radius) {
+                    y = -radius;
+                    x++;
+                }
+            }
+        }
+        while (x > radius && budget-- > 0) {
+            if (open.isEmpty()) {
+                finishComponent();
+                if (logs.isEmpty()) {
+                    trees.sort(Comparator.comparing(Tree::anchor, order));
+                    done = true;
+                    break;
+                }
+                open.add(logs.removeFirst());
+            }
+            Point p = open.removeFirst();
+            if (component.size() < 64) component.add(p);
+            else oversized = true;
+            for (int[] face : FACES) {
+                Point next = p.offset(face[0], face[1], face[2]);
+                if (logs.remove(next)) open.add(next);
+            }
+        }
+        return done;
+    }
+
+    private void finishComponent() {
+        if (!oversized && component.size() >= 3 && component.stream().anyMatch(this::nearLeaf)) {
+            component.sort(order);
+            trees.add(new Tree(component.getFirst(), List.copyOf(component)));
+        }
+        component.clear();
+        oversized = false;
+    }
+
+    private boolean nearLeaf(Point p) {
+        for (int dx = -2; dx <= 2; dx++)
+            for (int dy = -2; dy <= 2; dy++)
+                for (int dz = -2; dz <= 2; dz++)
+                    if (dx * dx + dy * dy + dz * dz <= 4 && leaves.contains(p.offset(dx, dy, dz))) return true;
+        return false;
+    }
+
+    public int loaded() { return loaded; }
+    public int skipped() { return skipped; }
+    public List<Tree> trees() { return List.copyOf(trees); }
+
+    private static double squared(double x, double y, double z) { return x * x + y * y + z * z; }
+}
