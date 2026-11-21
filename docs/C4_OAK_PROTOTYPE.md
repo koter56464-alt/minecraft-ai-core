@@ -9,7 +9,7 @@ Use the C4 Fabric JAR in a separate Minecraft 26.3 single-player profile with Fa
 ./tools/Invoke-C4OakPlanner.ps1 -BridgeConfig <profile-config> -LlamaCompletion <exe> -Model <gguf>
 ```
 
-The mission captures HOME at the player's starting block. The planner can choose a 32-block or 64-block working radius, or abort. The MCP runner receives one initial plan ticket and at most two replacement tickets after retryable task failures. Responses are valid only for the current ticket. C3 monitors the radius during execution. Baritone can select a candidate outside it, which can terminate that attempt.
+The mission captures HOME at the player's starting block. The planner can choose a 32-block or 64-block working radius, or abort. The MCP runner receives one initial plan ticket and at most two replacement tickets after retryable task failures. Responses are valid only for the current ticket. C3 monitors the radius during execution. Baritone can select a candidate outside it, which can terminate that attempt. Following a radius failure, the model runner offers the 64-block plan and abort.
 
 Completion requires both 16 new oak logs credited by integrated-server receipts and an inventory increase of at least 16 over the start count. A separate route lease covers the trip to HOME. The arrival check uses a three-dimensional sphere of radius 3 centered on the starting block's horizontal center at feet height. HOME belongs to the current mission and its world session.
 

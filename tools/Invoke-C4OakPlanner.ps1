@@ -29,12 +29,18 @@ function Read-Mission {
 }
 
 function Get-Plan([string] $Ticket, [int] $Attempt, [string] $Reason, [int] $Confirmed) {
+    $grammar = 'root ::= "NEAR" | "WIDE" | "ABORT"'
+    $instruction = 'Choose NEAR initially and consider WIDE after a path, planning, or progress failure.'
+    if ($Reason -eq 'MAX_RADIUS_EXCEEDED') {
+        $grammar = 'root ::= "WIDE" | "ABORT"'
+        $instruction = 'The prior route exceeded the working radius. Choose WIDE to continue or ABORT to stop.'
+    }
     $prompt = @"
 Choose a plan for a Minecraft agent gathering 16 oak logs and returning to its recorded home.
 The agent has confirmed $Confirmed logs. Planning attempt: $Attempt of 3. Last result: $Reason.
-NEAR uses a working radius of 32 blocks. WIDE allows 64 blocks.
-Use NEAR initially and WIDE after a path, planning, or progress failure. ABORT ends the mission.
-Output exactly one of NEAR, WIDE, ABORT.
+NEAR uses a working radius of 32 blocks. WIDE allows 64 blocks. ABORT ends the mission.
+$instruction
+Output only the chosen plan.
 Answer:
 "@
     $info = [System.Diagnostics.ProcessStartInfo]::new($llama)
@@ -42,7 +48,7 @@ Answer:
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     foreach ($argument in @('-m', $modelFile, '-p', $prompt, '-n', '8', '-c', '1024',
-            '--temp', '0', '--grammar', 'root ::= "NEAR" | "WIDE" | "ABORT"',
+            '--threads', '1', '--threads-batch', '1', '--temp', '0', '--grammar', $grammar,
             '--no-display-prompt', '--no-warmup', '--simple-io', '--color', 'off', '--no-conversation')) {
         $info.ArgumentList.Add($argument)
     }
