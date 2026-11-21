@@ -11,3 +11,11 @@ The cycle is SELECTING_TARGET → ROUTE → MINING → RETURNING_HOME → termin
 C4 uses its own bounded walk planner with Baritone input overrides. It verifies loaded walking edges and stops before handing over control. It supports flat terrain and one-block steps. It does not place blocks, dig walking routes or force-load chunks. Each segment has at most 32 walking edges, with at most eight segments per navigation route. It verifies again before moving down each edge. Segment planning, stall recovery and total replan budgets are measured on active world ticks and run under the same renewable external lease. Safety and manual priority remain under the existing ControlManager and Guard.
 
 HOME is the exact START position and dimension. Settlement requires 10 consecutive active ticks within a 2-block sphere and a 1-block vertical band, with no pending/active Baritone route or active mining. The existing Stage B gate must confirm 16 new oak logs and the inventory must retain an increase of at least 16. SB-RISK-03 remains OPEN_UNPROVEN. A failed or cancelled mission is terminal and needs an explicit new START.
+
+## Scoped development evidence
+
+S1–S4 and S6 passed on `6eed8ab` in the isolated Minecraft profile. S3 traversed two approach segments of 32 and 12 edges to reach oak 14 blocks above HOME. S6 returned `HOME_RETURN_FAILED` with the player's position outside tolerance. S7 remains `BLOCKED_HUMAN_INPUT`.
+
+The S5 rerun on `9a38bae` used the corrected client cache lookup. The radius-64 scan saw 1,097,917 loaded positions, zero unloaded positions and zero candidates. It reported `NO_TARGET_IN_RADIUS`, leaving the unloaded-chunk runtime case open. The cache lookup resolves to `getChunk(..., FULL, false)`, which returns null for an absent chunk.
+
+In-world V2 evidence identifies the MCP HTTP dispatcher and daemon workers, and Baritone workers 1 and 2. The two unnamed pool workers from A6 were absent from these runs and remain `UNKNOWN_OWNER`. The shutdown verdict remains `NOT VERIFIED`.
