@@ -6,7 +6,11 @@ import org.slf4j.Logger;
 
 /** The client readiness inputs sampled in the tick that can cancel an active C4 task. */
 record C4InputReadiness(boolean windowActive, boolean screenOpen, boolean overlayOpen, long clientTick,
-                        boolean chatScreen) {
+                        boolean chatScreen, String currentScreen, long sampleNs) {
+    C4InputReadiness(boolean windowActive, boolean screenOpen, boolean overlayOpen, long clientTick,
+                     boolean chatScreen) {
+        this(windowActive, screenOpen, overlayOpen, clientTick, chatScreen, null, 0);
+    }
     C4InputReadiness(boolean windowActive, boolean screenOpen, boolean overlayOpen, long clientTick) {
         this(windowActive, screenOpen, overlayOpen, clientTick, false);
     }

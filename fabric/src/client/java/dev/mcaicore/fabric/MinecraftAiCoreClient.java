@@ -90,6 +90,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
     private long clientTicks;
     private C4InputReadiness c4InputReadiness;
+    private final C4ReadinessEvidence c4ReadinessEvidence = new C4ReadinessEvidence();
     private long guardTicks;
     private long renderTicks;
     private long worldJoinTick = -1;
@@ -245,12 +246,18 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             @Override public void release(CoreEngine.Token token) {
                 try {
                     var terminal = engine.statusSnapshot();
-                    if (c4Commands.isSequenceTask(terminal.lastTaskId())) {
+                    boolean sequenceTask = c4Commands.isSequenceTask(terminal.lastTaskId());
+                    if (sequenceTask) {
                         LOG.info("MCAICORE c3_terminal taskAttribution=ATTRIBUTION_UNVERIFIED {}", terminal);
                     } else {
                         LOG.info("MCAICORE c3_terminal {}", terminal);
                     }
                     if (c4InputReadiness != null) c4InputReadiness.logCancellation(LOG, terminal, token);
+                    try {
+                        c4ReadinessEvidence.terminal(LOG, clientTicks, terminal, token, sequenceTask);
+                    } catch (RuntimeException ignored) {
+                        // Observation failure must not interrupt release or change control.
+                    }
                 } finally {
                     IntegratedServerProvenance.setActiveTask(null, null);
                     IntegratedServerProvenance.arm(null, null);
@@ -374,9 +381,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (!disconnecting && lastLevel != null && !joining) {
                 control.runLocked(() -> {
                     try {
-                        if (c4Commands.sequenceReserved()) c4InputReadiness = sampleInputReadiness(client);
+                        if (c4Commands.sequenceReserved() || oakMission.active()) {
+                            c4InputReadiness = sampleInputReadiness(client);
+                            observeC4Readiness(C4ReadinessEvidence.Stage.UNMEASURED, null, null,
+                                    client.player != null, client.level != null);
+                        }
                         c4Commands.suspendSequence();
                     } finally {
+                        flushC4Readiness();
                         c4InputReadiness = null;
                     }
                 });
@@ -404,6 +416,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             try {
                 connectedTick(client);
             } finally {
+                flushC4Readiness();
                 c4InputReadiness = null;
             }
         });
@@ -415,7 +428,27 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         var screen = gui == null ? null : gui.screen();
         return new C4InputReadiness(windowActive, screen != null,
                 gui != null && gui.overlay() != null, clientTicks,
-                screen instanceof net.minecraft.client.gui.screens.ChatScreen);
+                screen instanceof net.minecraft.client.gui.screens.ChatScreen,
+                screen == null ? null : screen.getClass().getName(), System.nanoTime());
+    }
+
+    private void observeC4Readiness(C4ReadinessEvidence.Stage stage, CoreEngine.WorldTick worldTick, GuardPlan plan,
+                                    boolean playerPresent, boolean worldPresent) {
+        try {
+            c4ReadinessEvidence.observe(new C4ReadinessEvidence.Sample(stage, System.nanoTime(), c4InputReadiness,
+                    playerPresent, worldPresent, worldTick, engine.statusSnapshot(), engine.guardMode(), plan,
+                    oakMission.active() || c4Commands.sequenceReserved()));
+        } catch (RuntimeException ignored) {
+            // A missing observation cannot create a positive evidence link.
+        }
+    }
+
+    private void flushC4Readiness() {
+        try {
+            c4ReadinessEvidence.flush(LOG);
+        } catch (RuntimeException ignored) {
+            // Logging is best-effort and outside the authority decision.
+        }
     }
 
     private void connectedTick(Minecraft client) {
@@ -442,9 +475,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean dimensionChanged = client.level != lastLevel;
         boolean lifeChanged = playerLife.observe(client.player, alive) || dimensionChanged;
         commands.observePause(engine.statusSnapshot(), paused, clientTicks);
-        engine.observeWorldTick(sessionId, new CoreEngine.WorldTick(true, paused, inputReady,
+        var worldTick = new CoreEngine.WorldTick(true, paused, inputReady,
                 alive && client.gameMode != null, true, baritone != null,
-                false, manualMovementDown, navigation.status(world.isGuardRouteIssued())));
+                false, manualMovementDown, navigation.status(world.isGuardRouteIssued()));
+        engine.observeWorldTick(sessionId, worldTick);
+        observeC4Readiness(C4ReadinessEvidence.Stage.OBSERVED, worldTick, null, true, true);
         if (lifeChanged) onPlayerLifeChanged(client, dimensionChanged);
         boolean firstInputObserved = keyObserved && firstInputTick < 0;
         if (firstInputObserved) firstInputTick = clientTicks;
@@ -482,9 +517,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         logTransition(guardResult.transition());
         GuardPlan plan = guardResult.plan();
-        engine.refreshWorldReading(new CoreEngine.WorldTick(true, paused, inputReady,
+        var refreshed = new CoreEngine.WorldTick(true, paused, inputReady,
                 alive && client.gameMode != null, client.level != null, baritone != null,
-                guardResult.threatPresent(), manualMovementDown, navigation.status(world.isGuardRouteIssued())));
+                guardResult.threatPresent(), manualMovementDown, navigation.status(world.isGuardRouteIssued()));
+        engine.refreshWorldReading(refreshed);
+        observeC4Readiness(C4ReadinessEvidence.Stage.REFRESHED, refreshed, plan, true, refreshed.worldReady());
         try {
             c4Commands.observeSequence();
         } catch (RuntimeException ex) {
