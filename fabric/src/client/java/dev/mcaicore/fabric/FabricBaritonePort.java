@@ -84,14 +84,20 @@ final class FabricBaritonePort implements BaritonePort {
     }
 
     @Override public boolean isExternalBusy() {
+        return externalBusyReason() != null;
+    }
+
+    @Override public BusyReason externalBusyReason() {
         var pathing = baritone.getPathingBehavior();
         var goal = pathing.getGoal();
         // A completed cancellation can leave the old goal object visible.
         // Never suppress a live path, pending calculation, or active process.
         if (goal != retiredGoal) retiredGoal = null;
-        return baritone.getMineProcess().isActive() || baritone.getCustomGoalProcess().isActive()
-                || pathing.isPathing() || pathing.getInProgress().isPresent()
-                || (goal != null && goal != retiredGoal);
+        if (baritone.getMineProcess().isActive()) return BusyReason.MINE_PROCESS_ACTIVE;
+        if (baritone.getCustomGoalProcess().isActive()) return BusyReason.CUSTOM_GOAL_PROCESS_ACTIVE;
+        if (pathing.isPathing()) return BusyReason.PATHING;
+        if (pathing.getInProgress().isPresent()) return BusyReason.ROUTE_CALCULATION_PENDING;
+        return goal != null && goal != retiredGoal ? BusyReason.LIVE_GOAL : null;
     }
 
     void afterBlockBreak(ClientLevel level, LocalPlayer player, BlockPos pos, BlockState oldState) {

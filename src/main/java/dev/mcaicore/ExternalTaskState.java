@@ -43,8 +43,16 @@ final class ExternalTaskState {
     }
 
     boolean inputReady() {
-        return world.inWorld() && world.playerReady() && world.worldReady() && world.baritoneReady()
-                && world.localInputReady() && activeWorldTick >= CoreEngine.BOOTSTRAP_MIN_TICKS;
+        return inputReadinessFailure() == null;
+    }
+
+    String inputReadinessFailure() {
+        if (!world.inWorld()) return "NOT_IN_WORLD";
+        if (!world.playerReady()) return "PLAYER_NOT_READY";
+        if (!world.worldReady()) return "WORLD_NOT_READY";
+        if (!world.baritoneReady()) return "BARITONE_NOT_READY";
+        if (!world.localInputReady()) return "LOCAL_INPUT_NOT_READY";
+        return activeWorldTick < CoreEngine.BOOTSTRAP_MIN_TICKS ? "BOOTSTRAP_INCOMPLETE" : null;
     }
 
     record Finished(String id, TaskOutcome outcome, String reason, int mined, int confirmedDelta) { }

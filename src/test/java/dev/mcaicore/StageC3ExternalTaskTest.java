@@ -559,6 +559,91 @@ final class StageC3ExternalTaskTest {
         assertEquals(0, f.engine.report().confirmedTargetCount());
     }
 
+    @Test
+    void c4EngineReportsValidationAndBaritoneFirstFailureWithoutTakingControl() {
+        var f = new Fixture();
+        var trace = new CoreEngine.StartTrace();
+        long epoch = f.epoch();
+        assertRejection(REJECTED_SESSION_MISMATCH, false,
+                f.engine.startPrototypeOakTask("other", epoch, "task", 16, 8, trace));
+        assertEquals("SESSION_MISMATCH", trace.detail.predicate());
+        assertRejection(REJECTED_STALE_EPOCH, false,
+                f.engine.startPrototypeOakTask("world", epoch + 1, "task", 16, 8, trace));
+        assertEquals("STALE_EPOCH", trace.detail.predicate());
+        assertRejection(REJECTED_NOT_READY, true,
+                f.engine.startPrototypeOakTask("world", epoch, "task", 16, 8, trace));
+        assertEquals("NOT_IN_WORLD", trace.detail.predicate());
+
+        f.advance(CoreEngine.BOOTSTRAP_MIN_TICKS);
+        f.nav.externalBusy = true;
+        assertRejection(REJECTED_BARITONE_BUSY_EXTERNAL, true,
+                f.engine.startPrototypeOakTask("world", epoch, "task", 16, 8, trace));
+        assertEquals("PORT_BUSY", trace.detail.predicate());
+        assertEquals(1, f.nav.busyReads);
+        assertEquals(0, f.blockLookups);
+
+        f.nav.externalBusy = false;
+        assertRejection(REJECTED_INVALID_PARAMS, false,
+                f.engine.startPrototypeOakTask("world", epoch, "task", 0, 0, trace));
+        assertEquals("TARGET_COUNT_RANGE", trace.detail.predicate());
+        assertRejection(REJECTED_INVALID_PARAMS, false,
+                f.engine.startPrototypeOakTask("world", epoch, "task", 16, 65, trace));
+        assertEquals("RADIUS_RANGE", trace.detail.predicate());
+        assertRejection(REJECTED_INVALID_TARGET, false,
+                f.engine.startPrototypeOakTask("world", epoch, "task", 16, 8, trace));
+        assertEquals("TARGET_MISSING", trace.detail.predicate());
+        assertEquals(1, f.blockLookups);
+        assertEquals(epoch, f.epoch());
+        assertNull(f.snapshot().activeTaskId());
+    }
+
+    @Test
+    void c4EngineCapturesSettleAgeAndReadsReceiptsOncePerOriginalCheck() {
+        var f = new Fixture();
+        f.advance(CoreEngine.BOOTSTRAP_MIN_TICKS);
+        f.accept("prior");
+        var token = f.engine.currentToken();
+        f.receipts.remaining.put(token, 2);
+        assertTrue(f.engine.finishExternalTask("prior", token.controlEpoch(), TaskOutcome.CANCELLED_BY_STOP, "test"));
+        var trace = new CoreEngine.StartTrace();
+        int prior = f.receipts.pendingReads;
+        assertRejection(REJECTED_PREVIOUS_TASK_SETTLING, true,
+                f.engine.startPrototypeOakTask("world", f.epoch(), "next", 16, 8, trace));
+        assertEquals("MIN_INTERVAL", trace.detail.predicate());
+        assertEquals(new CoreEngine.SettleEvidence(false, null, 0L, 2), trace.settle);
+        assertEquals(prior + 1, f.receipts.pendingReads);
+        f.advance(CoreEngine.SETTLE_TICKS);
+        prior = f.receipts.pendingReads;
+        assertRejection(REJECTED_PREVIOUS_TASK_SETTLING, true,
+                f.engine.startPrototypeOakTask("world", f.epoch(), "next", 16, 8, trace));
+        assertEquals("PENDING_RECEIPTS", trace.detail.predicate());
+        assertEquals(new CoreEngine.SettleEvidence(false, null, 20L, 2), trace.settle);
+        assertEquals(prior + 1, f.receipts.pendingReads);
+    }
+
+    @Test
+    void c4EngineReportsSequenceLeaseAndBreakFenceWithoutReadingReceipts() {
+        var f = new Fixture();
+        f.advance(CoreEngine.BOOTSTRAP_MIN_TICKS);
+        assertTrue(f.engine.openOakSequence("world", f.epoch(), "open").accepted());
+        var trace = new CoreEngine.StartTrace();
+        assertRejection(REJECTED_WRONG_OWNER, false,
+                f.engine.startPrototypeOakTask("world", f.epoch(), "local", 16, 8, trace));
+        assertEquals("SEQUENCE_LEASE_MISMATCH", trace.detail.predicate());
+        assertTrue(trace.state.sequenceLease());
+
+        int[] breakReads = {0};
+        f.engine.sequenceBreakSensor(() -> { breakReads[0]++; return false; });
+        var sequenced = new CoreEngine.StartTrace();
+        assertRejection(REJECTED_PREVIOUS_TASK_SETTLING, true,
+                f.engine.startSequencedOakTask("world", f.epoch(), "arm", "task", 8, () -> false, sequenced));
+        assertEquals("BREAK_NOT_CLEAR", sequenced.detail.predicate());
+        assertEquals(new CoreEngine.SettleEvidence(true, false, null, null), sequenced.settle);
+        assertEquals(1, breakReads[0]);
+        assertEquals(0, f.receipts.pendingReads);
+        assertNull(f.snapshot().activeTaskId());
+    }
+
     private static void assertRejection(CoreEngine.Rejection code, boolean retryable, CoreEngine.CommandResult result) {
         assertFalse(result.accepted());
         assertEquals(code, result.rejection());
@@ -575,10 +660,10 @@ final class StageC3ExternalTaskTest {
     }
 
     private static final class Navigation implements BaritonePort {
-        int starts, cancels, radius;
+        int starts, cancels, radius, busyReads;
         boolean externalBusy;
         String block;
-        @Override public boolean isExternalBusy() { return externalBusy; }
+        @Override public boolean isExternalBusy() { busyReads++; return externalBusy; }
         @Override public void startMine(String targetBlockId, int maxRadius) {
             starts++;
             block = targetBlockId;
@@ -649,6 +734,7 @@ final class StageC3ExternalTaskTest {
         }
         final class Receipts implements C3TaskReceipts {
             final Map<CoreEngine.Token, Integer> remaining = new java.util.HashMap<>();
+            int pendingReads;
             boolean offer, leaseValidAtDrain;
             Long tick;
             InventoryProvenanceGate.Attribution decision;
@@ -673,7 +759,7 @@ final class StageC3ExternalTaskTest {
                 released = token;
             }
 
-            @Override public int pending(CoreEngine.Token token) { return remaining.getOrDefault(token, 0); }
+            @Override public int pending(CoreEngine.Token token) { pendingReads++; return remaining.getOrDefault(token, 0); }
             @Override public void discard(CoreEngine.Token token) { remaining.remove(token); }
             @Override public void settleDecision(CoreEngine.Token token, long activeWorldTick, int count, String reason) {
                 settleReason = reason;

@@ -100,7 +100,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
     private GuardPlan previousPlan;
-    private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG, System::nanoTime, () -> clientTicks);
+    private final C4Commands c4Commands = new C4Commands(this::c4AdmissionSnapshot, LOG, System::nanoTime, () -> clientTicks);
     private final dev.mcaicore.C4SessionCredit c4Credit = new dev.mcaicore.C4SessionCredit();
     private dev.mcaicore.C4OakMission oakMission;
 
@@ -279,7 +279,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     private void onPlayerLifeChanged(Minecraft client, boolean dimensionChanged) {
-        c4Commands.invalidate(oakMission, "PLAYER_LIFE_CHANGED");
+        c4Commands.invalidate(oakMission, "PLAYER_LIFE_CHANGED", engine, c4InputReadiness);
         boolean guardOwnedControl = control.owner() == ControlManager.Authority.GUARD;
         boolean revoked = engine.revokeExternalForRespawn();
         if (revoked) {
@@ -307,6 +307,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 navigation.status(world.isGuardRouteIssued())));
     }
 
+    private C4Commands.AdmissionSnapshot c4AdmissionSnapshot() {
+        return control == null ? null : control.tick(() -> new C4Commands.AdmissionSnapshot(
+                engine.statusSnapshot(navigation.status(world.isGuardRouteIssued())), engine.startState()));
+    }
+
     private C3Diagnostics.Position playerPosition() {
         var player = Minecraft.getInstance().player;
         return player == null ? null : new C3Diagnostics.Position(player.getX(), player.getY(), player.getZ());
@@ -314,7 +319,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void disconnectTask() {
         control.runLocked(() -> {
-            c4Commands.invalidate(oakMission, "DISCONNECTED");
+            c4Commands.invalidate(oakMission, "DISCONNECTED", engine, c4InputReadiness);
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
             c4Commands.observeSequence();
@@ -343,7 +348,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         switch (t.kind()) {
             case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE -> {
                 commands.invalidatePending(t.epochAfter(), t.kind().name());
-                c4Commands.invalidate(oakMission, t.kind().name());
+                c4Commands.invalidate(oakMission, t.kind().name(), engine, c4InputReadiness);
                 c4Commands.observeSequence();
             }
             default -> { }
@@ -498,7 +503,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         updateProvenance(client);
         tickExternalTask();
         try {
-            c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null,
+            c4Commands.tick(oakMission, engine, engine.statusSnapshot(), client.getSingleplayerServer() != null,
                     c4InputReadiness);
         } catch (RuntimeException ex) {
             stopFromClient("C4_ACTUATOR_CONTAINMENT");

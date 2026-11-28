@@ -77,7 +77,13 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     @Override public Home safeHome() {
-        return world.isSafeAnchor(client.player.blockPosition()) ? position() : null;
+        return checkHome().home();
+    }
+
+    @Override public C4OakMission.HomeCheck checkHome() {
+        var player = client.player;
+        var failure = world.checkSafeAnchor(player == null ? null : player.blockPosition());
+        return new C4OakMission.HomeCheck(failure == null ? position() : null, failure);
     }
 
     @Override public void begin(Home home, int radius, long tick) {

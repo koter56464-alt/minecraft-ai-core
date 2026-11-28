@@ -51,6 +51,32 @@ public final class CoreEngine {
         }
     }
 
+    public record StartState(WorldTick readiness, boolean sequenceLease, boolean settling, Long settleAge,
+                             String readinessFailure) { }
+
+    public record StartDetail(String predicate, Object observed) { }
+
+    public record SettleEvidence(boolean strict, Boolean breakClear, Long age, Integer pendingReceipts) { }
+
+    static final class StartTrace {
+        StartState state;
+        StartDetail detail;
+        SettleEvidence settle;
+    }
+
+    public StartState startState() {
+        var state = externalState();
+        return new StartState(state.world, sequenceLease, state.settling != null,
+                state.settling == null ? null : state.activeWorldTick - state.settling.terminalTick(),
+                state.inputReadinessFailure());
+    }
+
+    private static CommandResult startRejected(StartTrace trace, Rejection reason, boolean retryable,
+                                               String predicate, Object observed) {
+        if (trace != null) trace.detail = new StartDetail(predicate, observed);
+        return new CommandResult(reason, retryable);
+    }
+
     /** The adapter supplies focus/GUI readiness and the current local game state once per tick. */
     public record WorldTick(boolean inWorld, boolean paused, boolean localInputReady,
                             boolean playerReady, boolean worldReady, boolean baritoneReady,
@@ -158,13 +184,19 @@ public final class CoreEngine {
     /** When shared with ControlManager, invoke the C3 entry points under its existing lock. */
     public CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId,
                                            String taskId, String targetBlockId, int targetCount, int maxRadius) {
-        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false, false);
+        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false, false, null);
     }
 
     /** C4 drives selection, routing and fixed-block mining under the ordinary external lease. */
     public CommandResult startPrototypeOakTask(String sessionId, long controlEpoch, String taskId,
                                                int targetCount, int searchRadius) {
-        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK, targetCount, searchRadius, true, false);
+        return startPrototypeOakTask(sessionId, controlEpoch, taskId, targetCount, searchRadius, null);
+    }
+
+    CommandResult startPrototypeOakTask(String sessionId, long controlEpoch, String taskId,
+                                       int targetCount, int searchRadius, StartTrace trace) {
+        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK,
+                targetCount, searchRadius, true, false, trace);
     }
 
     void sequenceBreakSensor(BooleanSupplier sensor) {
@@ -203,37 +235,55 @@ public final class CoreEngine {
     }
 
     CommandResult startSequencedOakTask(String session, long expectedEpoch, String command, String task, int radius,
-                                       BooleanSupplier quota) {
+                                       BooleanSupplier quota, StartTrace trace) {
         var result = startExternalTask(session, expectedEpoch, command, task, C4OakMission.OAK, C4OakMission.REQUIRED,
-                radius, true, true);
+                radius, true, true, trace);
         if (result.accepted()) sequenceQuota = quota;
         return result;
     }
 
     private CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId, String taskId,
-                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype, boolean sequenced) {
+                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype,
+                                            boolean sequenced, StartTrace trace) {
         ExternalTaskState state = externalState();
-        CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId, sequenced);
+        if (trace != null) trace.state = startState();
+        CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId, sequenced, trace);
         if (error != null) return error;
-        if (state.world.threatPresent()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
-        if (!previousTaskSettled(state, sequenced)) {
-            return new CommandResult(Rejection.REJECTED_PREVIOUS_TASK_SETTLING, true);
+        if (state.world.threatPresent()) {
+            return startRejected(trace, Rejection.REJECTED_NOT_READY, true, "THREAT_PRESENT", true);
         }
-        if (state.baritone.isExternalBusy()) {
-            return new CommandResult(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL, true);
+        if (!previousTaskSettled(state, sequenced, trace)) {
+            return startRejected(trace, Rejection.REJECTED_PREVIOUS_TASK_SETTLING, true,
+                    trace == null ? null : trace.detail.predicate(), trace == null ? null : trace.settle);
         }
-        if (blank(taskId)) return rejected(Rejection.REJECTED_INVALID_PARAMS);
-        if (state.hasTaskId(taskId)) return rejected(Rejection.REJECTED_DUPLICATE_TASK_ID);
-        if (targetCount < 1 || targetCount > 64 || maxRadius < 1 || maxRadius > 64) {
-            return rejected(Rejection.REJECTED_INVALID_PARAMS);
+        var busy = state.baritone.externalBusyReason();
+        if (busy != null) {
+            return startRejected(trace, Rejection.REJECTED_BARITONE_BUSY_EXTERNAL, true, busy.name(), true);
+        }
+        if (blank(taskId)) return startRejected(trace, Rejection.REJECTED_INVALID_PARAMS, false, "EMPTY_TASK_ID", null);
+        if (state.hasTaskId(taskId)) {
+            return startRejected(trace, Rejection.REJECTED_DUPLICATE_TASK_ID, false, "TASK_ID_ALREADY_SEEN", taskId);
+        }
+        if (targetCount < 1 || targetCount > 64) {
+            return startRejected(trace, Rejection.REJECTED_INVALID_PARAMS, false, "TARGET_COUNT_RANGE", targetCount);
+        }
+        if (maxRadius < 1 || maxRadius > 64) {
+            return startRejected(trace, Rejection.REJECTED_INVALID_PARAMS, false, "RADIUS_RANGE", maxRadius);
         }
         if (blank(targetBlockId) || targetBlockId.equals("minecraft:air")
                 || targetBlockId.equals("minecraft:cave_air") || targetBlockId.equals("minecraft:void_air")) {
-            return rejected(Rejection.REJECTED_INVALID_TARGET);
+            return startRejected(trace, Rejection.REJECTED_INVALID_TARGET, false, "TARGET_ID_EMPTY_OR_AIR", targetBlockId);
         }
         BlockValidationPort.Block block = state.blocks.lookup(targetBlockId);
-        if (block == null || block.isAir() || !Float.isFinite(block.destroySpeed()) || block.destroySpeed() < 0) {
-            return rejected(Rejection.REJECTED_INVALID_TARGET);
+        if (block == null) {
+            return startRejected(trace, Rejection.REJECTED_INVALID_TARGET, false, "TARGET_MISSING", targetBlockId);
+        }
+        if (block.isAir()) {
+            return startRejected(trace, Rejection.REJECTED_INVALID_TARGET, false, "TARGET_IS_AIR", targetBlockId);
+        }
+        float speed = block.destroySpeed();
+        if (!Float.isFinite(speed) || speed < 0) {
+            return startRejected(trace, Rejection.REJECTED_INVALID_TARGET, false, "TARGET_INVALID_DESTROY_SPEED", speed);
         }
         String targetItemId = blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
         Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, prototype ? Status.RUNNING : Status.PLANNING,
@@ -285,33 +335,51 @@ public final class CoreEngine {
 
     private CommandResult validateExternal(Command command, String sessionId, long controlEpoch, String commandId,
                                            boolean sequenced) {
+        return validateExternal(command, sessionId, controlEpoch, commandId, sequenced, null);
+    }
+
+    private CommandResult validateExternal(Command command, String sessionId, long controlEpoch, String commandId,
+                                           boolean sequenced, StartTrace trace) {
         ExternalTaskState state = externalState();
         // Step 3 precedes every command cache check.
-        if (sessionId == null || !sessionId.equals(state.sessionId)) return rejected(Rejection.REJECTED_SESSION_MISMATCH);
-        if (controlEpoch != epoch) return rejected(Rejection.REJECTED_STALE_EPOCH);
+        if (sessionId == null || !sessionId.equals(state.sessionId)) {
+            return startRejected(trace, Rejection.REJECTED_SESSION_MISMATCH, false, "SESSION_MISMATCH", state.sessionId);
+        }
+        if (controlEpoch != epoch) {
+            return startRejected(trace, Rejection.REJECTED_STALE_EPOCH, false, "STALE_EPOCH", epoch);
+        }
         // Step 4: only renew participates in the same-epoch replay cache.
-        if (blank(commandId)) return rejected(Rejection.REJECTED_INVALID_PARAMS);
+        if (blank(commandId)) return startRejected(trace, Rejection.REJECTED_INVALID_PARAMS, false, "EMPTY_COMMAND_ID", null);
         if (command == Command.RENEW && state.commandIds.contains(commandId)) {
             return rejected(Rejection.REJECTED_DUPLICATE_COMMAND);
         }
         // Steps 5 and 6.
         boolean starting = command == Command.START;
-        if (sequenceLease != sequenced
-                || controlOwner() != (starting && !sequenced ? ControlOwner.NONE : ControlOwner.AGENT)) {
-            return rejected(Rejection.REJECTED_WRONG_OWNER);
+        if (sequenceLease != sequenced) {
+            return startRejected(trace, Rejection.REJECTED_WRONG_OWNER, false, "SEQUENCE_LEASE_MISMATCH", sequenceLease);
+        }
+        var owner = controlOwner();
+        if (owner != (starting && !sequenced ? ControlOwner.NONE : ControlOwner.AGENT)) {
+            return startRejected(trace, Rejection.REJECTED_WRONG_OWNER, false, "WRONG_OWNER", owner);
         }
         if (starting && status == Status.BLOCKED) {
-            return rejected(Rejection.REJECTED_BLOCKED_AWAITING_RESET);
+            return startRejected(trace, Rejection.REJECTED_BLOCKED_AWAITING_RESET, false, "LOCAL_EXPLICIT_RESET", status);
         }
         boolean allowedStatus = starting ? status == Status.IDLE || status == Status.AWAITING_EXPLICIT_COMMAND
                 : activeTaskStatus();
-        if (!allowedStatus) return new CommandResult(Rejection.REJECTED_NOT_READY, command != Command.STOP);
+        if (!allowedStatus) {
+            return startRejected(trace, Rejection.REJECTED_NOT_READY, command != Command.STOP, "STATUS_NOT_STARTABLE", status);
+        }
         // Steps 7 and 8: stop remains available during pause and manual input.
         if (command != Command.STOP) {
-            if (starting && state.world.paused()) return new CommandResult(Rejection.REJECTED_PAUSED, true);
-            if (state.world.paused() || !state.inputReady()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
+            if (state.world.paused()) {
+                return startRejected(trace, starting ? Rejection.REJECTED_PAUSED : Rejection.REJECTED_NOT_READY,
+                        true, "PAUSED", true);
+            }
+            String unavailable = state.inputReadinessFailure();
+            if (unavailable != null) return startRejected(trace, Rejection.REJECTED_NOT_READY, true, unavailable, false);
             if (state.world.manualMovementActive()) {
-                return new CommandResult(Rejection.REJECTED_HUMAN_INPUT_ACTIVE, starting);
+                return startRejected(trace, Rejection.REJECTED_HUMAN_INPUT_ACTIVE, starting, "HUMAN_INPUT_ACTIVE", true);
             }
         }
         return null;
@@ -333,12 +401,38 @@ public final class CoreEngine {
     }
 
     private boolean previousTaskSettled(ExternalTaskState state, boolean sequenced) {
+        return previousTaskSettled(state, sequenced, null);
+    }
+
+    private boolean previousTaskSettled(ExternalTaskState state, boolean sequenced, StartTrace trace) {
         var settling = state.settling;
         boolean strict = strictSettle || sequenced;
-        if (strict && (state.world.paused() || !breakClear.getAsBoolean())) return false;
-        if (settling == null) return true;
+        Boolean breakState = null;
+        if (strict) {
+            if (state.world.paused()) {
+                if (trace != null) {
+                    trace.detail = new StartDetail("SETTLE_PAUSED", true);
+                    trace.settle = new SettleEvidence(true, null, trace.state.settleAge(), null);
+                }
+                return false;
+            }
+            boolean clear = breakClear.getAsBoolean();
+            breakState = clear;
+            if (!clear) {
+                if (trace != null) {
+                    trace.detail = new StartDetail("BREAK_NOT_CLEAR", false);
+                    trace.settle = new SettleEvidence(true, false, trace.state.settleAge(), null);
+                }
+                return false;
+            }
+        }
+        if (settling == null) {
+            if (trace != null && strict) trace.settle = new SettleEvidence(true, breakState, null, null);
+            return true;
+        }
         long elapsed = state.activeWorldTick - settling.terminalTick();
         int remaining = state.receipts.pending(settling.token());
+        if (trace != null) trace.settle = new SettleEvidence(strict, breakState, elapsed, remaining);
         String reason;
         if (!strict && elapsed >= MAX_SETTLE_TICKS && remaining > 0) {
             state.receipts.discard(settling.token());
@@ -353,6 +447,7 @@ public final class CoreEngine {
             state.settling = null;
             strictSettle = false;
         }
+        if (state.settling != null && trace != null) trace.detail = new StartDetail(reason, trace.settle);
         return state.settling == null;
     }
 

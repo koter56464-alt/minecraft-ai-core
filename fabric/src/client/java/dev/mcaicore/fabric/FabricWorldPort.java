@@ -8,6 +8,8 @@ import dev.mcaicore.AirEscapePlanner;
 import dev.mcaicore.CoreEngine.GuardMode;
 import dev.mcaicore.FabricAdapterPolicy;
 import dev.mcaicore.SafeAnchorPolicy;
+import dev.mcaicore.SafeAnchorPolicy.Failure;
+import dev.mcaicore.SafeAnchorPolicy.Rejection;
 import dev.mcaicore.GuardPlan;
 import dev.mcaicore.GuardRoutePolicy;
 import dev.mcaicore.GuardPort;
@@ -670,50 +672,45 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     boolean isSafeAnchor(BlockPos origin) {
-        if (client.level == null || client.player == null) return false;
-        return SafeAnchorPolicy.acceptable(new SafeAnchorPolicy.Probe() {
+        return checkSafeAnchor(origin, false) == null;
+    }
+
+    Failure checkSafeAnchor(BlockPos origin) {
+        return checkSafeAnchor(origin, true);
+    }
+
+    private Failure checkSafeAnchor(BlockPos origin, boolean includeEntityDetails) {
+        if (client.level == null || client.player == null) {
+            return Failure.withoutPosition(Rejection.LEVEL_OR_PLAYER_MISSING);
+        }
+        return SafeAnchorPolicy.firstFailure(new SafeAnchorPolicy.SpatialProbe() {
             @Override public boolean loaded(int x, int y, int z) {
                 return isChunkLoaded(new BlockPos(x, y, z));
             }
+
             @Override public boolean solidFloor(int x, int y, int z) {
                 BlockPos p = new BlockPos(x, y, z);
                 return !client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty();
             }
-            @Override public boolean clearFeetAndHead(int x, int y, int z) {
-                BlockPos p = new BlockPos(x, y, z);
-                return client.level.getBlockState(p).isAir()
-                        && client.level.getBlockState(p.above()).isAir();
+
+            @Override public boolean air(int x, int y, int z) {
+                return client.level.getBlockState(new BlockPos(x, y, z)).isAir();
             }
-            @Override public boolean hazardousFluidWithin(int x, int y, int z, int radius) {
-                for (int dx=-radius; dx<=radius; dx++)
-                    for (int dy=-1; dy<=1; dy++)
-                        for (int dz=-radius; dz<=radius; dz++) {
-                            BlockPos p = new BlockPos(x+dx, y+dy, z+dz);
-                            if (!isChunkLoaded(p)) return true;
-                            if (client.level.getFluidState(p).is(FluidTags.LAVA)) return true;
-                        }
-                return false;
+
+            @Override public boolean lava(int x, int y, int z) {
+                return client.level.getFluidState(new BlockPos(x, y, z)).is(FluidTags.LAVA);
             }
-            @Override public boolean hostileMobWithin(int x, int y, int z, int radius) {
+
+            @Override public Failure enemyHazard(int x, int y, int z, int radius) {
                 AABB area = new AABB(x-radius,y-radius,z-radius,x+radius+1,y+radius+1,z+radius+1);
-                return !client.level.getEntitiesOfClass(Entity.class, area, e -> e instanceof Enemy).isEmpty();
-            }
-            @Override public boolean nearbyLedge(int x, int y, int z, int radius, int maxDrop) {
-                for (int dx=-radius; dx<=radius; dx++)
-                    for (int dz=-radius; dz<=radius; dz++) {
-                        BlockPos edge = new BlockPos(x+dx,y-1,z+dz);
-                        boolean hasFloor = false;
-                        for (int drop=0; drop<maxDrop; drop++) {
-                            BlockPos p = edge.below(drop);
-                            if (!isChunkLoaded(p)) return true;
-                            if (!client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty()) {
-                                hasFloor = true;
-                                break;
-                            }
-                        }
-                        if (!hasFloor) return true;
-                    }
-                return false;
+                var entities = client.level.getEntitiesOfClass(Entity.class, area, e -> e instanceof Enemy);
+                if (entities.isEmpty()) return null;
+                if (!includeEntityDetails) return Failure.withoutPosition(Rejection.ENEMY_NEARBY);
+                var enemy = entities.getFirst();
+                var p = enemy.blockPosition();
+                return new Failure(Rejection.ENEMY_NEARBY, p.getX(), p.getY(), p.getZ(),
+                        BuiltInRegistries.ENTITY_TYPE.getKey(enemy.getType()).toString(),
+                        Math.sqrt(enemy.distanceToSqr(x + 0.5, y, z + 0.5)));
             }
         }, origin.getX(), origin.getY(), origin.getZ());
     }

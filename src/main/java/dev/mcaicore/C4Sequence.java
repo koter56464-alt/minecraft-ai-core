@@ -137,7 +137,9 @@ public final class C4Sequence {
         }
     }
 
-    public void tick() {
+    public void tick() { tick(null); }
+
+    public void tick(java.util.function.BiConsumer<Request, C4OakMission.StartRejection> admissionRejected) {
         if (sequence == null || !running) return;
         var snapshot = engine.statusSnapshot();
         if (snapshot.paused()) {
@@ -164,9 +166,11 @@ public final class C4Sequence {
         var next = pending.removeFirst();
         active = next;
         long baseline = credit.total();
-        if (!mission.startSequenced(next.session(), next.epoch(), next.commandId(), next.taskId(), next.radius(),
-                () -> credit.available() ? credit.total() - baseline : -1)) {
+        var rejection = mission.startSequenced(next.session(), next.epoch(), next.commandId(), next.taskId(), next.radius(),
+                () -> credit.available() ? credit.total() - baseline : -1);
+        if (rejection != null) {
             revoke("SEQUENCE_ARM_REJECTED");
+            if (admissionRejected != null) admissionRejected.accept(next, rejection);
         }
     }
 

@@ -23,8 +23,15 @@ public final class C4OakMission {
     public record State(Phase phase, Home home, int confirmed, int planNumber, String ticket, String reason) { }
     public record Step(Phase phase, String reason) { }
 
+    public record HomeCheck(Home home, SafeAnchorPolicy.Failure failure) { }
+
     public interface Game {
         Home safeHome();
+        default HomeCheck checkHome() {
+            Home home = safeHome();
+            return new HomeCheck(home, home == null
+                    ? SafeAnchorPolicy.Failure.withoutPosition(SafeAnchorPolicy.Rejection.HOME_UNAVAILABLE) : null);
+        }
         void begin(Home home, int radius, long tick);
         void miningAccepted();
         Step tick(Phase phase, long tick, int confirmed);
@@ -68,7 +75,9 @@ public final class C4OakMission {
     public boolean mining() { return phase == Phase.MINING; }
 
     public record StartRejection(String reason, StatusSnapshot checked, String attemptedTaskId,
-                                 CoreEngine.Rejection engineRejection) { }
+                                 CoreEngine.Rejection engineRejection, CoreEngine.StartState admissionState,
+                                 CoreEngine.StartDetail detail, CoreEngine.SettleEvidence settle,
+                                 SafeAnchorPolicy.Failure homeFailure) { }
 
     public boolean start(String requestedSession, long requestedEpoch, boolean externalPlanner, int radius) {
         return tryLocalStart(requestedSession, requestedEpoch, externalPlanner, radius) == null;
@@ -79,15 +88,17 @@ public final class C4OakMission {
         return start(requestedSession, requestedEpoch, UUID.randomUUID().toString(), null, externalPlanner, radius, null);
     }
 
-    boolean startSequenced(String session, long epoch, String command, String task, int radius,
+    StartRejection startSequenced(String session, long epoch, String command, String task, int radius,
                            LongSupplier creditSinceArm) {
-        return start(session, epoch, task, command, false, radius, creditSinceArm) == null;
+        return start(session, epoch, task, command, false, radius, creditSinceArm);
     }
 
     private StartRejection start(String requestedSession, long requestedEpoch, String nextTask, String command,
                                  boolean externalPlanner, int radius, LongSupplier creditSinceArm) {
-        if (active()) return new StartRejection("MISSION_ACTIVE", null, nextTask, null);
+        if (active()) return new StartRejection("MISSION_ACTIVE", engine.statusSnapshot(), nextTask, null, engine.startState(),
+                new CoreEngine.StartDetail("ACTIVE_PHASE", phase), null, null);
         var snapshot = engine.statusSnapshot();
+        var admissionState = engine.startState();
         String reason = null;
         if (!snapshot.inputReady()) reason = "INPUT_NOT_READY";
         else if (snapshot.paused()) reason = "PAUSED";
@@ -95,18 +106,26 @@ public final class C4OakMission {
         else if (snapshot.manualMovementActive()) reason = "HUMAN_INPUT_ACTIVE";
         else if (requestedEpoch != snapshot.controlEpoch()) reason = "STALE_EPOCH";
         else if (!Objects.equals(requestedSession, snapshot.sessionId())) reason = "SESSION_MISMATCH";
-        if (reason != null) return new StartRejection(reason, snapshot, nextTask, null);
-        Home candidate = game.safeHome();
-        if (candidate == null) return new StartRejection("UNSAFE_HOME", snapshot, nextTask, null);
+        if (reason != null) {
+            var detail = "INPUT_NOT_READY".equals(reason)
+                    ? new CoreEngine.StartDetail(admissionState.readinessFailure(), false) : null;
+            return new StartRejection(reason, snapshot, nextTask, null, admissionState, detail, null, null);
+        }
+        HomeCheck homeCheck = game.checkHome();
+        if (homeCheck.home() == null) {
+            return new StartRejection("UNSAFE_HOME", snapshot, nextTask, null, admissionState, null, null, homeCheck.failure());
+        }
+        var trace = new CoreEngine.StartTrace();
         var result = creditSinceArm == null
-                ? engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, radius)
+                ? engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, radius, trace)
                 : engine.startSequencedOakTask(requestedSession, requestedEpoch, command, nextTask, radius,
-                        () -> creditSinceArm.getAsLong() >= REQUIRED);
+                        () -> creditSinceArm.getAsLong() >= REQUIRED, trace);
         if (!result.accepted()) {
-            return new StartRejection(result.rejection().name(), snapshot, nextTask, result.rejection());
+            return new StartRejection(result.rejection().name(), snapshot, nextTask, result.rejection(),
+                    trace.state, trace.detail, trace.settle, null);
         }
         sessionCredit = creditSinceArm;
-        home = candidate;
+        home = homeCheck.home();
         session = requestedSession;
         task = nextTask;
         epoch = engine.statusSnapshot().controlEpoch();
