@@ -8,6 +8,7 @@ import static dev.mcaicore.CoreEngine.Rejection.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StageC3ExternalTaskTest {
+    private static final String CASE_25_DROP = "minecraft:cobblestone";
     @Test
     void validatesSessionEpochCommandOwnerStatusWorldInputAndTaskInOrder() {
         var f = new Fixture();
@@ -316,6 +317,7 @@ final class StageC3ExternalTaskTest {
         var f = new Fixture();
         f.ready();
         f.accept("task");
+        long leaseDeadline = f.snapshot().activeWorldTick() + CoreEngine.LEASE_TICKS;
         f.advance(CoreEngine.LEASE_TICKS - 1);
         var token = f.engine.currentToken();
         assertTrue(f.engine.acceptsExternalPickup(token));
@@ -323,15 +325,20 @@ final class StageC3ExternalTaskTest {
         assertEquals(InventoryProvenanceGate.Attribution.CREDITED,
                 f.attribution.onVerifiedMiningPickup("minecraft:stone", 0, 1));
         f.advance(1);
+        assertEquals(leaseDeadline, f.snapshot().activeWorldTick());
         assertEquals(Long.valueOf(0), f.snapshot().leaseExpiresInTicks());
         assertFalse(f.engine.acceptsExternalPickup(token));
         f.inventory = 2;
         f.receipts.offer = true;
         f.engine.tickExternalTask(null);
+        assertEquals(Long.valueOf(leaseDeadline), f.receipts.tick);
         assertFalse(f.receipts.leaseValidAtDrain);
         assertNull(f.receipts.decision);
         assertEquals(TaskOutcome.TASK_LEASE_EXPIRED, f.receipts.terminalAtRelease);
         assertEquals(1, f.receipts.deltaAtRelease);
+        assertEquals(token, f.receipts.released);
+        assertEquals(1, f.snapshot().lastTaskConfirmedDelta());
+        assertFalse(f.engine.acceptsExternalPickup(token));
     }
 
     @Test
@@ -368,6 +375,149 @@ final class StageC3ExternalTaskTest {
         f.ready();
         assertEquals(TaskOutcome.CANCELLED_BY_RESPAWN, f.snapshot().lastTaskOutcome());
         f.accept("next");
+    }
+
+    @Test
+    void case25LateBreakAndReceiptKeepTheirOriginalTaskIdentity() {
+        var f = new Fixture(CASE_25_DROP);
+        f.ready();
+        f.accept("A");
+        var tokenA = f.engine.currentToken();
+        var event = new Case25Break();
+        System.out.println("E1: server spawn captured under A; finishBreak delivery held outside the queue");
+
+        stopAAndArmB(f, tokenA);
+        var tokenB = f.engine.currentToken();
+        // The server captured A before STOP. finishBreak cannot link that span under B.
+        assertFalse(event.finishBreak(tokenA, tokenB));
+        assertNull(event.pickUp(tokenB, f.snapshot().activeWorldTick(), f.inventory));
+        // Also deliver an already-tagged proof, so the client boundary is tested independently.
+        var staleProof = new Case25Proof(tokenA, f.snapshot().activeWorldTick(), f.inventory);
+        f.inventory++;
+        assertNull(deliverCase25Proof(f, staleProof));
+        assertEquals(0, f.engine.report().confirmedTargetCount());
+        assertTrue(f.engine.finishExternalTask("B", f.epoch(), TaskOutcome.COMPLETED_CONFIRMED, "test"));
+        assertEquals(TaskOutcome.COMPLETED_UNCONFIRMED, f.snapshot().lastTaskOutcome());
+        assertEquals(0, f.snapshot().lastTaskConfirmedDelta());
+        assertFalse(f.engine.acceptsExternalPickup(tokenA));
+        assertFalse(f.engine.acceptsExternalPickup(tokenB));
+        System.out.println("E6/A1: old server span and old-token proof rejected; B delta=0, COMPLETED_UNCONFIRMED");
+
+        var control = new Fixture(CASE_25_DROP);
+        control.ready();
+        control.accept("A");
+        var controlA = control.engine.currentToken();
+        var sameEvent = new Case25Break();
+        assertTrue(sameEvent.finishBreak(controlA, controlA));
+        var proof = sameEvent.pickUp(controlA, control.snapshot().activeWorldTick(), control.inventory);
+        assertEquals(controlA, proof.taskToken());
+        control.inventory++;
+        assertEquals(InventoryProvenanceGate.Attribution.CREDITED, deliverCase25Proof(control, proof));
+        assertTrue(control.stop("stop-a", "A").accepted());
+        assertEquals("A", control.snapshot().lastTaskId());
+        assertEquals(1, control.snapshot().lastTaskConfirmedDelta());
+        System.out.println("A4 NEGATIVE CONTROL: same spawn and pickup before stop credited A, delta=1");
+    }
+
+    @Test
+    void case25CounterexampleIfOldActionEntersServerBreakOnlyAfterBArms() {
+        var f = new Fixture(CASE_25_DROP);
+        f.ready();
+        f.accept("A");
+        var tokenA = f.engine.currentToken();
+        var event = new Case25Break();
+        System.out.println("Conditional model: A's untagged action is in flight before server openBreak");
+        stopAAndArmB(f, tokenA);
+
+        // Unlike an already-open A span, the packet has no task token.
+        // Model openBreak choosing the current arm when vanilla invokes destroyBlock.
+        var tokenB = f.engine.currentToken();
+        assertTrue(event.finishBreak(tokenB, tokenB));
+        var proof = event.pickUp(tokenB, f.snapshot().activeWorldTick(), f.inventory);
+        assertEquals(tokenB, proof.taskToken());
+        f.inventory++;
+        assertEquals(InventoryProvenanceGate.Attribution.CREDITED, deliverCase25Proof(f, proof));
+        assertTrue(f.engine.finishExternalTask("B", f.epoch(), TaskOutcome.COMPLETED_CONFIRMED, "test"));
+        assertEquals(TaskOutcome.COMPLETED_CONFIRMED, f.snapshot().lastTaskOutcome());
+        assertEquals(1, f.snapshot().lastTaskConfirmedDelta());
+        System.out.println("COUNTEREXAMPLE UNDER MODEL ASSUMPTION: old untagged action credited B, delta=1");
+    }
+
+    private static void stopAAndArmB(Fixture f, CoreEngine.Token tokenA) {
+        assertTrue(f.stop("stop-a", "A").accepted());
+        assertNotNull(f.receipts.tick); // The drain callback checks that A is still current.
+        assertEquals(TaskOutcome.CANCELLED_BY_STOP, f.receipts.terminalAtRelease);
+        assertEquals(tokenA, f.receipts.released); // The release callback checks that no task is current.
+        assertEquals(0, f.receipts.deltaAtRelease);
+        assertFalse(f.engine.acceptsExternalPickup(tokenA));
+        assertEquals(tokenA.controlEpoch() + 1, f.epoch());
+        long stoppedTick = f.snapshot().activeWorldTick();
+        System.out.printf("E2: drain tick=%d, terminal=%s, A released, delta=0, epoch=%d%n",
+                f.receipts.tick, f.receipts.terminalAtRelease, f.epoch());
+        f.advance(CoreEngine.SETTLE_TICKS - 1);
+        assertRejection(REJECTED_PREVIOUS_TASK_SETTLING, true,
+                f.start("start-b", "B", "minecraft:stone", 1, 1));
+        assertEquals(tokenA.controlEpoch() + 1, f.epoch());
+        assertEquals(1, f.nav.starts);
+        assertNull(f.engine.currentToken());
+        System.out.println("E3/A2/A3: retryable refusal, unchanged epoch, no arm/resume, A cannot accept credits");
+        f.advance(1);
+        assertEquals(stoppedTick + CoreEngine.SETTLE_TICKS, f.snapshot().activeWorldTick());
+        assertEquals(0, f.receipts.pending(tokenA));
+        f.inventory = 7; // Unrelated stock change while no task owns the client.
+        assertTrue(f.start("start-b", "B", "minecraft:stone", 1, 1).accepted());
+        assertEquals("SETTLED", f.receipts.settleReason);
+        f.attribution.onTaskAccepted();
+        assertEquals(0, f.engine.report().confirmedTargetCount());
+        assertEquals(tokenA.controlEpoch() + 2, f.epoch());
+        assertNotEquals(tokenA, f.engine.currentToken());
+        assertEquals(2, f.nav.starts);
+        System.out.printf("E4/E5: queue empty at tick=%d, SETTLED, B armed at epoch=%d, inventory baseline=%d%n",
+                f.snapshot().activeWorldTick(), f.epoch(), f.inventory);
+    }
+
+    private static InventoryProvenanceGate.Attribution deliverCase25Proof(Fixture f, Case25Proof proof) {
+        var pending = java.util.List.of(proof);
+        if (!ProvenanceProofBatch.expiredIndices(pending, f.snapshot().activeWorldTick(), 40,
+                f.engine.currentToken()).isEmpty()) return null;
+        assertTrue(f.engine.acceptsExternalPickup(proof.taskToken()));
+        var ready = ProvenanceProofBatch.nextReady(pending, f.inventorySnapshot()).orElseThrow();
+        assertTrue(ready.matches());
+        return f.attribution.onVerifiedMiningPickup(ready.itemId(), ready.selection().before(),
+                ready.selection().quantity());
+    }
+
+    private record Case25Proof(CoreEngine.Token taskToken, long firstSeenTick, int serverInventoryBefore)
+            implements ProvenanceProofBatch.TimedReceipt {
+        @Override public String itemId() { return CASE_25_DROP; }
+        @Override public int quantity() { return 1; }
+        @Override public int serverInventoryAfter() { return serverInventoryBefore + quantity(); }
+    }
+
+    /** Models only token sampling/linkage and pickup admission at the integrated-server boundary. */
+    private static final class Case25Break {
+        private static final java.util.UUID BREAK = new java.util.UUID(0, 1);
+        private static final java.util.UUID ENTITY = new java.util.UUID(0, 2);
+        private final DropProvenanceLedger ledger = new DropProvenanceLedger();
+        private CoreEngine.Token linkedToken;
+
+        boolean finishBreak(CoreEngine.Token spanToken, CoreEngine.Token armedToken) {
+            if (!spanToken.equals(armedToken)) return false;
+            ledger.beginStagedBreak(new DropProvenanceLedger.BreakRecord(
+                    BREAK, "minecraft:overworld", "minecraft:stone", "test-tool", 20),
+                    ignored -> Map.of(CASE_25_DROP, new DropProvenanceLedger.Range(0, 1)));
+            assertTrue(ledger.linkDropFromAuthoritativeEvent(ENTITY, BREAK, CASE_25_DROP, 1));
+            assertTrue(ledger.commitBreak(BREAK));
+            linkedToken = spanToken;
+            return true;
+        }
+
+        Case25Proof pickUp(CoreEngine.Token activeToken, long firstSeenTick, int inventoryBefore) {
+            if (!activeToken.equals(linkedToken)) return null;
+            assertEquals(DropProvenanceLedger.Receipt.VERIFIED_MINING,
+                    ledger.confirmPickup(ENTITY, CASE_25_DROP, 1, true));
+            return new Case25Proof(linkedToken, firstSeenTick, inventoryBefore);
+        }
     }
 
     @Test
@@ -594,12 +744,17 @@ final class StageC3ExternalTaskTest {
         final SurvivalGuard guard;
         final InventoryProvenanceGate attribution;
         final Receipts receipts = new Receipts();
+        final String stoneDrop;
         String session = "world";
         int inventory, blockLookups;
         boolean criticalTool = true;
 
         Fixture() { this(CoreEngine.PLANNING_TIMEOUT); }
-        Fixture(int planningTimeout) {
+        Fixture(String stoneDrop) { this(CoreEngine.PLANNING_TIMEOUT, stoneDrop); }
+        Fixture(int planningTimeout) { this(planningTimeout, "minecraft:stone"); }
+
+        Fixture(int planningTimeout, String stoneDrop) {
+            this.stoneDrop = stoneDrop;
             engine = new CoreEngine(this, nav, this::block, planningTimeout, receipts);
             attribution = new InventoryProvenanceGate(engine, this);
             control = new ControlManager(engine, this);
@@ -611,7 +766,7 @@ final class StageC3ExternalTaskTest {
         BlockValidationPort.Block block(String id) {
             blockLookups++;
             return switch (id) {
-                case "minecraft:stone" -> new BlockValidationPort.Block(false, 1.5f);
+                case "minecraft:stone" -> new BlockValidationPort.Block(false, 1.5f, stoneDrop);
                 case "minecraft:bedrock" -> new BlockValidationPort.Block(false, -1);
                 case "mod:air" -> new BlockValidationPort.Block(true, 0);
                 default -> null;
@@ -689,7 +844,7 @@ final class StageC3ExternalTaskTest {
             control.humanRelease("F9");
             return snapshot();
         }
-        @Override public Map<String, Integer> inventorySnapshot() { return Map.of("minecraft:stone", inventory); }
+        @Override public Map<String, Integer> inventorySnapshot() { return Map.of(stoneDrop, inventory); }
         @Override public int inventoryCount(String itemId) { return inventory; }
         @Override public boolean hasUsablePickaxe() { return true; }
         @Override public boolean isGuardSafetyRestored() { return true; }

@@ -40,10 +40,12 @@ $sessionPaths = foreach ($n in 1..3) {
     [IO.Compression.ZipFile]::CreateFromDirectory($path, (Join-Path $scratch "fixture-$n.zip"))
     Move-Item -LiteralPath (Join-Path $scratch "fixture-$n.zip") -Destination $archive
     $logHash = (Get-FileHash -LiteralPath $log).Hash.ToLowerInvariant()
+    $finishStatus = if ($n -eq 2) { 'INCOMPLETE' } else { 'COMPLETE' }
     [ordered]@{
         RUN_ID="run-$n";SESSION_ID="session-$n";GIT_HEAD=('1'*40);JAR_MATCH='yes';GIT_STATUS_PORCELAIN_EMPTY='yes'
         JAR_SHA256=('a'*64);BUILD_LIBS_JAR_SHA256=('a'*64);BARITONE_JAR_SHA256=('b'*64);FABRIC_API_JAR_SHA256=('c'*64)
         PROFILE_NAME='Minecraft-AI-Core-C3-Minimal';LOG_COPY_PATH=$log;LOG_SHA256=$logHash;LOG_COPY_SHA256=$logHash
+        FINISH_STATUS=$finishStatus
         ARCHIVE_PATH=$archive;ARCHIVE_SHA256=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
         CASE_COVERAGE=@(@{Case='CASE_01';Result=(@('PASS','FAIL','NOT_VERIFIED')[$n-1]);Evidence=@('named.log:1')})
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $path 'sidecar.json')
@@ -52,7 +54,8 @@ $sessionPaths = foreach ($n in 1..3) {
 $campaign = Join-Path $scratch 'campaign'
 & $script -Action Consolidate -RunDirectory $campaign -Sessions $sessionPaths
 $result = Get-Content -Raw -LiteralPath (Join-Path $campaign 'campaign.json') | ConvertFrom-Json
-if ($result.SESSIONS.Count -ne 3 -or $result.CASE_COVERAGE.Count -ne 25 -or
+if ($result.SESSIONS.Count -ne 3 -or $result.SESSIONS[1].FinishStatus -ne 'INCOMPLETE' -or
+    $result.CASE_COVERAGE.Count -ne 25 -or
     $result.CASE_COVERAGE[0].Result -ne 'FAIL' -or $result.CASE_COVERAGE[-1].Result -ne 'NOT_VERIFIED') {
     throw 'Incorrect aggregation of three evidence sessions.'
 }
@@ -62,4 +65,4 @@ try {
     throw 'Modified session accepted.'
 } catch { if ($_.Exception.Message -notlike 'Evidence identity mismatch:*') { throw } }
 
-Write-Host 'PASS: case IDs, J7 log markers, three-session aggregation, and hash mismatch rejection.'
+Write-Host 'PASS: case IDs, J7 log markers, incomplete-session aggregation, and hash mismatch rejection.'

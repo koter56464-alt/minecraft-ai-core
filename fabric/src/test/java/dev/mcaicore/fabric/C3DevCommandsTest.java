@@ -31,10 +31,13 @@ final class C3DevCommandsTest {
     @Test
     void invalidatingThePendingSlotLetsANewExplicitStartBeScheduled() {
         var f = new Fixture();
-        f.commands.submit(C3DevCommands.Action.START, "minecraft:stone 1 --task old --delay 5", null);
+        assertEquals(1, f.commands.submit(C3DevCommands.Action.START,
+                "minecraft:stone 1 --task old --delay 5", null));
         f.control.humanStop("F8");
         f.commands.invalidatePending(f.engine.statusSnapshot().controlEpoch(), "HUMAN_STOP");
         f.control.humanRelease("F9");
+        f.advance(5);
+        assertEquals(0, f.starts);
         assertEquals(1, f.commands.submit(C3DevCommands.Action.START,
                 "minecraft:stone 1 --task fresh --delay 5", null));
         f.advance(5);
