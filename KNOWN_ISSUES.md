@@ -22,6 +22,15 @@ Re-evaluation is required if Baritone is updated, replaced, patched, or if
 mcaicore introduces any executor, thread factory, shutdown hook, or lifecycle
 management affecting client shutdown.
 
+J7 Session 3 reproduced exit `-8` following GUI Quit. The post-main report shows
+four residual workers. Two have direct Baritone frames. A third ran the Baritone
+cache-save runnable, and the fourth shares that worker's queue transferer in the
+same dump. RB-2 remains open under the V1.1.1 checklist. Session 3 has no
+pre-quit thread dump for cross-capture Java ID matching, and Quit-to-exit elapsed
+time was 15.828 s against the 60 s keepAlive. The cache writes logged before
+Watchdog do not establish full save durability. RB-3 remains an upstream residual
+risk requiring owner sign-off.
+
 ## Evidence Boundaries
 
 ### 3.1. Статическая проверка `mcaicore`
@@ -61,6 +70,10 @@ management affecting client shutdown.
 Гейт provenance Stage B остаётся замороженным. C3 дренирует квитанции текущего `taskToken`, записывает терминал с подтверждённой `delta` и освобождает токен. Квитанции, которые к терминалу не прошли сверку с клиентским инвентарём, исключаются с маркером `proof_excluded_at_terminal`. В `PickupProof` отсутствуют серверный тик подбора и позиция исходного блока. Поэтому допуск определяется клиентским `activeWorldTick` дренажа и результатом Stage B. При `activeWorldTick >= leaseDeadline` новые зачёты прекращаются, прежняя подтверждённая `delta` сохраняется.
 
 После отмены новый START ждёт минимум 20 активных мировых тиков и проверяет остаток только по токену отменённой задачи. На 100-м активном тике остаток этого токена помещается в карантин, и этот гейт перестаёт блокировать START. Esc не расходует окно. Эти меры сужают окно смешения событий при быстром перезапуске. `COMPLETED_CONFIRMED` подтверждает согласованный подбор по Stage B, но не даёт абсолютной гарантии происхождения при быстром перезапуске или проверки позиции исходного блока.
+
+В Session 3 отказ внутри settle и последующее принятие START подтверждены по журналу. Барьер применим только к tagged-пути с уже захваченным токеном A. Контрольная доставка того же события при активной A даёт A кредит. Untagged-контрпример имеет статус `MODEL_PROVEN`: старое действие без токена впервые входит в серверный `openBreak` после arm B и даёт B ложный кредит `confirmedDelta(B)=1` в модели. Достижимость не доказана на production-пути.
+
+`CASE25_ITERATION_01=CLOSED_MODEL_ONLY`, `L2=NOT_REACHED`, `SB_RISK03=OPEN_UNPROVEN`. N6 остановлен до запуска по S3: закреплённый мод J7 имеет `environment: client`, а публикация `armedTask` и сверка квитанций требуют клиентского `IntegratedServer`. RB-1 открыт. CASE_25 остаётся открытым для релиза. См. [реестр J7](docs/C3_J7_RELEASE_GATES.md).
 
 ## Mandatory Review Triggers
 
