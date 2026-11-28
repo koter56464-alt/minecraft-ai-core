@@ -89,6 +89,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         public int serverInventoryAfter() { return proof.serverInventoryAfter(); }
     }
     private long clientTicks;
+    private C4InputReadiness c4InputReadiness;
     private long guardTicks;
     private long renderTicks;
     private long worldJoinTick = -1;
@@ -249,6 +250,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     } else {
                         LOG.info("MCAICORE c3_terminal {}", terminal);
                     }
+                    if (c4InputReadiness != null) c4InputReadiness.logCancellation(LOG, terminal, token);
                 } finally {
                     IntegratedServerProvenance.setActiveTask(null, null);
                     IntegratedServerProvenance.arm(null, null);
@@ -365,7 +367,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         clientTicks++;
         if (disconnecting || client.player == null || client.level == null) {
             if (!disconnecting && lastLevel != null && !joining) {
-                control.runLocked(c4Commands::suspendSequence);
+                control.runLocked(() -> {
+                    try {
+                        if (c4Commands.sequenceReserved()) c4InputReadiness = sampleInputReadiness(client);
+                        c4Commands.suspendSequence();
+                    } finally {
+                        c4InputReadiness = null;
+                    }
+                });
                 return;
             }
             if (guard != null && !worldWasDisconnected) {
@@ -386,7 +395,19 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // Stage C1: the whole connected tick is atomic with respect to the
         // ControlManager monitor, so no command can interleave with a human or
         // Guard transition, and CoreEngine is only mutated under that monitor.
-        control.runLocked(() -> connectedTick(client));
+        control.runLocked(() -> {
+            try {
+                connectedTick(client);
+            } finally {
+                c4InputReadiness = null;
+            }
+        });
+    }
+
+    private C4InputReadiness sampleInputReadiness(Minecraft client) {
+        var gui = client.gui;
+        return new C4InputReadiness(client.isWindowActive(),
+                gui != null && gui.screen() != null, gui != null && gui.overlay() != null, clientTicks);
     }
 
     private void connectedTick(Minecraft client) {
@@ -406,7 +427,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean keyObserved = stopPressed || clearPressed || setHomePressed || returnPressed || startPressed
                 || (manualMovementDown && !manualMovementWasDown);
         manualMovementWasDown = manualMovementDown;
-        boolean inputReady = client.isWindowActive() && !world.isGuiOpen();
+        c4InputReadiness = sampleInputReadiness(client);
+        boolean inputReady = c4InputReadiness.inputReady();
         boolean paused = client.isPaused();
         boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();
         boolean dimensionChanged = client.level != lastLevel;
@@ -525,9 +547,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             previousPlan = plan;
         }
         if (statusOrEpochChanged) {
-            LOG.info("MCAICORE status={} elapsedTicks={} mined={} controlEpoch={} reason={}",
+            LOG.info("MCAICORE status={} elapsedTicks={} mined={} controlEpoch={} reason={} confirmedTargetCount={}",
                     report.status(), engine.elapsedTicks(), report.confirmedTargetCount(),
-                    report.controlEpoch(), engine.blockReason());
+                    report.controlEpoch(), engine.blockReason(), report.confirmedTargetCount());
             if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
                 LOG.warn("MCAICORE emergency_stopped expected_event=true controlEpoch={} reason={}",
                         report.controlEpoch(), engine.blockReason());

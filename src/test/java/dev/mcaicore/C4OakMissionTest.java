@@ -85,20 +85,105 @@ final class C4OakMissionTest {
         assertFalse(home.contains(new C4OakMission.Home("b", 10.25, 64, 20.75)));
     }
 
+    @Test
+    void readinessLossClosesActiveMissionOnceAndFencesStaleWork() {
+        var f = new Fixture();
+        f.start(false);
+        f.next = MINING;
+        f.tick();
+        var token = f.engine.currentToken();
+        var active = f.engine.statusSnapshot();
+        int beforePickups = f.inventory;
+
+        for (int i = 0; i < 3; i++) f.credit(1);
+        f.replayDuringDrain = () -> assertEquals(InventoryProvenanceGate.Attribution.UNTRUSTED_DELTA,
+                f.attribution.onVerifiedMiningPickup(C4OakMission.OAK, beforePickups + 2, 1));
+
+        f.observe(false, false, false);
+        f.mission.tick(null, null);
+
+        var terminal = f.engine.statusSnapshot();
+        assertEquals(CANCELLED, f.mission.state().phase());
+        assertEquals("CONTROL_UNAVAILABLE", terminal.lastTaskReason());
+        assertEquals(TaskOutcome.CANCELLED_BY_STOP, terminal.lastTaskOutcome());
+        assertEquals(active.controlEpoch() + 1, terminal.controlEpoch());
+        assertEquals(active.activeTaskId(), terminal.lastTaskId());
+        assertEquals(3, terminal.lastTaskConfirmedDelta());
+        assertEquals(0, terminal.lastTaskMined());
+        assertEquals(3, f.mission.state().confirmed());
+        assertEquals(1, f.actuatorTicks);
+        assertEquals(1, f.stops);
+        assertEquals(1, f.drains);
+        assertFalse(f.engine.acceptsExternalPickup(token));
+        assertFalse(f.engine.finishExternalTask(active.activeTaskId(), token.controlEpoch(),
+                TaskOutcome.COMPLETED_CONFIRMED, "late"));
+        assertEquals(CoreEngine.Rejection.REJECTED_STALE_EPOCH,
+                f.engine.renewExternalTask("world", token.controlEpoch(), "late-renew", active.activeTaskId()).rejection());
+
+        f.tick();
+        assertEquals(terminal.controlEpoch(), f.engine.statusSnapshot().controlEpoch());
+        assertEquals(terminal.lastTaskOutcome(), f.engine.statusSnapshot().lastTaskOutcome());
+        assertEquals(CANCELLED, f.mission.state().phase());
+        assertEquals(1, f.actuatorTicks);
+        assertEquals(1, f.drains);
+    }
+
+    @Test
+    void priorHumanOrGuardRevocationWinsOverReadinessLoss() {
+        var stop = new Fixture();
+        stop.start(false);
+        stop.observe(false, false, true);
+        assertEquals(ControlManager.TransitionKind.HUMAN_STOP, stop.control.humanStop("F8").kind());
+        stop.observe(false, false, false);
+        stop.mission.tick(null, null);
+        assertEquals(ControlManager.HumanHold.EMERGENCY_STOP, stop.engine.statusSnapshot().hold());
+        assertRevokedBeforeActuator(stop);
+
+        var human = new Fixture();
+        human.start(false);
+        human.observe(false, false, true);
+        assertEquals(ControlManager.TransitionKind.HUMAN_OVERRIDE, human.control.onHumanInput(true, true).kind());
+        human.mission.tick(null, null);
+        assertEquals(TaskOutcome.CANCELLED_BY_HUMAN, human.engine.statusSnapshot().lastTaskOutcome());
+        assertRevokedBeforeActuator(human);
+
+        var guard = new Fixture();
+        guard.start(false);
+        guard.observe(false, false, false);
+        guard.control.acquireSurvivalGuard("test");
+        guard.mission.tick(null, null);
+        assertEquals(TaskOutcome.CANCELLED_BY_GUARD, guard.engine.statusSnapshot().lastTaskOutcome());
+        assertRevokedBeforeActuator(guard);
+    }
+
+    private static void assertRevokedBeforeActuator(Fixture fixture) {
+        assertEquals(CANCELLED, fixture.mission.state().phase());
+        assertEquals("CONTROL_REVOKED", fixture.mission.state().reason());
+        assertEquals(0, fixture.actuatorTicks);
+    }
+
     private static final class Fixture implements WorldPort, BaritonePort, C4OakMission.Game {
-        int globalMineStarts, actuatorTicks;
+        int globalMineStarts, actuatorTicks, stops, drains;
+        Runnable replayDuringDrain = () -> { };
         int inventory = 3;
         C4OakMission.Phase next = SELECTING_TARGET;
-        final CoreEngine engine = new CoreEngine(this, this, id -> new BlockValidationPort.Block(false, 2));
+        final CoreEngine engine = new CoreEngine(this, this, id -> new BlockValidationPort.Block(false, 2),
+                CoreEngine.PLANNING_TIMEOUT, new C3TaskReceipts() {
+                    @Override public void drain(CoreEngine.Token token, long tick, boolean leaseValid) {
+                        drains++;
+                        replayDuringDrain.run();
+                    }
+                });
         final InventoryProvenanceGate attribution = new InventoryProvenanceGate(engine, this);
         final ControlManager control = new ControlManager(engine, this);
         final C4OakMission mission = new C4OakMission(engine, this);
 
         Fixture() { for (int i = 0; i <= CoreEngine.BOOTSTRAP_MIN_TICKS; i++) observe(false); }
         void start(boolean llm) { assertTrue(mission.start("world", engine.statusSnapshot().controlEpoch(), llm, 8)); }
-        void observe(boolean paused) {
-            engine.observeWorldTick("world", new CoreEngine.WorldTick(true, paused, true, true, true, true,
-                    false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+        void observe(boolean paused) { observe(paused, true, false); }
+        void observe(boolean paused, boolean inputReady, boolean manualMovement) {
+            engine.observeWorldTick("world", new CoreEngine.WorldTick(true, paused, inputReady, true, true, true,
+                    false, manualMovement, StatusSnapshot.BaritoneStatus.INACTIVE));
         }
         void tick() { observe(false); mission.tick(null, null); }
         void credit(int count) {
@@ -115,7 +200,7 @@ final class C4OakMissionTest {
             actuatorTicks++;
             return new C4OakMission.Step(next, next.name());
         }
-        @Override public void stop() { }
+        @Override public void stop() { stops++; }
         @Override public void startMine(String id, int radius) { globalMineStarts++; }
         @Override public void cancelBaritoneRoute() { }
         @Override public Map<String, Integer> inventorySnapshot() { return Map.of(C4OakMission.OAK, inventory); }
