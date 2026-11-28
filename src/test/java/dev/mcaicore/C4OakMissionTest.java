@@ -156,6 +156,58 @@ final class C4OakMissionTest {
         assertRevokedBeforeActuator(guard);
     }
 
+    @Test
+    void reportsUnsafeHomeWithoutAcquiringALeaseThenAcceptsOneExplicitStart() {
+        var f = new Fixture();
+        f.safe = false;
+        var before = f.engine.statusSnapshot();
+        var rejected = f.mission.tryLocalStart("world", before.controlEpoch(), false, 8);
+        assertEquals("UNSAFE_HOME", rejected.reason());
+        assertEquals(before, rejected.checked());
+        assertNotNull(rejected.attemptedTaskId());
+        assertNull(f.engine.currentToken());
+        assertEquals(before.controlEpoch(), f.engine.statusSnapshot().controlEpoch());
+        assertEquals(1, f.homeProbes);
+
+        f.safe = true;
+        f.tick();
+        assertNull(f.engine.currentToken());
+        assertNull(f.mission.tryLocalStart("world", before.controlEpoch(), false, 8));
+        var token = f.engine.currentToken();
+        assertNotNull(token);
+        assertEquals(before.controlEpoch() + 1, token.controlEpoch());
+        assertEquals("MISSION_ACTIVE", f.mission.tryLocalStart("world", token.controlEpoch(), false, 8).reason());
+        assertEquals(token, f.engine.currentToken());
+        assertEquals(2, f.homeProbes);
+    }
+
+    @Test
+    void reportsTheEngineOwnerRejectionWithoutRevokingGuardOrAcquiringALease() {
+        var f = new Fixture();
+        f.control.acquireSurvivalGuard("test");
+        var before = f.engine.statusSnapshot();
+        var rejected = f.mission.tryLocalStart("world", before.controlEpoch(), false, 8);
+        assertEquals(CoreEngine.Rejection.REJECTED_WRONG_OWNER, rejected.engineRejection());
+        assertEquals(ControlOwner.GUARD, rejected.checked().owner());
+        assertEquals(before.controlEpoch(), f.engine.statusSnapshot().controlEpoch());
+        assertNull(f.engine.statusSnapshot().activeTaskId());
+    }
+
+    @Test
+    void keepsMissionPrecheckOrderAndDoesNotProbeHomeOnWorldOrInputRejection() {
+        var f = new Fixture();
+        long epoch = f.engine.statusSnapshot().controlEpoch();
+        f.observe(false, false, true);
+        assertEquals("INPUT_NOT_READY", f.mission.tryLocalStart("different", epoch + 1, false, 8).reason());
+        f.observe(false, true, true);
+        assertEquals("HUMAN_INPUT_ACTIVE", f.mission.tryLocalStart("different", epoch + 1, false, 8).reason());
+        f.observe(false);
+        assertEquals("STALE_EPOCH", f.mission.tryLocalStart("different", epoch + 1, false, 8).reason());
+        assertEquals("SESSION_MISMATCH", f.mission.tryLocalStart("different", epoch, false, 8).reason());
+        assertEquals(0, f.homeProbes);
+        assertNull(f.engine.currentToken());
+    }
+
     private static void assertRevokedBeforeActuator(Fixture fixture) {
         assertEquals(CANCELLED, fixture.mission.state().phase());
         assertEquals("CONTROL_REVOKED", fixture.mission.state().reason());
@@ -163,7 +215,8 @@ final class C4OakMissionTest {
     }
 
     private static final class Fixture implements WorldPort, BaritonePort, C4OakMission.Game {
-        int globalMineStarts, actuatorTicks, stops, drains;
+        int globalMineStarts, actuatorTicks, stops, drains, homeProbes;
+        boolean safe = true;
         Runnable replayDuringDrain = () -> { };
         int inventory = 3;
         C4OakMission.Phase next = SELECTING_TARGET;
@@ -193,7 +246,10 @@ final class C4OakMissionTest {
                     attribution.onVerifiedMiningPickup(C4OakMission.OAK, before, count));
         }
 
-        @Override public C4OakMission.Home safeHome() { return new C4OakMission.Home("a", .25, 64, .75); }
+        @Override public C4OakMission.Home safeHome() {
+            homeProbes++;
+            return safe ? new C4OakMission.Home("a", .25, 64, .75) : null;
+        }
         @Override public void begin(C4OakMission.Home home, int radius, long tick) { }
         @Override public void miningAccepted() { attribution.onTaskAccepted(); }
         @Override public C4OakMission.Step tick(C4OakMission.Phase phase, long tick, int confirmed) {

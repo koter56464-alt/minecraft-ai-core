@@ -54,6 +54,34 @@ final class C4InputReadinessTest {
         assertTrue(messages.getFirst().contains("inputReady=true engineInputReady=false"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "false, false, false, false, false, NO_WINDOW_FOCUS",
+            "true, true, false, true, false, CHAT_SCREEN_OPEN",
+            "true, true, false, false, false, OTHER_SCREEN_OPEN",
+            "true, false, true, false, false, OVERLAY_ACTIVE",
+            "true, false, false, false, true, PAUSED",
+            "true, false, false, false, false, INPUT_NOT_READY"
+    })
+    void identifiesTheWaitingPredicateWithoutChangingClientReadiness(
+            boolean window, boolean screen, boolean overlay, boolean chat, boolean paused, String reason) {
+        var sample = new C4InputReadiness(window, screen, overlay, 20, chat);
+        assertEquals(reason, sample.startWaitReason(paused));
+        assertEquals(window && !screen && !overlay, sample.inputReady());
+    }
+
+    @Test
+    void labelsTheExistingDeadlineAndWorldFencesInTheirOriginalOrder() {
+        var snapshot = terminal("CONTROL_UNAVAILABLE", true);
+        long now = snapshot.activeWorldTick();
+        assertEquals("NO_INTEGRATED_SERVER", C4Commands.tickRejection(snapshot, false, "old", 13, now));
+        assertEquals("SESSION_MISMATCH", C4Commands.tickRejection(snapshot, true, "old", 13, now));
+        assertEquals("STALE_EPOCH", C4Commands.tickRejection(snapshot, true, "world", 13, now));
+        assertEquals("START_DEADLINE_EXPIRED", C4Commands.tickRejection(snapshot, true, "world", 14, now));
+        assertEquals("START_DEADLINE_EXPIRED", C4Commands.tickRejection(snapshot, true, "world", 14, now - 1));
+        assertNull(C4Commands.tickRejection(snapshot, true, "world", 14, now + 1));
+    }
+
     private static StatusSnapshot terminal(String reason, boolean ready) {
         return new StatusSnapshot("world", 14, ControlOwner.NONE, ControlManager.HumanHold.NONE,
                 CoreEngine.Status.IDLE, true, false, ready, 57129, false, false, false,

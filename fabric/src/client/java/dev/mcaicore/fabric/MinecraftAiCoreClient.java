@@ -100,7 +100,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
     private GuardPlan previousPlan;
-    private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG);
+    private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG, System::nanoTime, () -> clientTicks);
     private final dev.mcaicore.C4SessionCredit c4Credit = new dev.mcaicore.C4SessionCredit();
     private dev.mcaicore.C4OakMission oakMission;
 
@@ -406,8 +406,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private C4InputReadiness sampleInputReadiness(Minecraft client) {
         var gui = client.gui;
-        return new C4InputReadiness(client.isWindowActive(),
-                gui != null && gui.screen() != null, gui != null && gui.overlay() != null, clientTicks);
+        boolean windowActive = client.isWindowActive();
+        var screen = gui == null ? null : gui.screen();
+        return new C4InputReadiness(windowActive, screen != null,
+                gui != null && gui.overlay() != null, clientTicks,
+                screen instanceof net.minecraft.client.gui.screens.ChatScreen);
     }
 
     private void connectedTick(Minecraft client) {
@@ -495,7 +498,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         updateProvenance(client);
         tickExternalTask();
         try {
-            c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null);
+            c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null,
+                    c4InputReadiness);
         } catch (RuntimeException ex) {
             stopFromClient("C4_ACTUATOR_CONTAINMENT");
             LOG.error("MCAICORE C4 actuator failed", ex);

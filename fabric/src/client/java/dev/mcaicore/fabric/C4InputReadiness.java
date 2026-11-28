@@ -5,7 +5,19 @@ import dev.mcaicore.StatusSnapshot;
 import org.slf4j.Logger;
 
 /** The client readiness inputs sampled in the tick that can cancel an active C4 task. */
-record C4InputReadiness(boolean windowActive, boolean screenOpen, boolean overlayOpen, long clientTick) {
+record C4InputReadiness(boolean windowActive, boolean screenOpen, boolean overlayOpen, long clientTick,
+                        boolean chatScreen) {
+    C4InputReadiness(boolean windowActive, boolean screenOpen, boolean overlayOpen, long clientTick) {
+        this(windowActive, screenOpen, overlayOpen, clientTick, false);
+    }
+
+    String startWaitReason(boolean paused) {
+        if (!windowActive) return "NO_WINDOW_FOCUS";
+        if (overlayOpen) return "OVERLAY_ACTIVE";
+        if (screenOpen) return chatScreen ? "CHAT_SCREEN_OPEN" : "OTHER_SCREEN_OPEN";
+        return paused ? "PAUSED" : "INPUT_NOT_READY";
+    }
+
     boolean inputReady() {
         return windowActive && !screenOpen && !overlayOpen;
     }

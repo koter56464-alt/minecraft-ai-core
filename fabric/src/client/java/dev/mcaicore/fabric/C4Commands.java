@@ -39,18 +39,17 @@ final class C4Commands {
     private final Supplier<StatusSnapshot> snapshots;
     private final Logger log;
     private final LongSupplier clock;
+    private final LongSupplier clientTick;
     private volatile C4OakMission.State published;
     private volatile Reply reply;
     private Start start;
+    private String lastStartWait;
 
-    C4Commands(Supplier<StatusSnapshot> snapshots, Logger log) {
-        this(snapshots, log, System::nanoTime);
-    }
-
-    C4Commands(Supplier<StatusSnapshot> snapshots, Logger log, LongSupplier clock) {
+    C4Commands(Supplier<StatusSnapshot> snapshots, Logger log, LongSupplier clock, LongSupplier clientTick) {
         this.snapshots = snapshots;
         this.log = log;
         this.clock = clock;
+        this.clientTick = clientTick;
     }
 
     void register() {
@@ -195,9 +194,17 @@ final class C4Commands {
 
     private int queue(boolean llm, int radius) {
         var snapshot = snapshots.get();
-        if (snapshot == null || !snapshot.inWorld() || start != null
-                || (sequence != null && sequence.reserved())) return 0;
+        String reason = null;
+        if (snapshot == null) reason = "NO_SNAPSHOT";
+        else if (!snapshot.inWorld()) reason = "NOT_IN_WORLD";
+        else if (start != null) reason = "START_ALREADY_QUEUED";
+        else if (sequenceReserved()) reason = "SEQUENCE_RESERVED";
+        if (reason != null) {
+            logStart("REJECTED", "QUEUE", reason, null, snapshot, null, null);
+            return 0;
+        }
         start = new Start(snapshot.sessionId(), snapshot.controlEpoch(), snapshot.activeWorldTick() + 40, llm, radius);
+        lastStartWait = null;
         return 1;
     }
 
@@ -213,7 +220,7 @@ final class C4Commands {
         return "MCAICORE C4 " + (state == null ? "IDLE" : state);
     }
 
-    void tick(C4OakMission mission, StatusSnapshot snapshot, boolean integrated) {
+    void tick(C4OakMission mission, StatusSnapshot snapshot, boolean integrated, C4InputReadiness readiness) {
         if (sequence != null) {
             sequence.observe();
             for (var request : drainMailbox()) {
@@ -222,7 +229,11 @@ final class C4Commands {
                 log.info("MCAICORE C4 sequence command={} result={}", request.commandId(), outcome);
             }
             if (sequence.reserved()) {
+                var request = start;
                 start = null;
+                if (request != null) {
+                    logStart("REJECTED", "TICK", "SEQUENCE_RESERVED", request, snapshot, readiness, null);
+                }
                 sequence.tick();
                 syncSequence();
                 publish(mission.state());
@@ -232,20 +243,63 @@ final class C4Commands {
         }
         if (start != null) {
             var request = start;
-            if (!integrated || !request.session().equals(snapshot.sessionId()) || request.epoch() != snapshot.controlEpoch()
-                    || snapshot.activeWorldTick() >= request.deadline()) {
+            String rejection = tickRejection(snapshot, integrated, request.session(), request.epoch(), request.deadline());
+            if (rejection != null) {
                 start = null;
-                log.warn("MCAICORE C4 start rejected: world, epoch or readiness");
+                logStart("REJECTED", "TICK", rejection, request, snapshot, readiness, null);
             } else if (snapshot.inputReady() && !snapshot.paused()) {
                 start = null;
-                if (!mission.start(request.session(), request.epoch(), request.llm(), request.radius())) {
-                    log.warn("MCAICORE C4 start rejected: control busy, unsafe HOME or input");
+                var failed = mission.tryLocalStart(request.session(), request.epoch(), request.llm(), request.radius());
+                if (failed != null) {
+                    var checked = failed.checked() == null ? snapshot : failed.checked();
+                    String check = failed.engineRejection() == null ? "MISSION" : "ENGINE";
+                    logStart("REJECTED", check, failed.reason(), request, checked, readiness, failed.attemptedTaskId());
+                }
+            } else {
+                String wait = readiness.startWaitReason(snapshot.paused());
+                if (!wait.equals(lastStartWait)) {
+                    lastStartWait = wait;
+                    logStart("WAITING", "TICK", wait, request, snapshot, readiness, null);
                 }
             }
         }
         var pending = reply;
         mission.tick(pending == null ? null : pending.ticket(), pending == null ? null : pending.plan());
         publish(mission.state());
+    }
+
+    static String tickRejection(StatusSnapshot snapshot, boolean integrated, String session, long epoch, long deadline) {
+        if (!integrated) return "NO_INTEGRATED_SERVER";
+        if (!session.equals(snapshot.sessionId())) return "SESSION_MISMATCH";
+        if (epoch != snapshot.controlEpoch()) return "STALE_EPOCH";
+        return snapshot.activeWorldTick() >= deadline ? "START_DEADLINE_EXPIRED" : null;
+    }
+
+    private void logStart(String result, String check, String reason, Start request, StatusSnapshot snapshot,
+                          C4InputReadiness readiness, String attemptedTaskId) {
+        String format = "MCAICORE C4 start_admission result={} check={} reason={} clientTick={} "
+                                + "requestedEpoch={} controlEpoch={} sessionMatches={} activeWorldTick={} deadline={} "
+                                + "taskId={} attemptedTaskId={} leaseExpiresInTicks={} owner={} hold={} status={} "
+                                + "inWorld={} inputReady={} paused={} guardActive={} threatPresent={} manualMovementActive={} "
+                                + "windowActive={} screenOpen={} chatScreen={} overlayOpen={} baritone={}";
+        Object[] values = {
+                        result, check, reason, readiness == null ? clientTick.getAsLong() : readiness.clientTick(),
+                        request == null ? null : request.epoch(), snapshot == null ? null : snapshot.controlEpoch(),
+                        request == null || snapshot == null ? null : request.session().equals(snapshot.sessionId()),
+                        snapshot == null ? null : snapshot.activeWorldTick(), request == null ? null : request.deadline(),
+                        snapshot == null ? null : snapshot.activeTaskId(), attemptedTaskId,
+                        snapshot == null ? null : snapshot.leaseExpiresInTicks(),
+                        snapshot == null ? null : snapshot.owner(), snapshot == null ? null : snapshot.hold(),
+                        snapshot == null ? null : snapshot.status(), snapshot == null ? null : snapshot.inWorld(),
+                        snapshot == null ? null : snapshot.inputReady(), snapshot == null ? null : snapshot.paused(),
+                        snapshot == null ? null : snapshot.guardActive(), snapshot == null ? null : snapshot.threatPresent(),
+                        snapshot == null ? null : snapshot.manualMovementActive(),
+                        readiness == null ? null : readiness.windowActive(), readiness == null ? null : readiness.screenOpen(),
+                        readiness == null ? null : readiness.chatScreen(), readiness == null ? null : readiness.overlayOpen(),
+                        snapshot == null ? null : snapshot.baritone()
+        };
+        if ("WAITING".equals(result)) log.info(format, values);
+        else log.warn(format, values);
     }
 
     void invalidate(C4OakMission mission, String reason) {

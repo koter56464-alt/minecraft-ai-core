@@ -24,7 +24,7 @@ final class C4CommandsTest {
     @Test
     void rateLimitIsCheckedBeforeSchema() {
         var clock = new AtomicLong();
-        var commands = new C4Commands(() -> null, NOPLogger.NOP_LOGGER, clock::get);
+        var commands = new C4Commands(() -> null, NOPLogger.NOP_LOGGER, clock::get, () -> 0);
         for (int i = 0; i < 16; i++) assertEquals("REJECTED_SCHEMA", commands.offerSequence("invalid"));
         assertEquals("REJECTED_RATE_LIMIT", commands.offerSequence("invalid"));
         clock.set(TimeUnit.SECONDS.toNanos(1));

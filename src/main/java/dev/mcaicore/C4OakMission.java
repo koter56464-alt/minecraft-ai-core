@@ -67,30 +67,44 @@ public final class C4OakMission {
 
     public boolean mining() { return phase == Phase.MINING; }
 
+    public record StartRejection(String reason, StatusSnapshot checked, String attemptedTaskId,
+                                 CoreEngine.Rejection engineRejection) { }
+
     public boolean start(String requestedSession, long requestedEpoch, boolean externalPlanner, int radius) {
+        return tryLocalStart(requestedSession, requestedEpoch, externalPlanner, radius) == null;
+    }
+
+    /** Returns the actual failed check, or null after starting the mission. */
+    public StartRejection tryLocalStart(String requestedSession, long requestedEpoch, boolean externalPlanner, int radius) {
         return start(requestedSession, requestedEpoch, UUID.randomUUID().toString(), null, externalPlanner, radius, null);
     }
 
     boolean startSequenced(String session, long epoch, String command, String task, int radius,
                            LongSupplier creditSinceArm) {
-        return start(session, epoch, task, command, false, radius, creditSinceArm);
+        return start(session, epoch, task, command, false, radius, creditSinceArm) == null;
     }
 
-    private boolean start(String requestedSession, long requestedEpoch, String nextTask, String command,
-                          boolean externalPlanner, int radius, LongSupplier creditSinceArm) {
-        if (active()) return false;
+    private StartRejection start(String requestedSession, long requestedEpoch, String nextTask, String command,
+                                 boolean externalPlanner, int radius, LongSupplier creditSinceArm) {
+        if (active()) return new StartRejection("MISSION_ACTIVE", null, nextTask, null);
         var snapshot = engine.statusSnapshot();
-        if (!snapshot.inputReady() || snapshot.paused() || snapshot.threatPresent() || snapshot.manualMovementActive()
-                || requestedEpoch != snapshot.controlEpoch() || !Objects.equals(requestedSession, snapshot.sessionId())) {
-            return false;
-        }
+        String reason = null;
+        if (!snapshot.inputReady()) reason = "INPUT_NOT_READY";
+        else if (snapshot.paused()) reason = "PAUSED";
+        else if (snapshot.threatPresent()) reason = "THREAT_PRESENT";
+        else if (snapshot.manualMovementActive()) reason = "HUMAN_INPUT_ACTIVE";
+        else if (requestedEpoch != snapshot.controlEpoch()) reason = "STALE_EPOCH";
+        else if (!Objects.equals(requestedSession, snapshot.sessionId())) reason = "SESSION_MISMATCH";
+        if (reason != null) return new StartRejection(reason, snapshot, nextTask, null);
         Home candidate = game.safeHome();
-        if (candidate == null) return false;
+        if (candidate == null) return new StartRejection("UNSAFE_HOME", snapshot, nextTask, null);
         var result = creditSinceArm == null
                 ? engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, radius)
                 : engine.startSequencedOakTask(requestedSession, requestedEpoch, command, nextTask, radius,
                         () -> creditSinceArm.getAsLong() >= REQUIRED);
-        if (!result.accepted()) return false;
+        if (!result.accepted()) {
+            return new StartRejection(result.rejection().name(), snapshot, nextTask, result.rejection());
+        }
         sessionCredit = creditSinceArm;
         home = candidate;
         session = requestedSession;
@@ -105,7 +119,7 @@ public final class C4OakMission {
         ticket = externalPlanner ? UUID.randomUUID().toString() : null;
         game.begin(home, radius, snapshot.activeWorldTick());
         game.miningAccepted();
-        return true;
+        return null;
     }
 
     public void cancel(String why) {
