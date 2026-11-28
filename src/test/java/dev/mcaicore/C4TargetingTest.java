@@ -29,6 +29,57 @@ final class C4TargetingTest {
     }
 
     @Test
+    void boundsEmptyScanSamplesWithoutChangingTotalsOrReadingPositionsTwice() {
+        int[] requestedLeafIds = {0};
+        var probed = new java.util.HashSet<Point>();
+        var scan = new C4TreeSearch(.5, 64, .5, 8, (p, leafIdentity) -> {
+            assertTrue(probed.add(p), "Second probe of " + p);
+            if (p.x() < -4 || p.x() > 4 || p.x() % 2 != 0
+                    || p.z() < -3 || p.z() > 3 || p.z() % 2 == 0) return OTHER;
+            if (p.y() == 64) return LOG;
+            if (p.y() != 65) return OTHER;
+            if (leafIdentity != null) {
+                requestedLeafIds[0]++;
+                leafIdentity.accept(p, "minecraft:birch_leaves");
+            }
+            return LEAF;
+        });
+
+        assertTrue(scan.tick());
+        assertEquals(probed.size(), scan.loaded());
+        assertEquals(new C4TreeSearch.ScanCounts(20, 20, 20, 0, 0, 0), scan.scanCounts());
+        var detail = scan.scanDetails();
+        assertEquals(new Point(-8, 56, -8), detail.min());
+        assertEquals(new Point(8, 72, 8), detail.max());
+        assertEquals(20, detail.leafBlocks());
+        assertEquals(12, requestedLeafIds[0]);
+        assertEquals(12, detail.oakSamples().size());
+        assertEquals(12, detail.leafSamples().size());
+        assertEquals(12, detail.componentSamples().size());
+        assertEquals(new C4TreeSearch.LeafSample(new Point(-4, 65, -3), "minecraft:birch_leaves"),
+                detail.leafSamples().getFirst());
+        assertEquals(new C4TreeSearch.ComponentSample(new Point(-4, 64, -3), 1,
+                C4TreeSearch.ComponentResult.TOO_SMALL), detail.componentSamples().getFirst());
+        assertTrue(detail.truncated());
+    }
+
+    @Test
+    void marksATruncatedLeafIdEvenWithOneLeaf() {
+        var leaf = new Point(0, 65, 0);
+        var scan = new C4TreeSearch(.5, 64, .5, 8, (p, leafIdentity) -> {
+            if (!p.equals(leaf)) return OTHER;
+            leafIdentity.accept(p, "synthetic:" + "a".repeat(150));
+            return LEAF;
+        });
+
+        assertTrue(scan.tick());
+        var detail = scan.scanDetails();
+        assertEquals(1, detail.leafBlocks());
+        assertEquals(96, detail.leafSamples().getFirst().blockId().length());
+        assertTrue(detail.truncated());
+    }
+
+    @Test
     void reportsAnEmptyLoadedSphereAtTheLoggedFractionalPosition() {
         var scan = new C4TreeSearch(-0.5394543220346012, 67, 6.3777038113545, 8, p -> OTHER);
 
@@ -118,6 +169,8 @@ final class C4TargetingTest {
         assertTrue(done);
         assertTrue(scan.trees().isEmpty());
         assertEquals(new C4TreeSearch.ScanCounts(84, 2, 0, 1, 1, 0), scan.scanCounts());
+        assertEquals(81, scan.scanDetails().componentSamples().stream()
+                .filter(c -> c.result() == C4TreeSearch.ComponentResult.TOO_LARGE).findFirst().orElseThrow().size());
     }
 
     @Test

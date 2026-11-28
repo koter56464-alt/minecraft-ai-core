@@ -197,7 +197,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
         guard = new SurvivalGuard(control, world, world::readSurvival);
-        var c4Game = new C4FabricExecution(client, baritone, world, () -> onTaskAccepted(client), LOG);
+        var c4Game = new C4FabricExecution(client, baritone, world, () -> onTaskAccepted(client), LOG, () -> clientTicks);
         oakMission = new dev.mcaicore.C4OakMission(engine, c4Game);
         c4Commands.attach(new dev.mcaicore.C4Sequence(engine, oakMission, c4Credit,
                 () -> client.gameMode != null && !c4Game.keepingBreak() && !client.gameMode.isDestroying(),

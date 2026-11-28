@@ -18,11 +18,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.level.ClipContext;
@@ -44,6 +47,8 @@ final class C4FabricExecution implements C4OakMission.Game {
     private final FabricWorldPort world;
     private final Runnable accepted;
     private final Logger log;
+    private final LongSupplier clientTick;
+    private long scanFirstClientTick;
     private final Map<Point, Long> excluded = new HashMap<>();
     private int rejectedExcluded, rejectedNoLiveOak, discardedAfterSelection;
     private final Set<Point> remaining = new HashSet<>();
@@ -61,12 +66,14 @@ final class C4FabricExecution implements C4OakMission.Game {
     private Route route;
     private C4HomeArrival arrival;
 
-    C4FabricExecution(Minecraft client, IBaritone baritone, FabricWorldPort world, Runnable accepted, Logger log) {
+    C4FabricExecution(Minecraft client, IBaritone baritone, FabricWorldPort world, Runnable accepted,
+                      Logger log, LongSupplier clientTick) {
         this.client = client;
         this.baritone = baritone;
         this.world = world;
         this.accepted = accepted;
         this.log = log;
+        this.clientTick = clientTick;
     }
 
     @Override public Home safeHome() {
@@ -109,6 +116,7 @@ final class C4FabricExecution implements C4OakMission.Game {
         if (search == null) {
             search = new C4TreeSearch(home.x(), home.y(), home.z(), radius, this::scanBlock);
             selectionStarted = tick;
+            scanFirstClientTick = clientTick.getAsLong();
         }
         if (candidates == null) {
             if (tick - selectionStarted >= C4TreeSearch.TIMEOUT) {
@@ -118,8 +126,10 @@ final class C4FabricExecution implements C4OakMission.Game {
             if (!search.tick()) return phase(Phase.SELECTING_TARGET);
             candidates = search.trees();
             logScan(true);
-            if (candidates.isEmpty()) return failure(search.skipped() > 0 || search.loaded() == 0
-                    ? "NO_LOADED_TARGET" : "NO_TARGET_IN_RADIUS");
+            if (candidates.isEmpty()) {
+                logEmptyScan();
+                return failure(search.skipped() > 0 || search.loaded() == 0 ? "NO_LOADED_TARGET" : "NO_TARGET_IN_RADIUS");
+            }
         }
         while (candidateIndex < candidates.size()) {
             Tree tree = candidates.get(candidateIndex++);
@@ -152,6 +162,22 @@ final class C4FabricExecution implements C4OakMission.Game {
                 radius, search.loaded(), search.skipped(), counts.acceptedTrees(), complete, home,
                 counts.oakLogs(), counts.logComponents(), counts.rejectedTooSmall(), counts.rejectedTooLarge(),
                 counts.rejectedNoLeaves());
+    }
+
+    private void logEmptyScan() {
+        var counts = search.scanCounts();
+        var details = search.scanDetails();
+        String reason = counts.oakLogs() == 0
+                ? (search.skipped() > 0 ? "NO_OAK_LOGS_IN_LOADED_SAMPLE" : "NO_OAK_LOGS")
+                : "FILTER_REJECTED_ALL";
+        log.info("MCAICORE C4 scan_empty candidates=0 reason={} firstClientTick={} clientTick={} home={} radius={} "
+                        + "shape=SPHERE probeMin={} probeMax={} loaded={} skippedUnloaded={} oakLogs={} leafBlocks={} "
+                        + "logComponents={} rejectedTooSmall={} rejectedTooLarge={} rejectedNoLeaves={} "
+                        + "oakSamples={} leafSamples={} componentSamples={} truncated={}",
+                reason, scanFirstClientTick, clientTick.getAsLong(), home, radius, details.min(), details.max(),
+                search.loaded(), search.skipped(), counts.oakLogs(), details.leafBlocks(), counts.logComponents(),
+                counts.rejectedTooSmall(), counts.rejectedTooLarge(), counts.rejectedNoLeaves(),
+                details.oakSamples(), details.leafSamples(), details.componentSamples(), details.truncated());
     }
 
     private void logSelection(String result) {
@@ -358,11 +384,15 @@ final class C4FabricExecution implements C4OakMission.Game {
         baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, false);
     }
 
-    private C4TreeSearch.Block scanBlock(Point point) {
+    private C4TreeSearch.Block scanBlock(Point point, BiConsumer<Point, String> leafIdentity) {
         if (!loaded(point)) return C4TreeSearch.Block.UNLOADED;
         var b = client.level.getBlockState(pos(point));
         if (b.is(Blocks.OAK_LOG)) return C4TreeSearch.Block.LOG;
-        return b.is(BlockTags.LEAVES) ? C4TreeSearch.Block.LEAF : C4TreeSearch.Block.OTHER;
+        if (!b.is(BlockTags.LEAVES)) return C4TreeSearch.Block.OTHER;
+        if (leafIdentity != null) {
+            leafIdentity.accept(point, BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString());
+        }
+        return C4TreeSearch.Block.LEAF;
     }
 
     private boolean oak(Point p) { return loaded(p) && client.level.getBlockState(pos(p)).is(Blocks.OAK_LOG); }
