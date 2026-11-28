@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.UUID;
 
 import static dev.mcaicore.C4Sequence.Action.*;
@@ -246,21 +247,116 @@ final class C4SequenceTest {
         assertEquals(16, f.credit.total());
     }
 
+    @Test
+    void openTracesTheFirstRejectedBranchWithoutChangingAuthority() {
+        var f = new Fixture();
+        f.externalBusy = true;
+        f.physicalInput = true;
+        f.inputReady = false;
+        f.tick();
+        assertOpenRejected(f, "REJECTED_NOT_READY", "C4Sequence.submit", "ready(snapshot) && !paused");
+        assertEquals(0, f.physicalReads);
+        assertEquals(0, f.busyReads);
+
+        f.inputReady = true;
+        f.tick();
+        assertOpenRejected(f, "REJECTED_HUMAN_INPUT_ACTIVE", "C4Sequence.submit",
+                "!manualMovementActive && !physicalInput");
+        assertEquals(1, f.physicalReads);
+        assertEquals(0, f.busyReads);
+
+        f.physicalInput = false;
+        assertOpenRejected(f, "REJECTED_BARITONE_BUSY_EXTERNAL", "CoreEngine.openOakSequence",
+                "!externalBaritoneBusy");
+        assertEquals(2, f.physicalReads);
+        assertEquals(1, f.busyReads);
+
+        f.control.humanStop("test");
+        long epoch = f.epoch();
+        assertEquals("REJECTED_WRONG_OWNER", f.send(OPEN, epoch, "trace", "seq"));
+        assertTrue(f.openRejections.getLast().predicate().contains("hold=EMERGENCY_STOP"));
+        assertEquals(epoch, f.epoch());
+        assertFalse(f.engine.hasSequenceLease());
+    }
+
+    @Test
+    void openReportsEveryReadinessVetoAndSkipsLaterChecks() {
+        for (String failed : List.of("inWorld", "playerReady", "worldReady", "baritoneReady", "localInputReady",
+                "bootstrapReady", "proofReady", "pausedCheck")) {
+            var f = new Fixture(!failed.equals("bootstrapReady"));
+            boolean pause = failed.equals("pausedCheck") || failed.equals("localInputReady");
+            f.proofReady = !failed.equals("proofReady");
+            f.engine.refreshWorldReading(new CoreEngine.WorldTick(!failed.equals("inWorld"), pause,
+                    !failed.equals("localInputReady"), !failed.equals("playerReady"), !failed.equals("worldReady"),
+                    !failed.equals("baritoneReady"), false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+            assertOpenRejected(f, "REJECTED_NOT_READY", "C4Sequence.submit", "ready(snapshot) && !paused");
+
+            String readiness = f.openRejections.getFirst().readiness();
+            boolean reachesProof = failed.equals("proofReady") || failed.equals("pausedCheck");
+            assertTrue(readiness.contains(failed + "=" + (failed.equals("pausedCheck") ? "TRUE" : "FALSE")), readiness);
+            assertTrue(readiness.contains("inputReady=" + (reachesProof ? "TRUE" : "FALSE")), readiness);
+            assertTrue(readiness.contains("controlReady=" + (reachesProof ? "TRUE" : "NOT_EVALUATED")), readiness);
+            assertTrue(readiness.contains("pausedCheck=" + (failed.equals("pausedCheck") ? "TRUE" : "NOT_EVALUATED")), readiness);
+            assertTrue(readiness.contains("pausedSample=" + (pause ? "TRUE" : "FALSE")), readiness);
+            assertEquals(reachesProof ? 1 : 0, f.proofReads, failed);
+            assertEquals(0, f.physicalReads, failed);
+            assertEquals(0, f.busyReads, failed);
+        }
+    }
+
+
+    @Test
+    void proofSourceRecordsOnlyTheOperandsItEvaluates() {
+        var evidence = new ArrayList<String>();
+        var absent = C4Sequence.ProofSource.integrated(() -> false,
+                () -> { throw new AssertionError("capability must be short-circuited"); });
+        assertFalse(absent.ready(evidence::add));
+        assertEquals(List.of("integratedServer=FALSE trustedCapability=NOT_EVALUATED"), evidence);
+        evidence.clear();
+        var untrusted = C4Sequence.ProofSource.integrated(() -> true, () -> false);
+        assertFalse(untrusted.ready(evidence::add));
+        assertEquals(List.of("integratedServer=TRUE trustedCapability=FALSE"), evidence);
+    }
+
+
+    private static void assertOpenRejected(Fixture f,
+                                           String outcome, String branch, String predicate) {
+        f.openRejections.clear();
+        long epoch = f.epoch();
+        assertEquals(outcome, f.send(OPEN, epoch, "trace", "seq"));
+        assertEquals(1, f.openRejections.size());
+        var event = f.openRejections.getFirst();
+        assertEquals(new C4Sequence.OpenRejection(branch, predicate, "trace", epoch, outcome, event.readiness()), event);
+        assertEquals(epoch, f.epoch());
+        assertFalse(f.engine.hasSequenceLease());
+        assertNull(f.sequence.state().sequence());
+    }
+
+
     private static final class Fixture implements WorldPort, BaritonePort, C3TaskReceipts, C4OakMission.Game {
         final List<String> events = new ArrayList<>();
+        final List<C4Sequence.OpenRejection> openRejections = new ArrayList<>();
         final CoreEngine engine = new CoreEngine(this, this,
                 id -> new BlockValidationPort.Block(false, 1), CoreEngine.PLANNING_TIMEOUT, this);
         final ControlManager control = new ControlManager(engine, this);
         final C4SessionCredit credit = new C4SessionCredit();
-        final C4OakMission mission = new C4OakMission(engine, this);
+        final C4OakMission mission = new C4OakMission(engine, this, ignored -> { });
         final C4Sequence sequence = new C4Sequence(engine, mission, credit, () -> this.breakClear,
-                () -> true, () -> this.physicalInput);
-        boolean paused, complete, physicalInput;
+                this::readProof, this::readPhysicalInput);
+        boolean paused, complete, physicalInput, externalBusy;
+        int physicalReads, busyReads, proofReads;
+        boolean proofReady = true;
         boolean inputReady = true, controlReady = true, breakClear = true;
         int pendingProofs, discarded, oakCount;
         Runnable onDrain = () -> { };
 
-        Fixture() { ticks(CoreEngine.BOOTSTRAP_MIN_TICKS + 1); }
+        boolean readPhysicalInput() { physicalReads++; return physicalInput; }
+        @Override public boolean isExternalBusy() { busyReads++; return externalBusy; }
+
+        boolean readProof() { proofReads++; return proofReady; }
+
+        Fixture() { this(true); }
+        Fixture(boolean bootstrap) { ticks(bootstrap ? CoreEngine.BOOTSTRAP_MIN_TICKS + 1 : 1); }
 
         void prepare() {
             assertEquals("ACCEPTED", send(OPEN, epoch(), "open", "seq"));
@@ -271,7 +367,7 @@ final class C4SequenceTest {
 
         String send(C4Sequence.Action action, long epoch, String id, String task) {
             return control.tick(() -> sequence.submit(new C4Sequence.Request(action, "world", epoch, id, task,
-                    action == ENQUEUE ? 8 : 0)));
+                    action == ENQUEUE ? 8 : 0), openRejections::add));
         }
         long epoch() { return engine.statusSnapshot().controlEpoch(); }
         void ticks(int count) { for (int i = 0; i < count; i++) tick(); }
@@ -308,8 +404,8 @@ final class C4SequenceTest {
         @Override public int pending(CoreEngine.Token token) { return pendingProofs; }
         @Override public void discard(CoreEngine.Token token) { discarded++; }
 
-        @Override public C4OakMission.Home safeHome() { return new C4OakMission.Home("overworld", 0, 64, 0); }
-        @Override public void begin(C4OakMission.Home home, int radius, long tick) {
+        @Override public C4OakMission.Home safeHome(Consumer<String> rejection) { return new C4OakMission.Home("overworld", 0, 64, 0); }
+        @Override public void begin(C4OakMission.Home home, int radius, int discoveryLimit, long tick) {
             events.add("arm:" + engine.statusSnapshot().activeTaskId());
         }
         @Override public void miningAccepted() { }

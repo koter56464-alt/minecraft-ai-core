@@ -12,6 +12,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -50,6 +52,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
     private static volatile UUID activePlayerId;
     private static final AtomicInteger receiptCount = new AtomicInteger();
     private static long sessionGeneration = 1L;
+    private static LinkedOakBreak latestOakBreak;
+    private static final List<LinkedOakBreak> ACTIVE_OAK_BREAKS = new ArrayList<>();
 
     public record PickupProof(CoreEngine.Token taskToken, UUID playerId, UUID entityId,
                               String itemId, int quantity, int serverInventoryBefore,
@@ -59,7 +63,9 @@ public final class IntegratedServerProvenance implements ModInitializer {
                                    int serverInventoryBefore, int serverInventoryAfter,
                                    String returnItemId, int returnDelta, int returnSlot,
                                    long generation, long serverTick) { }
-    private record Spawn(UUID entityId, String itemId, int quantity) { }
+    record Spawn(UUID entityId, String itemId, int quantity) { }
+    public record OakDropLink(UUID breakId, BlockPos block, List<UUID> entities) { }
+    private record LinkedOakBreak(CoreEngine.Token token, OakDropLink drop) { }
     private static final class BreakSpan {
         final Thread serverThread = Thread.currentThread();
         final UUID breakId = UUID.randomUUID();
@@ -104,6 +110,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
         sessionGeneration++;
         LEDGER = new DropProvenanceLedger();
         ENTITY_TASK.clear();
+        latestOakBreak = null;
+        ACTIVE_OAK_BREAKS.clear();
         RECEIPTS.clear();
         CONSUMPTIONS.clear();
         receiptCount.set(0);
@@ -120,6 +128,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
         CONSUMPTIONS.clear();
         receiptCount.set(0);
         ENTITY_TASK.clear();
+        latestOakBreak = null;
+        ACTIVE_OAK_BREAKS.clear();
         armedTask = null;
         localPlayerId = null;
         activeTask = null;
@@ -135,8 +145,46 @@ public final class IntegratedServerProvenance implements ModInitializer {
 
     /** RUNNING/NONE task token, independent of whether Baritone is still mining. */
     public static synchronized void setActiveTask(CoreEngine.Token token, UUID playerId) {
+        if (!Objects.equals(activeTask, token)) {
+            latestOakBreak = null;
+            ACTIVE_OAK_BREAKS.clear();
+        }
         activeTask = token;
         activePlayerId = token == null ? null : playerId;
+    }
+
+    /** Navigation hint only. No snapshot exists until commit. A published empty list is terminal for that break. */
+    public static synchronized Optional<OakDropLink> latestOakDrop(CoreEngine.Token token) {
+        var latest = latestOakBreak;
+        if (token == null || latest == null || !token.equals(activeTask)
+                || !token.equals(latest.token())) return Optional.empty();
+        var drop = latest.drop();
+        return Optional.of(new OakDropLink(drop.breakId(), drop.block(), drop.entities().stream()
+                .filter(entity -> token.equals(ENTITY_TASK.get(entity))).toList()));
+    }
+
+    /** Navigation hint only: returns all committed task-owned oak breaks that still have live linked drop entities. */
+    public static synchronized List<OakDropLink> activeOakDrops(CoreEngine.Token token) {
+        if (token == null || !token.equals(activeTask) || ACTIVE_OAK_BREAKS.isEmpty()) return List.of();
+        List<OakDropLink> live = new ArrayList<>();
+        var it = ACTIVE_OAK_BREAKS.iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            if (!token.equals(entry.token())) {
+                it.remove();
+                continue;
+            }
+            var drop = entry.drop();
+            var remaining = drop.entities().stream()
+                    .filter(entity -> token.equals(ENTITY_TASK.get(entity)))
+                    .toList();
+            if (remaining.isEmpty()) {
+                it.remove();
+            } else {
+                live.add(new OakDropLink(drop.breakId(), drop.block(), remaining));
+            }
+        }
+        return List.copyOf(live);
     }
 
     private static BreakSpan currentBreak() {
@@ -188,28 +236,34 @@ public final class IntegratedServerProvenance implements ModInitializer {
             LOG.warn("MCAICORE integrated_break_empty_drops blockId={} breakId={}", blockId, span.breakId);
             return; // no loot or origin injection not present: no credit
         }
-        Map<String,Integer> emitted = new HashMap<>();
-        for (Spawn drop : span.drops) emitted.merge(drop.itemId(), drop.quantity(), Integer::sum);
-        // The authoritative drop bounds are exactly what this actual server
-        // evaluation emitted, thus respecting Fortune/Silk and server loot modifications.
-        Map<String,DropProvenanceLedger.Range> bounds = new HashMap<>();
-        emitted.forEach((item,count) -> bounds.put(item,new DropProvenanceLedger.Range(0,count)));
         var record = new DropProvenanceLedger.BreakRecord(span.breakId,
                 span.player.level().dimension().identifier().toString(),
                 BuiltInRegistries.BLOCK.getKey(span.brokenState.getBlock()).toString(),
                 span.toolFingerprint,
                 span.player.level().getGameTime());
+        commitObservedBreak(record, span.token, span.brokenState.is(Blocks.OAK_LOG) ? span.pos : null, span.drops);
+    }
+
+    /** All link changes and publication take place under the same monitor as latestOakDrop. */
+    static synchronized void commitObservedBreak(DropProvenanceLedger.BreakRecord record, CoreEngine.Token token,
+                                                 BlockPos oakBlock, List<Spawn> drops) {
+        Map<String,Integer> emitted = new HashMap<>();
+        for (Spawn drop : drops) emitted.merge(drop.itemId(), drop.quantity(), Integer::sum);
+        // Bounds come from the real loot evaluation, including Fortune/Silk and server loot modifications.
+        Map<String,DropProvenanceLedger.Range> bounds = new HashMap<>();
+        emitted.forEach((item,count) -> bounds.put(item,new DropProvenanceLedger.Range(0,count)));
         LEDGER.beginStagedBreak(record, ignored -> bounds);
-        List<Spawn> linkedDrops = new ArrayList<>(span.drops.size());
+        var breakId = record.breakId();
+        List<Spawn> linkedDrops = new ArrayList<>(drops.size());
         boolean committed = false;
         try {
-            for (Spawn drop : span.drops) {
-                if (LEDGER.linkDropFromAuthoritativeEvent(drop.entityId(), span.breakId, drop.itemId(), drop.quantity())) {
+            for (Spawn drop : drops) {
+                if (LEDGER.linkDropFromAuthoritativeEvent(drop.entityId(), breakId, drop.itemId(), drop.quantity())) {
                     linkedDrops.add(drop);
-                    ENTITY_TASK.put(drop.entityId(), span.token);
+                    ENTITY_TASK.put(drop.entityId(), token);
                 }
             }
-            committed = LEDGER.commitBreak(span.breakId);
+            committed = LEDGER.commitBreak(breakId);
         } finally {
             if (!committed) {
                 for (Spawn drop : linkedDrops) {
@@ -218,10 +272,17 @@ public final class IntegratedServerProvenance implements ModInitializer {
             }
         }
         if (committed) {
+            if (oakBlock != null) {
+                var oakEntities = linkedDrops.stream().filter(drop -> drop.itemId().equals("minecraft:oak_log"))
+                        .map(Spawn::entityId).toList();
+                var linked = new LinkedOakBreak(token, new OakDropLink(breakId, oakBlock, oakEntities));
+                latestOakBreak = linked;
+                if (!oakEntities.isEmpty()) ACTIVE_OAK_BREAKS.add(linked);
+            }
             for (Spawn drop : linkedDrops) {
                 LOG.info("MCAICORE integrated_block_ledger_linked entityId={} breakId={} itemId={} count={} taskId={} controlEpoch={}",
-                        drop.entityId(), span.breakId, drop.itemId(), drop.quantity(),
-                        span.token.taskId(), span.token.controlEpoch());
+                        drop.entityId(), breakId, drop.itemId(), drop.quantity(),
+                        token.taskId(), token.controlEpoch());
             }
         }
     }
@@ -237,8 +298,24 @@ public final class IntegratedServerProvenance implements ModInitializer {
             ENTITY_TASK.remove(absorbed);
             return;
         }
-        if (LEDGER.mergeDropEntities(survivor,absorbed)) ENTITY_TASK.remove(absorbed);
-        else {
+        if (LEDGER.mergeDropEntities(survivor,absorbed)) {
+            ENTITY_TASK.remove(absorbed);
+            var latest = latestOakBreak;
+            if (latest != null && latest.token().equals(a) && latest.drop().entities().contains(absorbed)) {
+                var drop = latest.drop();
+                latestOakBreak = new LinkedOakBreak(a, new OakDropLink(drop.breakId(), drop.block(), drop.entities().stream()
+                        .map(entity -> entity.equals(absorbed) ? survivor : entity).distinct().toList()));
+            }
+            for (int i = 0; i < ACTIVE_OAK_BREAKS.size(); i++) {
+                var entry = ACTIVE_OAK_BREAKS.get(i);
+                if (entry.token().equals(a) && entry.drop().entities().contains(absorbed)) {
+                    var drop = entry.drop();
+                    ACTIVE_OAK_BREAKS.set(i, new LinkedOakBreak(a, new OakDropLink(drop.breakId(), drop.block(),
+                            drop.entities().stream().map(entity -> entity.equals(absorbed) ? survivor : entity)
+                                    .distinct().toList())));
+                }
+            }
+        } else {
             ENTITY_TASK.remove(survivor);
             ENTITY_TASK.remove(absorbed);
         }

@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Isolated domain prototype. No Fabric/Baritone runtime is linked in Stage A/B. */
 public final class CoreEngine {
@@ -173,17 +174,28 @@ public final class CoreEngine {
 
     boolean hasSequenceLease() { return sequenceLease; }
 
+    WorldTick sequenceWorldReading() {
+        return externalState().world;
+    }
+
     boolean sequenceControlReady() {
         var reading = externalState().world;
         return reading.inWorld() && reading.playerReady() && reading.worldReady() && reading.baritoneReady();
     }
 
-    CommandResult openOakSequence(String session, long expectedEpoch, String command) {
-        var error = validateExternal(Command.START, session, expectedEpoch, command, false);
+    CommandResult openOakSequence(String session, long expectedEpoch, String command,
+                                  Consumer<C4Sequence.OpenRejection> trace) {
+        var error = validateExternal(Command.START, session, expectedEpoch, command, false, trace);
         if (error != null) return error;
         var state = externalState();
-        if (state.world.threatPresent()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
-        if (state.baritone.isExternalBusy()) return new CommandResult(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL, true);
+        if (state.world.threatPresent()) {
+            return traceOpenRejection(trace, "openOakSequence", "!threatPresent", command, expectedEpoch,
+                    new CommandResult(Rejection.REJECTED_NOT_READY, true));
+        }
+        if (state.baritone.isExternalBusy()) {
+            return traceOpenRejection(trace, "openOakSequence", "!externalBaritoneBusy", command, expectedEpoch,
+                    new CommandResult(Rejection.REJECTED_BARITONE_BUSY_EXTERNAL, true));
+        }
         advanceEpoch();
         sequenceLease = true;
         return CommandResult.ACCEPTED;
@@ -285,12 +297,35 @@ public final class CoreEngine {
 
     private CommandResult validateExternal(Command command, String sessionId, long controlEpoch, String commandId,
                                            boolean sequenced) {
+        return validateExternal(command, sessionId, controlEpoch, commandId, sequenced, null);
+    }
+
+    private static CommandResult traceOpenRejection(Consumer<C4Sequence.OpenRejection> trace, String branch,
+                                                    String predicate, String commandId, long epoch, CommandResult result) {
+        if (trace != null) {
+            trace.accept(new C4Sequence.OpenRejection("CoreEngine." + branch, predicate, commandId, epoch,
+                    result.rejection().name()));
+        }
+        return result;
+    }
+
+    private CommandResult validateExternal(Command command, String sessionId, long controlEpoch, String commandId,
+                                           boolean sequenced, Consumer<C4Sequence.OpenRejection> trace) {
         ExternalTaskState state = externalState();
         // Step 3 precedes every command cache check.
-        if (sessionId == null || !sessionId.equals(state.sessionId)) return rejected(Rejection.REJECTED_SESSION_MISMATCH);
-        if (controlEpoch != epoch) return rejected(Rejection.REJECTED_STALE_EPOCH);
+        if (sessionId == null || !sessionId.equals(state.sessionId)) {
+            return traceOpenRejection(trace, "validateExternal", "session matches", commandId, controlEpoch,
+                    rejected(Rejection.REJECTED_SESSION_MISMATCH));
+        }
+        if (controlEpoch != epoch) {
+            return traceOpenRejection(trace, "validateExternal", "epoch matches", commandId, controlEpoch,
+                    rejected(Rejection.REJECTED_STALE_EPOCH));
+        }
         // Step 4: only renew participates in the same-epoch replay cache.
-        if (blank(commandId)) return rejected(Rejection.REJECTED_INVALID_PARAMS);
+        if (blank(commandId)) {
+            return traceOpenRejection(trace, "validateExternal", "commandId present", commandId, controlEpoch,
+                    rejected(Rejection.REJECTED_INVALID_PARAMS));
+        }
         if (command == Command.RENEW && state.commandIds.contains(commandId)) {
             return rejected(Rejection.REJECTED_DUPLICATE_COMMAND);
         }
@@ -298,20 +333,32 @@ public final class CoreEngine {
         boolean starting = command == Command.START;
         if (sequenceLease != sequenced
                 || controlOwner() != (starting && !sequenced ? ControlOwner.NONE : ControlOwner.AGENT)) {
-            return rejected(Rejection.REJECTED_WRONG_OWNER);
+            return traceOpenRejection(trace, "validateExternal", "sequenceLease matches && expected owner", commandId, controlEpoch,
+                    rejected(Rejection.REJECTED_WRONG_OWNER));
         }
         if (starting && status == Status.BLOCKED) {
-            return rejected(Rejection.REJECTED_BLOCKED_AWAITING_RESET);
+            return traceOpenRejection(trace, "validateExternal", "status != BLOCKED", commandId, controlEpoch,
+                    rejected(Rejection.REJECTED_BLOCKED_AWAITING_RESET));
         }
         boolean allowedStatus = starting ? status == Status.IDLE || status == Status.AWAITING_EXPLICIT_COMMAND
                 : activeTaskStatus();
-        if (!allowedStatus) return new CommandResult(Rejection.REJECTED_NOT_READY, command != Command.STOP);
+        if (!allowedStatus) {
+            return traceOpenRejection(trace, "validateExternal", "startable status", commandId, controlEpoch,
+                    new CommandResult(Rejection.REJECTED_NOT_READY, command != Command.STOP));
+        }
         // Steps 7 and 8: stop remains available during pause and manual input.
         if (command != Command.STOP) {
-            if (starting && state.world.paused()) return new CommandResult(Rejection.REJECTED_PAUSED, true);
-            if (state.world.paused() || !state.inputReady()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
+            if (starting && state.world.paused()) {
+                return traceOpenRejection(trace, "validateExternal", "!paused", commandId, controlEpoch,
+                        new CommandResult(Rejection.REJECTED_PAUSED, true));
+            }
+            if (state.world.paused() || !state.inputReady()) {
+                return traceOpenRejection(trace, "validateExternal", "!paused && inputReady", commandId, controlEpoch,
+                        new CommandResult(Rejection.REJECTED_NOT_READY, true));
+            }
             if (state.world.manualMovementActive()) {
-                return new CommandResult(Rejection.REJECTED_HUMAN_INPUT_ACTIVE, starting);
+                return traceOpenRejection(trace, "validateExternal", "!manualMovementActive", commandId, controlEpoch,
+                    new CommandResult(Rejection.REJECTED_HUMAN_INPUT_ACTIVE, starting));
             }
         }
         return null;

@@ -7,12 +7,28 @@ group = project.maven_group
 
 base { archivesName = 'mcaicore' }
 
+def includeDevHarness = providers.gradleProperty('mcaicore.devHarness').map { it.toBoolean() }.getOrElse(false)
+
 loom {
     splitEnvironmentSourceSets()
+}
+
+sourceSets {
+    dev {
+        java.srcDir('src/dev/java')
+        compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
+}
+
+loom {
     mods {
         mcaicore {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
+            if (includeDevHarness) {
+                sourceSet sourceSets.dev
+            }
         }
     }
 }
@@ -25,9 +41,10 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-    // Explicit local official artifact, not a fabricated Maven coordinate.
-    // Install separately as a Fabric mod at runtime; do not bundle it.
+    // Explicit local official artifacts, not fabricated Maven coordinates.
+    // Install separately as Fabric mods at runtime; do not bundle them.
     compileOnly files('libs/baritone-api-fabric-1.20.0.jar')
+    compileOnly files('libs/mcpfabric-0.10.0+26.3.jar')
 }
 
 // Minecraft 26.3 dependency classes use Java 25 bytecode. Shared domain source
@@ -35,10 +52,17 @@ dependencies {
 // Inside the Fabric artifact, both main/server and client source sets target 25.
 tasks.named('compileJava', JavaCompile) { options.release = 25 }
 tasks.named('compileClientJava', JavaCompile) { options.release = 25 }
+tasks.named('compileDevJava', JavaCompile) { options.release = 25 }
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(25)
     withSourcesJar()
+}
+
+if (includeDevHarness) {
+    tasks.named('jar', Jar) {
+        from sourceSets.dev.output
+    }
 }
 
 processResources {
@@ -50,14 +74,16 @@ processResources {
 
 // The client diagnostics tests use the compiled client classes without launching Minecraft.
 sourceSets.test {
-    compileClasspath += sourceSets.client.output
-    runtimeClasspath += sourceSets.client.output
+    compileClasspath += sourceSets.client.output + sourceSets.dev.output
+    runtimeClasspath += sourceSets.client.output + sourceSets.dev.output
 }
 
 dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly files('libs/baritone-api-fabric-1.20.0.jar')
+    testImplementation files('libs/mcpfabric-0.10.0+26.3.jar')
 }
 
 test {

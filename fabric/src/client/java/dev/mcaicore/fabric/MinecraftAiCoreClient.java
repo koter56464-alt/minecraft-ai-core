@@ -53,6 +53,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private static java.util.function.BooleanSupplier c4OwnedBreak = () -> false;
 
     public static boolean retainC4Break() { return c4OwnedBreak.getAsBoolean(); }
+
+    static boolean shouldRetainC4Break(boolean keepingBreak, boolean sameWorldAndPlayer,
+                                       boolean windowActive, boolean backgroundAutonomy,
+                                       boolean bridgeEstopAvailable, boolean paused,
+                                       boolean guiOpen, boolean manualInput,
+                                       boolean emergencyKeyDown, boolean missionOwnsTask) {
+        boolean executionWindowAllowed = windowActive || (backgroundAutonomy && bridgeEstopAvailable);
+        return keepingBreak && sameWorldAndPlayer && executionWindowAllowed
+                && !paused && !guiOpen && !(windowActive && manualInput)
+                && !emergencyKeyDown && missionOwnsTask;
+    }
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
     private ClientLevel lastLevel;
     private final C3PlayerLife playerLife = new C3PlayerLife();
@@ -99,9 +110,21 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
     private GuardPlan previousPlan;
-    private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG);
+    private final C4Commands c4Commands = new C4Commands(this::taskSnapshot, LOG,
+            message -> sendClientChat(Minecraft.getInstance(), message));
     private final dev.mcaicore.C4SessionCredit c4Credit = new dev.mcaicore.C4SessionCredit();
     private dev.mcaicore.C4OakMission oakMission;
+    private final DevNavHarnessBridge devNavHarness = loadDevNavHarness();
+
+    private static DevNavHarnessBridge loadDevNavHarness() {
+        if (!Boolean.getBoolean("mcaicore.navHarness")) return null;
+        try {
+            return (DevNavHarnessBridge) Class.forName("dev.mcaicore.fabric.NavTestHarness")
+                    .getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return null;
+        }
+    }
 
     @Override public void onInitializeClient() {
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
@@ -129,6 +152,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         commands.register();
         c4Commands.register();
+        if (devNavHarness != null) devNavHarness.registerCommands();
         ClientPlayerBlockBreakEvents.AFTER.register((level, player, pos, state) -> {
             if (navigation != null) navigation.afterBlockBreak(level, player, pos, state);
         });
@@ -188,6 +212,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 @Override public void onSendChatMessage(ChatEvent event) {
                     onPlayerBaritoneChat(event.getMessage());
                 }
+                @Override public void onPathEvent(baritone.api.event.events.PathEvent event) {
+                    FabricBaritonePort nav = navigation;
+                    if (nav != null) nav.dispatchPathEvent(event);
+                }
             });
         }
         world = new FabricWorldPort(client, baritone, pauseProcess);
@@ -196,18 +224,34 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
         guard = new SurvivalGuard(control, world, world::readSurvival);
-        var c4Game = new C4FabricExecution(client, baritone, world, () -> onTaskAccepted(client), LOG);
-        oakMission = new dev.mcaicore.C4OakMission(engine, c4Game);
+        var c4Game = new C4FabricExecution(client, baritone, navigation, world, () -> onTaskAccepted(client),
+                engine::currentToken, LOG);
+        world.onNativeNavLifecycle(() -> {
+            c4Game.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
+            navigation.preemptNativeForGuard();
+        }, navigation::releaseGuardSettingsOwnership);
+        oakMission = new dev.mcaicore.C4OakMission(engine, c4Game, rejection -> {
+            c4Commands.noteStartRejection(rejection);
+            LOG.warn("MCAICORE C4 start_admission result=REJECTED clientTick={} {}", clientTicks, rejection);
+            sendClientChat(client, "MCAICORE C4 start rejected: " + rejection);
+        });
         c4Commands.attach(new dev.mcaicore.C4Sequence(engine, oakMission, c4Credit,
                 () -> client.gameMode != null && !c4Game.keepingBreak() && !client.gameMode.isDestroying(),
-                () -> client.getSingleplayerServer() != null
-                        && dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability),
+                dev.mcaicore.C4Sequence.ProofSource.integrated(() -> client.getSingleplayerServer() != null,
+                        () -> dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)),
                 () -> client.isWindowActive() && world.isC4ManualInput()));
         navigation.onPrototypeCancel(c4Game::stop);
-        c4OwnedBreak = () -> c4Game.keepingBreak() && client.level == lastLevel && client.player == receiptPlayer
-                && client.isWindowActive() && !client.isPaused() && !world.isGuiOpen()
-                && !world.isC4ManualInput() && !InputConstants.isKeyDown(InputConstants.KEY_F8)
-                && oakMission.owns(engine.statusSnapshot());
+        c4OwnedBreak = () -> shouldRetainC4Break(
+                c4Game.keepingBreak(),
+                client.level == lastLevel && client.player == receiptPlayer,
+                client.isWindowActive(),
+                C4InputReadiness.isBackgroundAutonomyEnabled(),
+                c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null),
+                client.isPaused(),
+                world.isGuiOpen(),
+                world.isC4ManualInput(),
+                InputConstants.isKeyDown(InputConstants.KEY_F8),
+                oakMission.owns(engine.statusSnapshot()));
         attribution = new InventoryProvenanceGate(engine, world);
         observedDrops = new ClientDropObserver();
         previousPlan = null;
@@ -215,6 +259,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         previousEpoch = -1;
         previousOwner = null;
         previousHold = null;
+        if (devNavHarness != null) {
+            devNavHarness.onNewSession(client, engine, control, c4Game, oakMission, c4Commands);
+        }
     }
 
     private C3TaskReceipts taskReceipts(Minecraft client) {
@@ -312,6 +359,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void disconnectTask() {
         control.runLocked(() -> {
+            if (devNavHarness != null) devNavHarness.onDisconnect();
             c4Commands.invalidate(oakMission, "DISCONNECTED");
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
@@ -342,6 +390,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE -> {
                 commands.invalidatePending(t.epochAfter(), t.kind().name());
                 c4Commands.invalidate(oakMission, t.kind().name());
+                if (devNavHarness != null) devNavHarness.onControlRevoked(t.kind().name());
                 c4Commands.observeSequence();
             }
             default -> { }
@@ -402,11 +451,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean startPressed = consumeAll(startKey);
         boolean manualMovementDown = client.isWindowActive()
                 && (oakMission.active() || c4Commands.sequenceReserved()
+                        || (devNavHarness != null && devNavHarness.isActive())
                         ? world.isC4ManualInput() : world.isManualMovementTakeover());
         boolean keyObserved = stopPressed || clearPressed || setHomePressed || returnPressed || startPressed
                 || (manualMovementDown && !manualMovementWasDown);
         manualMovementWasDown = manualMovementDown;
-        boolean inputReady = client.isWindowActive() && !world.isGuiOpen();
+        boolean bridgeEstopAvailable = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
+        boolean backgroundAutonomy = C4InputReadiness.isBackgroundAutonomyEnabled();
+        var input = C4InputReadiness.sample(clientTicks, client.isWindowActive(),
+                backgroundAutonomy, bridgeEstopAvailable, () -> client.gui != null,
+                () -> client.gui.screen() != null, () -> client.gui.overlay() != null);
+        boolean inputReady = input.autonomousReady();
         boolean paused = client.isPaused();
         boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();
         boolean dimensionChanged = client.level != lastLevel;
@@ -419,18 +474,26 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean firstInputObserved = keyObserved && firstInputTick < 0;
         if (firstInputObserved) firstInputTick = clientTicks;
         if (keyObserved) lastKeyEventTick = clientTicks;
-        // Human priority: F8 STOP > F9 release > physical takeover > other keys.
+        // Human priority: F8 STOP > BRIDGE_ESTOP > F9 release > physical takeover > other keys.
         // All of them are evaluated BEFORE the Guard/engine tick of this frame.
+        boolean bridgeStopApplied = c4Commands.applyEmergencyStops(
+                control, oakMission, world::isBaritoneDriving, world::stopAllMovement, this::logTransition);
         if (stopPressed) stopFromClient("LOCAL_F8");
-        else if (clearPressed) logTransition(control.humanRelease("LOCAL_F9"));
-        else {
+        else if (C4Commands.shouldReleaseLocalF9(stopPressed, bridgeStopApplied, clearPressed)) logTransition(control.humanRelease("LOCAL_F9"));
+        else if (!bridgeStopApplied) {
             if (manualMovementDown && control.owner() == ControlManager.Authority.AGENT) {
                 logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
             }
             if (control.hold() != ControlManager.HumanHold.EMERGENCY_STOP) {
                 if (setHomePressed) {
-                    if (world.setHomeFromLocalUser()) LOG.info("MCAICORE local_home_recorded");
-                    else LOG.warn("MCAICORE local_home_rejected");
+                    var rejectedReason = new String[1];
+                    if (world.setHomeFromLocalUser(reason -> rejectedReason[0] = reason)) {
+                        LOG.info("MCAICORE local_home_recorded");
+                    } else {
+                        String reason = rejectedReason[0] != null ? rejectedReason[0] : "UNSAFE_HOME";
+                        LOG.warn("MCAICORE local_home_rejected reason={}", reason);
+                        sendClientChat(client, "MCAICORE HOME rejected: " + reason);
+                    }
                 }
                 if (returnPressed) world.requestLocalReturnHome();
             }
@@ -463,17 +526,23 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             return;
         }
         if (startPressed) {
-            if (!stopPressed && !clearPressed) {
+            if (!stopPressed && !bridgeStopApplied && !clearPressed) {
                 commands.hotkey(engine, () -> onTaskAccepted(client));
             } else {
-                commands.suppressedHotkey(engine.statusSnapshot(), stopPressed ? "LOCAL_F8_PRIORITY" : "LOCAL_F9_PRIORITY");
+                commands.suppressedHotkey(engine.statusSnapshot(),
+                        stopPressed ? "LOCAL_F8_PRIORITY"
+                                : bridgeStopApplied ? "BRIDGE_ESTOP_PRIORITY" : "LOCAL_F9_PRIORITY");
             }
         }
         commands.tick(engine, () -> onTaskAccepted(client));
         updateProvenance(client);
         tickExternalTask();
         try {
-            c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null);
+            c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null, input);
+            if (devNavHarness != null) {
+                devNavHarness.onTick(engine.statusSnapshot().activeWorldTick(), engine.statusSnapshot(),
+                        client.getSingleplayerServer() != null, paused);
+            }
         } catch (RuntimeException ex) {
             stopFromClient("C4_ACTUATOR_CONTAINMENT");
             LOG.error("MCAICORE C4 actuator failed", ex);
@@ -505,7 +574,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             long inputLatencyTicks = firstInputTick < 0 || worldJoinTick < 0 ? -1 : firstInputTick - worldJoinTick;
             boolean baritoneActive = world.isBaritoneDriving();
             boolean agentTaskActive = controlSnapshot.agentLease() != null;
-            boolean humanOverrideAvailable = inputReady && control.isHumanOverrideAvailable(baritoneActive);
+            boolean humanOverrideAvailable = input.humanInputReady() && control.isHumanOverrideAvailable(baritoneActive);
             LOG.info("MCAICORE control_diag owner={} status={} guardMode={} guardReason={} guardTick={} controlEpoch={} "
                             + "threatPresent={} humanInputActive={} inputReady={} inputLatencyTicks={} humanOverrideAvailable={} "
                             + "baritoneActive={} agentTaskActive={} worldJoinTick={} firstInputTick={} "
@@ -539,7 +608,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void tickExternalTask() {
         var task = engine.statusSnapshot();
-        if (task.activeTaskId() == null || task.paused() || oakMission.owns(task)) return;
+        if (task.activeTaskId() == null || task.paused() || oakMission.owns(task)
+                || (devNavHarness != null && devNavHarness.isActive())) return;
         String item = engine.report().targetItem();
         boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
         var sample = navigation.sample(task, item, world.inventoryCount(item), pendingReceipt);
@@ -730,6 +800,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 LOG.info("MCAICORE integrated_consumption item={} slot={} attribution={}",
                         p.itemId(), p.slot(), result);
             }
+        }
+    }
+
+    private static void sendClientChat(Minecraft client, String message) {
+        if (client != null && client.player != null) {
+            client.player.sendSystemMessage(net.minecraft.network.chat.Component.literal(message));
         }
     }
 

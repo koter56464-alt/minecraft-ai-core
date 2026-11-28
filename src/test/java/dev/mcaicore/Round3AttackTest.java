@@ -60,9 +60,12 @@ class Round3AttackTest {
         assertEquals(new AirEscapePlanner.Cell(4, 40, 0), result.target());
     }
     @Test void safeAnchorRejectsNearbyHostileAndCliff() {
-        assertFalse(SafeAnchorPolicy.acceptable(anchor(true, false), 0, 64, 0));
-        assertFalse(SafeAnchorPolicy.acceptable(anchor(false, true), 0, 64, 0));
-        assertTrue(SafeAnchorPolicy.acceptable(anchor(false, false), 0, 64, 0));
+        assertFalse(SafeAnchorPolicy.acceptable(anchor(true, true), 0, 64, 0,
+                failed -> assertEquals("HOSTILE_MOB_NEARBY", failed)));
+        assertFalse(SafeAnchorPolicy.acceptable(anchor(false, true), 0, 64, 0,
+                failed -> assertEquals("UNSAFE_LEDGE", failed)));
+        assertTrue(SafeAnchorPolicy.acceptable(anchor(false, false), 0, 64, 0,
+                failed -> fail("Unexpected HOME rejection: " + failed)));
     }
     @Test void softPauseUnpauseSoftPauseKeepsTaskBudgetFrozen() {
         SimWorld w = new SimWorld();
@@ -122,10 +125,10 @@ class Round3AttackTest {
         return new SafeAnchorPolicy.Probe() {
             public boolean loaded(int x,int y,int z){return true;}
             public boolean solidFloor(int x,int y,int z){return true;}
-            public boolean clearFeetAndHead(int x,int y,int z){return true;}
-            public boolean hazardousFluidWithin(int x,int y,int z,int r){return false;}
+            public String feetAndHeadFailure(int x,int y,int z){return null;}
+            public String fluidFailure(int x,int y,int z,int r){return null;}
             public boolean hostileMobWithin(int x,int y,int z,int r){return mobs;}
-            public boolean nearbyLedge(int x,int y,int z,int r,int d){return ledge;}
+            public String ledgeFailure(int x,int y,int z,int r,int d){return ledge ? "UNSAFE_LEDGE" : null;}
         };
     }
     private static final class SimWorld implements GuardPort {

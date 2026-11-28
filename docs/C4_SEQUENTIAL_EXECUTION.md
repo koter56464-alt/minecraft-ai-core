@@ -12,7 +12,7 @@
 | --- | --- |
 | sequence-status | Сессия, текущая эпоха, очередь, состояние агрегата и последний результат команды. |
 | sequence open SESSION EPOCH COMMAND_ID SEQUENCE_ID | Получить аренду C4. Получение меняет эпоху. Перед постановкой задач прочитать sequence-status. |
-| sequence enqueue SESSION EPOCH COMMAND_ID TASK_ID RADIUS | Поставить существующую локально планируемую oak-миссию в FIFO. Радиус 1–64. |
+| sequence enqueue SESSION EPOCH COMMAND_ID TASK_ID RADIUS | Поставить существующую локально планируемую oak-миссию в FIFO. Фиксированный радиус 1–16. |
 | sequence run SESSION EPOCH COMMAND_ID SEQUENCE_ID | Запечатать подготовленную очередь и разрешить исполнение. |
 | sequence stop SESSION EPOCH COMMAND_ID SEQUENCE_ID | Остановить текущую задачу, отозвать аренду и очистить очередь. |
 | sequence-history INDEX | Терминальная запись задачи по индексу с нуля. |

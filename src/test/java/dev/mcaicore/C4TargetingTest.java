@@ -2,6 +2,8 @@ package dev.mcaicore;
 
 import dev.mcaicore.C4SegmentedRoute.Point;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +11,66 @@ import static dev.mcaicore.C4TreeSearch.Block.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class C4TargetingTest {
+    @Test
+    void discoveryWidensOnlyUntilItFindsAnOakComponent() {
+        assertEquals(List.of(8), discoveryStages(4));
+        assertEquals(List.of(8, 12), discoveryStages(10));
+        assertEquals(List.of(8, 12, 16), discoveryStages(14));
+    }
+
+    @Test
+    void discoveryStopsAtSixteenWithNoOakOrOakOutsideTheLimit() {
+        assertEquals(List.of(8, 12, 16), discoveryStages(null));
+        assertEquals(List.of(8, 12, 16), discoveryStages(17));
+        assertEquals(16, C4OakDiscovery.nextRadius(16, 64));
+        assertEquals(8, C4OakDiscovery.nextRadius(8, C4OakDiscovery.limit(8, false)));
+    }
+
+    @Test
+    void discoveryCanWidenAfterTheOnlyCandidateIsExcludedAsUnreachable() {
+        C4TreeSearch.Tree unreachable = scanWithTwoTrees(12).getFirst();
+        assertEquals(10, unreachable.anchor().x());
+        int wider = C4OakDiscovery.nextRadius(12, C4OakDiscovery.limit(8, true));
+        assertEquals(16, wider);
+        assertEquals(List.of(14), scanWithTwoTrees(wider).stream()
+                .filter(tree -> !tree.anchor().equals(unreachable.anchor()))
+                .map(tree -> tree.anchor().x())
+                .toList());
+        assertEquals(12, C4OakDiscovery.nextRadius(12, 12));
+    }
+
+    private static List<C4TreeSearch.Tree> scanWithTwoTrees(int radius) {
+        var scan = new C4TreeSearch(.5, 64, .5, radius, p -> {
+            if ((p.x() != 10 && p.x() != 14) || p.z() != 0) return OTHER;
+            if (p.y() == 67) return LEAF;
+            return p.y() >= 64 && p.y() < 67 ? LOG : OTHER;
+        });
+        while (!scan.tick()) { }
+        return scan.trees();
+    }
+
+    private static List<Integer> discoveryStages(Integer treeX) {
+        var stages = new ArrayList<Integer>();
+        int radius = 8;
+        int limit = C4OakDiscovery.limit(radius, true);
+        while (true) {
+            stages.add(radius);
+            int stageRadius = radius;
+            var scan = new C4TreeSearch(.5, 64, .5, radius, p -> {
+                int dy = p.y() - 64;
+                assertTrue(p.x() * p.x() + dy * dy + p.z() * p.z() <= stageRadius * stageRadius);
+                if (treeX == null || p.x() != treeX || p.z() != 0) return OTHER;
+                if (dy == 3) return LEAF;
+                return dy >= 0 && dy < 3 ? LOG : OTHER;
+            });
+            while (!scan.tick()) { }
+            if (!scan.trees().isEmpty()) return stages;
+            int next = C4OakDiscovery.nextRadius(radius, limit);
+            if (next == radius) return stages;
+            radius = next;
+        }
+    }
+
     @Test
     void sortsConnectedOakWithinSphereAndSkipsUnloadedAndOutsideCells() {
         var blocks = new HashMap<Point, C4TreeSearch.Block>();

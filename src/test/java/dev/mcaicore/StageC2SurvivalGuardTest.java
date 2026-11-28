@@ -152,6 +152,22 @@ final class StageC2SurvivalGuardTest {
     }
 
     @Test
+    void lowHealthStillAcquiresGuardWhenLocalInputIsUnavailable() {
+        var sim = new Sim(true);
+        sim.engine.observeWorldTick("guard-test", new CoreEngine.WorldTick(true, false, false,
+                true, true, true, false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+        assertFalse(sim.engine.statusSnapshot().inputReady());
+        sim.health = 5;
+
+        var result = sim.tick();
+        assertTrue(result.threatPresent());
+        assertEquals("LOW_HEALTH", result.plan().reason());
+        assertEquals(GuardPlan.Action.RETREAT, result.plan().action());
+        assertEquals(ControlManager.TransitionKind.GUARD_ACQUIRE, result.transition().kind());
+        assertEquals(1, sim.rescueSteps);
+    }
+
+    @Test
     void starvingWithoutFoodHaltsAndToolProtectionIsLowerPriority() {
         var sim = new Sim();
         sim.criticalTool = true;
@@ -209,10 +225,10 @@ final class StageC2SurvivalGuardTest {
         assertEquals(100, rejected.get());
     }
 
-    private static final class Sim implements GuardPort {
-        final CoreEngine engine = new CoreEngine(this);
-        final ControlManager control = new ControlManager(engine, this);
-        final SurvivalGuard guard = new SurvivalGuard(control, this, this::reading);
+    private static final class Sim implements GuardPort, BaritonePort {
+        final CoreEngine engine;
+        final ControlManager control;
+        final SurvivalGuard guard;
         boolean lava, burning, submerged, criticalTool, route, routeAtFirstRescueStep;
         boolean anchor = true;
         boolean hasFood;
@@ -220,6 +236,15 @@ final class StageC2SurvivalGuardTest {
         float health = 20;
         int reads, planChanges, rescueSteps, airSteps, replans;
         GuardPlan plan = GuardPlan.SAFE;
+
+        Sim() { this(false); }
+
+        Sim(boolean externalTasks) {
+            engine = externalTasks ? new CoreEngine(this, this, id -> new BlockValidationPort.Block(false, 2))
+                    : new CoreEngine(this);
+            control = new ControlManager(engine, this);
+            guard = new SurvivalGuard(control, this, this::reading);
+        }
 
         ControlManager.Lease start() {
             var result = control.acquireMining("minecraft:diamond", 2, 40);
@@ -252,6 +277,8 @@ final class StageC2SurvivalGuardTest {
         @Override public void pauseTaskMovement() { }
         @Override public void resumeOrReplanTaskMovement() { replans++; route = true; }
         @Override public void stopAllMovement() { route = false; plan = GuardPlan.SAFE; }
+        @Override public void startMine(String targetBlockId, int maxRadius) { route = true; }
+        @Override public void cancelBaritoneRoute() { route = false; }
         @Override public void performGuardStep() {
             if (rescueSteps++ == 0) routeAtFirstRescueStep = route;
             if (plan.action() == GuardPlan.Action.SEEK_AIR) {

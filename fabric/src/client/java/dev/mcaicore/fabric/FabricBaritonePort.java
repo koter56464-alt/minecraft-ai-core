@@ -1,12 +1,16 @@
 package dev.mcaicore.fabric;
 
+import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.event.events.PathEvent;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.path.IPathExecutor;
 import dev.mcaicore.BaritonePort;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.StatusSnapshot;
 import dev.mcaicore.TaskOutcome;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -24,31 +28,124 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** Client-thread adapter. The domain owns task lifetime and all terminal decisions. */
-final class FabricBaritonePort implements BaritonePort {
+final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.Port {
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
     record Failure(TaskOutcome outcome, String reason) { }
     record Sample(CoreEngine.ProgressSample progress, CoreEngine.DropObservation drops, Failure failure) { }
 
     private final Minecraft client;
     private final IBaritone baritone;
+    private final BooleanSupplier clientThreadCheck;
+    private BaritoneSettingsScope settingsScope;
     private Block target;
     private BlockPos origin;
     private BlockPos attackedBlock;
     private int radius;
     private int brokenTargetBlocks;
     private boolean issued;
+    private boolean nativeIssued;
     private boolean radiusViolation;
     private Goal retiredGoal;
     private IPathExecutor checkedPath;
     private IPathExecutor checkedNext;
     private Runnable stopPrototype = () -> { };
+    private Consumer<PathEvent> pathEventListener = event -> { };
 
     FabricBaritonePort(Minecraft client, IBaritone baritone) {
-        this.client = client;
-        this.baritone = baritone;
+        this(client, baritone, null, () -> client == null || client.isSameThread());
     }
 
-    void onPrototypeCancel(Runnable stop) { stopPrototype = stop; }
+    FabricBaritonePort(Minecraft client, IBaritone baritone, BaritoneSettingsScope settingsScope,
+                       BooleanSupplier clientThreadCheck) {
+        this.client = client;
+        this.baritone = baritone;
+        this.settingsScope = settingsScope;
+        this.clientThreadCheck = clientThreadCheck != null ? clientThreadCheck
+                : () -> client == null || client.isSameThread();
+    }
+
+    void onPrototypeCancel(Runnable stop) { stopPrototype = stop != null ? stop : () -> { }; }
+    void onNativePathEvent(Consumer<PathEvent> listener) {
+        pathEventListener = listener != null ? listener : event -> { };
+    }
+    void dispatchPathEvent(PathEvent event) { pathEventListener.accept(event); }
+
+    private BaritoneSettingsScope scope() {
+        if (settingsScope == null) {
+            settingsScope = new BaritoneSettingsScope(
+                    new BaritoneSettingsScope.BaritoneSettingsAccess(BaritoneAPI.getSettings()));
+        }
+        return settingsScope;
+    }
+
+    void preemptNativeForGuard() {
+        if (nativeIssued) {
+            cancelNativeGoal(true, "GUARD_PREEMPT");
+        }
+        if (settingsScope != null) {
+            settingsScope.preemptForGuard();
+        }
+    }
+
+    void releaseGuardSettingsOwnership() {
+        if (settingsScope != null) {
+            settingsScope.releaseGuard();
+        }
+    }
+
+    @Override public boolean isClientThread() { return clientThreadCheck.getAsBoolean(); }
+
+    @Override public boolean acquireNativeSettings() {
+        if (!isClientThread()) {
+            throw new IllegalStateException("Baritone settings mutation must run on the client thread");
+        }
+        return scope().acquireForC4Native();
+    }
+
+    @Override public void restoreNativeSettings() {
+        if (settingsScope != null) {
+            settingsScope.restoreIfOwnedByC4();
+        }
+    }
+
+    @Override public void startNativeGoal(Goal goal) {
+        if (!isClientThread()) {
+            throw new IllegalStateException("Baritone goal mutation must run on the client thread");
+        }
+        retiredGoal = null;
+        nativeIssued = true;
+        baritone.getCustomGoalProcess().setGoalAndPath(goal);
+    }
+
+    @Override public void cancelNativeGoal(boolean hard, String reason) {
+        if (!isClientThread()) {
+            throw new IllegalStateException("Baritone cancellation must run on the client thread");
+        }
+        var pathing = baritone.getPathingBehavior();
+        var ownedGoal = nativeIssued ? pathing.getGoal() : null;
+        nativeIssued = false;
+        try {
+            baritone.getCustomGoalProcess().onLostControl();
+            if (hard) {
+                if (!pathing.cancelEverything()) pathing.forceCancel();
+            } else {
+                pathing.cancelEverything();
+            }
+            if (ownedGoal != null && ownedGoal == pathing.getGoal()) retiredGoal = ownedGoal;
+        } finally {
+            baritone.getInputOverrideHandler().clearAllKeys();
+            if (settingsScope != null) settingsScope.restoreIfOwnedByC4();
+        }
+        LOG.info("MCAICORE N2 native_route_cancelled hard={} reason={} baritone={}",
+                hard, reason, status(false));
+    }
+
+    @Override public Goal activeGoal() { return baritone.getPathingBehavior().getGoal(); }
+    @Override public boolean isPathing() { return baritone.getPathingBehavior().isPathing(); }
+    @Override public boolean isCalcInProgress() { return baritone.getPathingBehavior().getInProgress().isPresent(); }
+    @Override public boolean isCustomGoalActive() { return baritone.getCustomGoalProcess().isActive(); }
+    @Override public IPathExecutor currentPath() { return baritone.getPathingBehavior().getCurrent(); }
+    @Override public IPathExecutor nextPath() { return baritone.getPathingBehavior().getNext(); }
 
     @Override public void startMine(String targetBlockId, int maxRadius) {
         retiredGoal = null;
@@ -68,8 +165,9 @@ final class FabricBaritonePort implements BaritonePort {
 
     @Override public void cancelBaritoneRoute() {
         var pathing = baritone.getPathingBehavior();
-        var ownedGoal = issued ? pathing.getGoal() : null;
+        var ownedGoal = (issued || nativeIssued) ? pathing.getGoal() : null;
         issued = false;
+        nativeIssued = false;
         try {
             stopPrototype.run();
             baritone.getMineProcess().cancel();
@@ -78,6 +176,7 @@ final class FabricBaritonePort implements BaritonePort {
             if (ownedGoal != null && ownedGoal == pathing.getGoal()) retiredGoal = ownedGoal;
         } finally {
             baritone.getInputOverrideHandler().clearAllKeys();
+            if (settingsScope != null) settingsScope.restoreIfOwnedByC4();
         }
         LOG.info("MCAICORE route_cancelled reason=c3_task_route baritone={} mining={}",
                 status(false), baritone.getMineProcess().isActive());
@@ -117,7 +216,7 @@ final class FabricBaritonePort implements BaritonePort {
         return new StatusSnapshot.BaritoneStatus(baritone.getMineProcess().isActive()
                 || baritone.getCustomGoalProcess().isActive()
                 || (pathing.getGoal() != null && (pathing.isPathing() || pathing.getInProgress().isPresent())),
-                pathing.isPathing(), issued || guardIssued);
+                pathing.isPathing(), issued || nativeIssued || guardIssued);
     }
 
     Sample sample(StatusSnapshot task, String targetItem, int count, boolean pendingReceipt) {

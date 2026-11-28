@@ -2,6 +2,7 @@ package dev.mcaicore;
 
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /** C4 owns one renewable external task from accepted START through the HOME terminal. */
@@ -24,15 +25,17 @@ public final class C4OakMission {
     public record Step(Phase phase, String reason) { }
 
     public interface Game {
-        Home safeHome();
-        void begin(Home home, int radius, long tick);
+        Home safeHome(Consumer<String> rejection);
+        void begin(Home home, int radius, int discoveryLimit, long tick);
         void miningAccepted();
         Step tick(Phase phase, long tick, int confirmed);
+        default void pause() { stop(); }
         void stop();
     }
 
     private final CoreEngine engine;
     private final Game game;
+    private final Consumer<String> startRejection;
     private Phase phase = Phase.IDLE;
     private Home home;
     private String session;
@@ -46,9 +49,10 @@ public final class C4OakMission {
     private int planNumber;
     private LongSupplier sessionCredit;
 
-    public C4OakMission(CoreEngine engine, Game game) {
+    public C4OakMission(CoreEngine engine, Game game, Consumer<String> startRejection) {
         this.engine = Objects.requireNonNull(engine);
         this.game = Objects.requireNonNull(game);
+        this.startRejection = Objects.requireNonNull(startRejection);
     }
 
     public State state() { return new State(phase, home, confirmed, planNumber, ticket, reason); }
@@ -78,19 +82,41 @@ public final class C4OakMission {
 
     private boolean start(String requestedSession, long requestedEpoch, String nextTask, String command,
                           boolean externalPlanner, int radius, LongSupplier creditSinceArm) {
-        if (active()) return false;
-        var snapshot = engine.statusSnapshot();
-        if (!snapshot.inputReady() || snapshot.paused() || snapshot.threatPresent() || snapshot.manualMovementActive()
-                || requestedEpoch != snapshot.controlEpoch() || !Objects.equals(requestedSession, snapshot.sessionId())) {
+        if (active()) {
+            startRejection.accept("check=MISSION reason=MISSION_ACTIVE phase=" + phase);
             return false;
         }
-        Home candidate = game.safeHome();
+        var snapshot = engine.statusSnapshot();
+        String failed = null;
+        if (!snapshot.inputReady()) failed = "INPUT_NOT_READY";
+        else if (snapshot.paused()) failed = "PAUSED";
+        else if (snapshot.threatPresent()) failed = "THREAT_PRESENT";
+        else if (snapshot.manualMovementActive()) failed = "HUMAN_INPUT_ACTIVE";
+        else if (requestedEpoch != snapshot.controlEpoch()) failed = "STALE_EPOCH";
+        else if (!Objects.equals(requestedSession, snapshot.sessionId())) failed = "SESSION_MISMATCH";
+        if (failed != null) {
+            startRejection.accept("check=MISSION reason=" + failed + " inputReady=" + snapshot.inputReady()
+                    + " paused=" + snapshot.paused() + " threatPresent=" + snapshot.threatPresent()
+                    + " manualMovementActive=" + snapshot.manualMovementActive()
+                    + " activeWorldTick=" + snapshot.activeWorldTick()
+                    + " requestedEpoch=" + requestedEpoch + " epoch=" + snapshot.controlEpoch());
+            return false;
+        }
+        Home candidate = game.safeHome(startRejection);
         if (candidate == null) return false;
+        if (radius > C4OakDiscovery.MAX_RADIUS) {
+            startRejection.accept("check=MISSION reason=RADIUS_RANGE radius=" + radius);
+            return false;
+        }
+        int discoveryLimit = C4OakDiscovery.limit(radius, !externalPlanner && creditSinceArm == null);
         var result = creditSinceArm == null
-                ? engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, radius)
+                ? engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask, REQUIRED, discoveryLimit)
                 : engine.startSequencedOakTask(requestedSession, requestedEpoch, command, nextTask, radius,
                         () -> creditSinceArm.getAsLong() >= REQUIRED);
-        if (!result.accepted()) return false;
+        if (!result.accepted()) {
+            startRejection.accept("check=ENGINE reason=" + result.rejection() + " retryable=" + result.retryable());
+            return false;
+        }
         sessionCredit = creditSinceArm;
         home = candidate;
         session = requestedSession;
@@ -103,17 +129,20 @@ public final class C4OakMission {
         planNumber = 1;
         phase = externalPlanner ? Phase.PLANNING : Phase.SELECTING_TARGET;
         ticket = externalPlanner ? UUID.randomUUID().toString() : null;
-        game.begin(home, radius, snapshot.activeWorldTick());
+        game.begin(home, radius, discoveryLimit, snapshot.activeWorldTick());
         game.miningAccepted();
         return true;
     }
 
     public void cancel(String why) {
         if (!active()) return;
-        game.stop();
-        phase = Phase.CANCELLED;
-        reason = why;
-        ticket = null;
+        try {
+            game.stop();
+        } finally {
+            phase = Phase.CANCELLED;
+            reason = why;
+            ticket = null;
+        }
     }
 
     public void tick(String replyTicket, Plan reply) {
@@ -125,7 +154,7 @@ public final class C4OakMission {
         }
         long now = snapshot.activeWorldTick();
         if (snapshot.paused()) {
-            game.stop();
+            game.pause();
             return;
         }
         if (snapshot.leaseExpiresInTicks() <= 0) {
@@ -177,8 +206,11 @@ public final class C4OakMission {
     }
 
     private void end(Phase terminal, String why, TaskOutcome outcome) {
-        game.stop();
-        engine.finishExternalTask(task, epoch, outcome, why);
+        try {
+            game.stop();
+        } finally {
+            engine.finishExternalTask(task, epoch, outcome, why);
+        }
         var settled = engine.statusSnapshot();
         if (task.equals(settled.lastTaskId())) confirmed = settled.lastTaskConfirmedDelta();
         boolean downgraded = terminal == Phase.SUCCEEDED && settled.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED;

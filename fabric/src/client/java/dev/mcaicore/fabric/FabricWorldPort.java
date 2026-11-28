@@ -18,20 +18,25 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Client-thread-only Stage B world adapter. Concrete Minecraft/Baritone API calls
@@ -67,11 +72,18 @@ public final class FabricWorldPort implements GuardPort {
     private String lastDiagnosticLine = "";
     private BlockPos home;
     private BlockPos safeAnchor;
+    private Runnable onPreemptNativeNav = () -> { };
+    private Runnable onGuardReleased = () -> { };
 
     public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
         this.client = client;
         this.baritone = baritone;
         this.pause = pause;
+    }
+
+    void onNativeNavLifecycle(Runnable preemptNativeNav, Runnable guardReleased) {
+        this.onPreemptNativeNav = preemptNativeNav != null ? preemptNativeNav : () -> { };
+        this.onGuardReleased = guardReleased != null ? guardReleased : () -> { };
     }
 
     /** Called on disconnect and every level transition, even when reusing CoreEngine. */
@@ -113,14 +125,58 @@ public final class FabricWorldPort implements GuardPort {
 
     /** Called ONLY by local UI/key handler. Not exposed on the AI bridge. */
     public boolean setHomeFromLocalUser() {
-        if (client.player == null || client.level == null) return false;
+        return setHomeFromLocalUser(null);
+    }
+
+    /** Called ONLY by local UI/key handler. Not exposed on the AI bridge. */
+    public boolean setHomeFromLocalUser(Consumer<String> rejection) {
+        if (client.player == null || client.level == null) {
+            if (rejection != null) rejection.accept("LEVEL_OR_PLAYER_MISSING");
+            return false;
+        }
         BlockPos candidate = client.player.blockPosition();
-        if (!isSafeAnchor(candidate)) {
-            LOG.warn("MCAICORE home_rejected unsafe_location={}", candidate);
+        String groundFailure = validateHomeGround(candidate, client.player.onGround());
+        if (groundFailure != null) {
+            LOG.warn("MCAICORE home_rejected reason={} location={}", groundFailure, candidate);
+            if (rejection != null) rejection.accept(groundFailure);
+            return false;
+        }
+        if (!isSafeAnchor(candidate, reason -> {
+            LOG.warn("MCAICORE home_rejected reason={} location={}", reason, candidate);
+            if (rejection != null) rejection.accept(reason);
+        })) {
             return false;
         }
         home = candidate.immutable();
         return true;
+    }
+
+    static String validateHomeGround(boolean onGround, boolean loaded, boolean floorAir,
+                                     boolean floorCollisionSolid, boolean floorFaceSturdy,
+                                     boolean floorFluidEmpty, boolean floorLeaf, boolean floorHazardous) {
+        if (!onGround) return "NOT_ON_GROUND";
+        if (!loaded) return "HOME_CHUNK_UNLOADED";
+        if (floorAir || !floorCollisionSolid) return "NO_FLOOR_COLLISION";
+        if (floorLeaf) return "LEAF_GROUND";
+        if (!floorFluidEmpty || floorHazardous || !floorFaceSturdy) return "UNSUPPORTED_GROUND";
+        return null;
+    }
+
+    String validateHomeGround(BlockPos origin, boolean onGround) {
+        if (client.level == null || client.player == null) return "LEVEL_OR_PLAYER_MISSING";
+        BlockPos floor = origin.below();
+        boolean loaded = isChunkLoaded(origin) && isChunkLoaded(floor);
+        if (!loaded) return validateHomeGround(onGround, false, false, false, false, false, false, false);
+        var state = client.level.getBlockState(floor);
+        return validateHomeGround(
+                onGround,
+                true,
+                state.isAir(),
+                !state.getCollisionShape(client.level, floor).isEmpty(),
+                state.isFaceSturdy(client.level, floor, Direction.UP),
+                state.getFluidState().isEmpty(),
+                state.is(BlockTags.LEAVES),
+                state.is(Blocks.MAGMA_BLOCK));
     }
     public void requestLocalReturnHome() {
         // A local F10 while already at the home position is not a new request.
@@ -158,7 +214,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private boolean isAtVerifiedHome() {
-        return home != null && client.player != null && isSafeAnchor(home)
+        return home != null && client.player != null && isSafeAnchor(home, null)
                 && home.distSqr(client.player.blockPosition()) <= 9;
     }
 
@@ -217,9 +273,9 @@ public final class FabricWorldPort implements GuardPort {
         }
         // Revalidate any remembered anchor before using it: terrain, fluids and
         // hostile mobs can change after the original observation.
-        if (safeAnchor != null && !isSafeAnchor(safeAnchor)) safeAnchor = null;
+        if (safeAnchor != null && !isSafeAnchor(safeAnchor, null)) safeAnchor = null;
         if (!lavaNear && player.onGround() && player.getAirSupply() > 180
-                && isSafeAnchor(pos)) safeAnchor = pos.immutable();
+                && isSafeAnchor(pos, null)) safeAnchor = pos.immutable();
         int rawAir = player.getAirSupply();
         int rawMaxAir = player.getMaxAirSupply();
         int rawFood = player.getFoodData().getFoodLevel();
@@ -239,7 +295,7 @@ public final class FabricWorldPort implements GuardPort {
             eatTimedOut = false;
         }
         boolean hasFood = !eatTimedOut && FabricAdapterPolicy.hasHotbarFood(hotbarFoodMask(player.getInventory()));
-        boolean verifiedHome = home != null && isSafeAnchor(home);
+        boolean verifiedHome = home != null && isSafeAnchor(home, null);
         boolean atHome = verifiedHome && home.distSqr(pos) <= 9;
         int air = FabricAdapterPolicy.sanitizeAir(rawAir);
         int maxAir = FabricAdapterPolicy.sanitizeMaxAir(rawMaxAir);
@@ -274,7 +330,11 @@ public final class FabricWorldPort implements GuardPort {
 
     private boolean reachedGuardRouteDestination() {
         return client.player != null && guardRouteDestination != null
-                && guardRouteDestination.distSqr(client.player.blockPosition()) <= 9;
+                && withinGuardArrivalRadius(client.player.blockPosition(), guardRouteDestination);
+    }
+
+    private static boolean withinGuardArrivalRadius(BlockPos position, BlockPos destination) {
+        return destination.distSqr(position) <= 9;
     }
 
     @Override public void setGuardPlan(GuardPlan next) {
@@ -283,7 +343,7 @@ public final class FabricWorldPort implements GuardPort {
         // from the current plan; never decide based on reason strings.
         completeLocalReturnIfAtHome();
         if (retreatRouteActive && (guardRouteDestination == null
-                || !isSafeAnchor(guardRouteDestination))) {
+                || !isSafeAnchor(guardRouteDestination, null))) {
             alertNoSafeRoute("retreat destination no longer safe");
         }
         if (next.action() != GuardPlan.Action.SEEK_AIR) {
@@ -298,7 +358,7 @@ public final class FabricWorldPort implements GuardPort {
         boolean keepRetreat = !survivalGuard && GuardRoutePolicy.preserveActiveRetreat(
                 retreatRouteActive, next, guardRouteIssued,
                 reachedGuardRouteDestination(),
-                guardRouteDestination != null && isSafeAnchor(guardRouteDestination));
+                guardRouteDestination != null && isSafeAnchor(guardRouteDestination, null));
         boolean keepRescue = !survivalGuard && !safetyRestored && GuardRoutePolicy.preserveActiveRescue(
                 rescueRouteActive, next, guardRouteIssued, reachedGuardRouteDestination());
         if (!keepRetreat && !keepRescue && (plan.action() != next.action()
@@ -334,6 +394,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void stopTaskMovement() {
+        onPreemptNativeNav.run();
         releaseSwimUpOverride();
         pause.setPaused(false);
         releaseFoodUseKey();
@@ -349,6 +410,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void resumeOrReplanTaskMovement() {
+        onGuardReleased.run();
         releaseSwimUpOverride();
         releaseFoodUseKey();
         pause.setPaused(false);
@@ -375,6 +437,7 @@ public final class FabricWorldPort implements GuardPort {
         try {
             try {
                 try {
+                    onPreemptNativeNav.run();
                     releaseSwimUpOverride();
                 } finally {
                     releaseFoodUseKey();
@@ -387,6 +450,7 @@ public final class FabricWorldPort implements GuardPort {
                 }
             }
         } finally {
+            onGuardReleased.run();
             resetStoppedMovement();
         }
     }
@@ -408,7 +472,9 @@ public final class FabricWorldPort implements GuardPort {
     @Override public void performGuardStep() {
         if (client.player == null || client.level == null) return;
         if (retreatRouteActive && guardRouteIssued) {
-            if (reachedGuardRouteDestination()) {
+            if (guardRouteDestination == null || !isSafeAnchor(guardRouteDestination, null)) {
+                alertNoSafeRoute("retreat destination no longer safe");
+            } else if (reachedGuardRouteDestination()) {
                 // Reaching a verified anchor, not an intermediate SAFE sensor,
                 // finishes retreat. This also covers IDLE Guard rescues.
                 cancelBaritoneRoute("retreat_destination_reached");
@@ -417,8 +483,6 @@ public final class FabricWorldPort implements GuardPort {
                 retreatRecoveryPending = false;
                 guardRouteDestination = null;
                 plan = GuardPlan.SAFE;
-            } else if (guardRouteDestination == null || !isSafeAnchor(guardRouteDestination)) {
-                alertNoSafeRoute("retreat destination no longer safe");
             }
         }
         if (retreatRecoveryPending && !guardRouteIssued
@@ -426,7 +490,7 @@ public final class FabricWorldPort implements GuardPort {
             // A previously safe anchor was revoked mid-route. A new verified
             // destination can be attempted on subsequent ticks, never the old
             // cancelled goal without revalidation.
-            BlockPos preferred = verifiedRetreatAnchor();
+            BlockPos preferred = verifiedRetreatAnchor(false);
             if (preferred != null) requestGuardRoute(preferred);
             else alertNoSafeRoute("no verified retreat destination for retry");
         }
@@ -445,13 +509,16 @@ public final class FabricWorldPort implements GuardPort {
             }
             case EAT_FOOD -> attemptEatFromHotbar();
             case RETREAT_TO_SAFE_ANCHOR, ESCAPE_LAVA, RETREAT -> {
-                if (plan.mode() == GuardMode.ACTIVE && airSearchFailed) break;
-                BlockPos preferred = verifiedRetreatAnchor();
+                boolean activeSurvivalGuard = plan.mode() == GuardMode.ACTIVE;
+                if (guardRouteIssued || (activeSurvivalGuard && airSearchFailed)) break;
+                BlockPos preferred = verifiedRetreatAnchor(activeSurvivalGuard);
                 if (preferred != null) requestGuardRoute(preferred);
-                else alertNoSafeRoute("no verified safe retreat anchor");
+                else alertNoSafeRoute(activeSurvivalGuard
+                        ? "no verified retreat anchor outside arrival radius: " + plan.reason()
+                        : "no verified safe retreat anchor");
             }
             case RETURN_HOME -> {
-                if (home != null && isSafeAnchor(home)) {
+                if (home != null && isSafeAnchor(home, null)) {
                     if (home.distSqr(client.player.blockPosition()) <= 9) returnRequested = false;
                     else requestGuardRoute(home);
                 } else alertNoSafeRoute("home is absent or unsafe");
@@ -522,9 +589,17 @@ public final class FabricWorldPort implements GuardPort {
         }
     }
 
-    private BlockPos verifiedRetreatAnchor() {
-        if (home != null && isSafeAnchor(home)) return home;
-        if (safeAnchor != null && isSafeAnchor(safeAnchor)) return safeAnchor;
+    private BlockPos verifiedRetreatAnchor(boolean requireMovement) {
+        return selectRetreatAnchor(client.player.blockPosition(), home, safeAnchor,
+                requireMovement, p -> isSafeAnchor(p, null));
+    }
+
+    static BlockPos selectRetreatAnchor(BlockPos position, BlockPos home, BlockPos remembered,
+                                        boolean requireMovement, Predicate<BlockPos> safe) {
+        if (home != null && (!requireMovement || !withinGuardArrivalRadius(position, home))
+                && safe.test(home)) return home;
+        if (remembered != null && (!requireMovement || !withinGuardArrivalRadius(position, remembered))
+                && safe.test(remembered)) return remembered;
         return null;
     }
 
@@ -669,8 +744,25 @@ public final class FabricWorldPort implements GuardPort {
                 SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
     }
 
-    boolean isSafeAnchor(BlockPos origin) {
-        if (client.level == null || client.player == null) return false;
+    private boolean isClearAnchorSpace(BlockPos pos) {
+        var state = client.level.getBlockState(pos);
+        return isClearAnchorSpace(
+                state.getFluidState().isEmpty(),
+                state.getCollisionShape(client.level, pos).isEmpty(),
+                state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE)
+                        || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.SWEET_BERRY_BUSH)
+                        || state.is(Blocks.WITHER_ROSE));
+    }
+
+    static boolean isClearAnchorSpace(boolean fluidEmpty, boolean collisionEmpty, boolean hazardousBlock) {
+        return fluidEmpty && collisionEmpty && !hazardousBlock;
+    }
+
+    boolean isSafeAnchor(BlockPos origin, Consumer<String> rejection) {
+        if (client.level == null || client.player == null) {
+            if (rejection != null) rejection.accept("LEVEL_OR_PLAYER_MISSING");
+            return false;
+        }
         return SafeAnchorPolicy.acceptable(new SafeAnchorPolicy.Probe() {
             @Override public boolean loaded(int x, int y, int z) {
                 return isChunkLoaded(new BlockPos(x, y, z));
@@ -679,43 +771,43 @@ public final class FabricWorldPort implements GuardPort {
                 BlockPos p = new BlockPos(x, y, z);
                 return !client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty();
             }
-            @Override public boolean clearFeetAndHead(int x, int y, int z) {
+            @Override public String feetAndHeadFailure(int x, int y, int z) {
                 BlockPos p = new BlockPos(x, y, z);
-                return client.level.getBlockState(p).isAir()
-                        && client.level.getBlockState(p.above()).isAir();
+                if (!isClearAnchorSpace(p)) return "FEET_OCCUPIED";
+                return isClearAnchorSpace(p.above()) ? null : "HEAD_OCCUPIED";
             }
-            @Override public boolean hazardousFluidWithin(int x, int y, int z, int radius) {
+            @Override public String fluidFailure(int x, int y, int z, int radius) {
                 for (int dx=-radius; dx<=radius; dx++)
                     for (int dy=-1; dy<=1; dy++)
                         for (int dz=-radius; dz<=radius; dz++) {
                             BlockPos p = new BlockPos(x+dx, y+dy, z+dz);
-                            if (!isChunkLoaded(p)) return true;
-                            if (client.level.getFluidState(p).is(FluidTags.LAVA)) return true;
+                            if (!isChunkLoaded(p)) return "UNLOADED_FLUID_PROBE";
+                            if (client.level.getFluidState(p).is(FluidTags.LAVA)) return "LAVA_NEARBY";
                         }
-                return false;
+                return null;
             }
             @Override public boolean hostileMobWithin(int x, int y, int z, int radius) {
                 AABB area = new AABB(x-radius,y-radius,z-radius,x+radius+1,y+radius+1,z+radius+1);
                 return !client.level.getEntitiesOfClass(Entity.class, area, e -> e instanceof Enemy).isEmpty();
             }
-            @Override public boolean nearbyLedge(int x, int y, int z, int radius, int maxDrop) {
+            @Override public String ledgeFailure(int x, int y, int z, int radius, int maxDrop) {
                 for (int dx=-radius; dx<=radius; dx++)
                     for (int dz=-radius; dz<=radius; dz++) {
                         BlockPos edge = new BlockPos(x+dx,y-1,z+dz);
                         boolean hasFloor = false;
                         for (int drop=0; drop<maxDrop; drop++) {
                             BlockPos p = edge.below(drop);
-                            if (!isChunkLoaded(p)) return true;
+                            if (!isChunkLoaded(p)) return "UNLOADED_SUPPORT_PROBE";
                             if (!client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty()) {
                                 hasFloor = true;
                                 break;
                             }
                         }
-                        if (!hasFloor) return true;
+                        if (!hasFloor) return "UNSAFE_LEDGE";
                     }
-                return false;
+                return null;
             }
-        }, origin.getX(), origin.getY(), origin.getZ());
+        }, origin.getX(), origin.getY(), origin.getZ(), rejection);
     }
 
     private static boolean[] hotbarFoodMask(net.minecraft.world.entity.player.Inventory inventory) {
@@ -776,18 +868,27 @@ public final class FabricWorldPort implements GuardPort {
         return client.gui != null && (client.gui.screen() != null || client.gui.overlay() != null);
     }
 
+    static boolean isManualInputActive(boolean windowActive, boolean guiOpen, boolean physicalInputDown) {
+        return windowActive && !guiOpen && physicalInputDown;
+    }
+
+    private boolean isWindowActive() {
+        return client != null && client.isWindowActive();
+    }
+
     /**
-     * Stage C1 human-takeover sensor: physical movement bindings are held while no
-     * screen/overlay consumes them. Reads physical key state, never Baritone's
-     * forced inputs, so the Guard's own swim-up override cannot trigger it.
+     * Stage C1 human-takeover sensor: physical movement bindings are held while the
+     * Minecraft window is active and no screen/overlay consumes them. Reads physical key
+     * state, never Baritone's forced inputs, so the Guard's own swim-up override cannot trigger it.
      */
     public boolean isManualMovementTakeover() {
-        return !isGuiOpen() && isManualOverridePressed();
+        return isManualInputActive(isWindowActive(), isGuiOpen(), isManualOverridePressed());
     }
 
     boolean isC4ManualInput() {
-        return isManualMovementTakeover() || !isGuiOpen()
-                && (isPhysicalKeyDown(client.options.keyAttack) || isPhysicalKeyDown(client.options.keyUse));
+        return isManualMovementTakeover() || isManualInputActive(isWindowActive(), isGuiOpen(),
+                client != null && client.options != null
+                        && (isPhysicalKeyDown(client.options.keyAttack) || isPhysicalKeyDown(client.options.keyUse)));
     }
 
     /** Stage C1: Baritone is actually moving the player (path or task process). Query only. */
@@ -805,7 +906,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private boolean isManualOverridePressed() {
-        if (client == null || client.options == null) return false;
+        if (client == null || !isWindowActive() || client.options == null) return false;
         return isPhysicalKeyDown(client.options.keyJump)
                 || isPhysicalKeyDown(client.options.keyUp)
                 || isPhysicalKeyDown(client.options.keyDown)

@@ -1,0 +1,457 @@
+package dev.mcaicore.fabric;
+
+import baritone.api.event.events.PathEvent;
+import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.pathing.goals.GoalComposite;
+import baritone.api.pathing.path.IPathExecutor;
+import dev.mcaicore.C4SegmentedRoute;
+import dev.mcaicore.C4SegmentedRoute.Point;
+import dev.mcaicore.CoreEngine;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
+import org.slf4j.Logger;
+
+/**
+ * Isolated N2 prototype delegating complete C4 navigation legs to native Baritone
+ * via {@link FabricBaritonePort} and public {@code baritone.api} contracts.
+ *
+ * <p>Disabled by default; opt in with {@code -Dmcaicore.nativeNav=true}.
+ *
+ * <p>All mutations execute on the Minecraft client thread. Baritone {@link PathEvent}
+ * callbacks are treated as strictly advisory; arrival, safety bounds, and task/epoch
+ * fencing are verified independently on every client tick.
+ */
+final class NativeBaritoneNavigator {
+    static final String NATIVE_NAV_PROPERTY = "mcaicore.nativeNav";
+
+    /** Documented bounded settling thresholds for independent arrival verification. */
+    static final double SETTLE_MAX_HORIZONTAL_SPEED = 0.05;
+    static final int SETTLE_REQUIRED_TICKS = 2;
+    static final int SETTLE_TIMEOUT_TICKS = 20;
+
+    enum Result { MOVING, REACHED, FAILED }
+
+    enum InputOwner { NONE, BARITONE_NATIVE }
+
+    record LegIdentity(String taskId, long controlEpoch, long legId, Goal goal, String purpose, long startTick) { }
+
+    record PlayerState(Point blockPos, double x, double y, double z,
+                       double velX, double velY, double velZ, boolean onGround) {
+        double horizontalSpeed() { return Math.hypot(velX, velZ); }
+    }
+
+    /** World and policy queries supplied by the caller on the client thread. */
+    interface WorldAccess {
+        PlayerState player();
+        boolean isChunkLoaded(BlockPos pos);
+        boolean isStandable(Point pos);
+        boolean isWithinTravelBounds(BlockPos pos);
+        boolean isProtected(BlockPos pos);
+    }
+
+    /** Minimal Baritone leg operations backed by {@link FabricBaritonePort}. */
+    interface Port {
+        boolean isClientThread();
+        boolean acquireNativeSettings();
+        void restoreNativeSettings();
+        void startNativeGoal(Goal goal);
+        void cancelNativeGoal(boolean hard, String reason);
+        Goal activeGoal();
+        boolean isPathing();
+        boolean isCalcInProgress();
+        boolean isCustomGoalActive();
+        IPathExecutor currentPath();
+        IPathExecutor nextPath();
+    }
+
+    static boolean isEnabled() {
+        return Boolean.getBoolean(NATIVE_NAV_PROPERTY);
+    }
+
+    private final Port port;
+    private final WorldAccess world;
+    private final Supplier<CoreEngine.Token> tokenSupplier;
+    private final Runnable beforeBaritoneEntry;
+    private final Logger log;
+
+    private long nextLegId = 1;
+    private LegIdentity activeLeg;
+    private List<Point> activeGoalPoints = List.of();
+    private Predicate<Point> activeTarget;
+    private InputOwner inputOwner = InputOwner.NONE;
+    private long planningStartTick;
+    private long lastProgressTick;
+    private double bestDistance;
+    private double lastX, lastY, lastZ;
+    private boolean hasLastPos;
+    private boolean settling;
+    private long settleStartTick;
+    private int settledTicks;
+    private int planningLimit = C4SegmentedRoute.PLANNING_TIMEOUT;
+    private String lastFailure;
+    private IPathExecutor checkedCurrent;
+    private IPathExecutor checkedNext;
+
+    // Advisory-only callback latches; never directly mutate mission state.
+    private boolean advisoryCalcFailed;
+    private boolean advisoryCanceled;
+    private PathEvent lastAdvisoryEvent;
+
+    NativeBaritoneNavigator(Port port, WorldAccess world, Supplier<CoreEngine.Token> tokenSupplier,
+                            Runnable beforeBaritoneEntry, Logger log) {
+        this.port = Objects.requireNonNull(port, "port");
+        this.world = Objects.requireNonNull(world, "world");
+        this.tokenSupplier = Objects.requireNonNull(tokenSupplier, "tokenSupplier");
+        this.beforeBaritoneEntry = Objects.requireNonNull(beforeBaritoneEntry, "beforeBaritoneEntry");
+        this.log = Objects.requireNonNull(log, "log");
+    }
+
+    boolean isActive() { return activeLeg != null; }
+    InputOwner inputOwner() { return inputOwner; }
+    LegIdentity activeLeg() { return activeLeg; }
+    String lastFailure() { return lastFailure; }
+    PathEvent lastAdvisoryEvent() { return lastAdvisoryEvent; }
+
+    /**
+     * Advisory Baritone callback. Rejects uncorrelated or stale events unless they match
+     * the currently active leg's exact {@link Goal} instance and live task/epoch token.
+     */
+    void onPathEvent(PathEvent event) {
+        if (event == null || activeLeg == null) return;
+        if (!port.isClientThread()) return;
+        if (!isTokenValid(activeLeg)) return;
+        Goal currentGoal = port.activeGoal();
+        if (currentGoal != activeLeg.goal()) return;
+        lastAdvisoryEvent = event;
+        if (event == PathEvent.CALC_FAILED || event == PathEvent.NEXT_CALC_FAILED) {
+            advisoryCalcFailed = true;
+        } else if (event == PathEvent.CANCELED) {
+            advisoryCanceled = true;
+        }
+    }
+
+    /**
+     * Begins a complete native Baritone navigation leg to one or more candidate goal cells.
+     * Pre-validates thread, token, travel bounds, protected cells, and loaded chunks before
+     * mutating Baritone settings or issuing {@code setGoalAndPath}.
+     */
+    boolean startLeg(String purpose, List<Point> candidateGoals, Predicate<Point> targetPredicate,
+                     long tick, int planningLimitTicks) {
+        requireClientThread();
+        lastFailure = null;
+        if (activeLeg != null) {
+            cancelSafe("REPLACED_BY_NEW_LEG");
+        }
+        CoreEngine.Token tok = tokenSupplier.get();
+        if (tok == null || tok.taskId() == null) {
+            lastFailure = "NO_ACTIVE_TOKEN";
+            return false;
+        }
+        if (candidateGoals == null || candidateGoals.isEmpty()) {
+            lastFailure = "NO_CANDIDATE_GOALS";
+            return false;
+        }
+        PlayerState player = world.player();
+        if (player == null) {
+            lastFailure = "NO_PLAYER";
+            return false;
+        }
+        BlockPos playerBlock = toBlockPos(player.blockPos());
+        if (!world.isChunkLoaded(playerBlock)) {
+            lastFailure = "PLAYER_CHUNK_UNLOADED";
+            return false;
+        }
+        if (!world.isWithinTravelBounds(playerBlock)) {
+            lastFailure = "PLAYER_OUTSIDE_TRAVEL_BOUNDS";
+            return false;
+        }
+        if (world.isProtected(playerBlock)) {
+            lastFailure = "PLAYER_IN_PROTECTED_AREA";
+            return false;
+        }
+
+        List<Goal> validGoals = new ArrayList<>();
+        List<Point> validPoints = new ArrayList<>();
+        boolean sawProtected = false;
+        boolean sawOutOfBounds = false;
+        boolean sawUnloaded = false;
+        for (Point p : candidateGoals) {
+            BlockPos bp = toBlockPos(p);
+            if (!world.isChunkLoaded(bp)) { sawUnloaded = true; continue; }
+            if (!world.isWithinTravelBounds(bp)) { sawOutOfBounds = true; continue; }
+            if (world.isProtected(bp)) { sawProtected = true; continue; }
+            if (!world.isStandable(p)) continue;
+            validGoals.add(new GoalBlock(bp));
+            validPoints.add(p);
+        }
+        if (validGoals.isEmpty()) {
+            if (sawProtected) lastFailure = "GOAL_IN_PROTECTED_AREA";
+            else if (sawOutOfBounds) lastFailure = "GOAL_OUTSIDE_TRAVEL_BOUNDS";
+            else if (sawUnloaded) lastFailure = "GOAL_CHUNK_UNLOADED";
+            else lastFailure = "NO_SAFE_GOAL";
+            return false;
+        }
+
+        Goal goal = validGoals.size() == 1
+                ? validGoals.getFirst()
+                : new GoalComposite(validGoals.toArray(Goal[]::new));
+
+        // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
+        beforeBaritoneEntry.run();
+        if (!port.acquireNativeSettings()) {
+            lastFailure = "SETTINGS_OWNED_BY_GUARD";
+            return false;
+        }
+
+        long legId = nextLegId++;
+        LegIdentity identity = new LegIdentity(tok.taskId().toString(), tok.controlEpoch(), legId, goal, purpose, tick);
+        try {
+            inputOwner = InputOwner.BARITONE_NATIVE;
+            activeLeg = identity;
+            activeGoalPoints = List.copyOf(validPoints);
+            activeTarget = Objects.requireNonNull(targetPredicate, "targetPredicate");
+            planningStartTick = tick;
+            lastProgressTick = tick;
+            bestDistance = Double.POSITIVE_INFINITY;
+            lastX = player.x();
+            lastY = player.y();
+            lastZ = player.z();
+            hasLastPos = true;
+            settling = false;
+            settleStartTick = -1;
+            settledTicks = 0;
+            planningLimit = Math.max(1, planningLimitTicks);
+            checkedCurrent = null;
+            checkedNext = null;
+            advisoryCalcFailed = false;
+            advisoryCanceled = false;
+            lastAdvisoryEvent = null;
+
+            port.startNativeGoal(goal);
+            log.info("MCAICORE N2 leg_started purpose={} legId={} taskId={} epoch={} goals={}",
+                    purpose, legId, identity.taskId(), identity.controlEpoch(), validGoals.size());
+            return true;
+        } catch (RuntimeException ex) {
+            clearStateAndCancel(true, "START_EXCEPTION");
+            lastFailure = "START_EXCEPTION";
+            throw ex;
+        }
+    }
+
+    /**
+     * Advances the active native leg on the client tick. Never writes movement inputs
+     * or rotates the player; verifies fencing, safety bounds, and independent arrival.
+     */
+    Result tick(long tick) {
+        requireClientThread();
+        if (activeLeg == null) {
+            lastFailure = "NO_ACTIVE_LEG";
+            return Result.FAILED;
+        }
+        // 1. Fence by task, lease, and epoch identity.
+        if (!isTokenValid(activeLeg)) {
+            return failHard("TOKEN_OR_EPOCH_INVALIDATED");
+        }
+        PlayerState player = world.player();
+        if (player == null) {
+            return failHard("NO_PLAYER");
+        }
+
+        // 2. Enforce loaded chunk, travel bounds, and protected world on live player position.
+        BlockPos playerBlock = toBlockPos(player.blockPos());
+        if (!world.isChunkLoaded(playerBlock)) {
+            return failHard("CHUNK_UNLOADED");
+        }
+        if (!world.isWithinTravelBounds(playerBlock)) {
+            return failHard("TRAVEL_BOUND_EXCEEDED");
+        }
+        if (world.isProtected(playerBlock)) {
+            return failHard("PROTECTED_AREA_VIOLATION");
+        }
+
+        // 3. Enforce bounds/protection/chunk residency on Baritone's current and next planned paths.
+        IPathExecutor current = port.currentPath();
+        IPathExecutor next = port.nextPath();
+        String pathViolation = inspectPath(current, checkedCurrent);
+        if (pathViolation == null) pathViolation = inspectPath(next, checkedNext);
+        if (pathViolation != null) {
+            return failHard(pathViolation);
+        }
+        checkedCurrent = current;
+        checkedNext = next;
+
+        // 4. Independent arrival verification (never trust AT_GOAL alone).
+        boolean predicateSatisfied = world.isStandable(player.blockPos()) && activeTarget.test(player.blockPos());
+        if (predicateSatisfied) {
+            if (!settling) {
+                settling = true;
+                settleStartTick = tick;
+                settledTicks = 0;
+                // Routine transition: safe cancel Baritone so movement settles before handoff.
+                port.cancelNativeGoal(false, "ARRIVAL_SETTLE");
+            }
+            boolean quiet = !port.isPathing() && !port.isCalcInProgress() && !port.isCustomGoalActive();
+            boolean settledNow = player.onGround() && quiet
+                    && player.horizontalSpeed() <= SETTLE_MAX_HORIZONTAL_SPEED;
+            if (settledNow) {
+                settledTicks++;
+                if (settledTicks >= SETTLE_REQUIRED_TICKS) {
+                    LegIdentity done = activeLeg;
+                    clearStateAndCancel(false, "ARRIVED_VERIFIED");
+                    log.info("MCAICORE N2 leg_reached purpose={} legId={} pos={} settledTicks={}",
+                            done.purpose(), done.legId(), player.blockPos(), SETTLE_REQUIRED_TICKS);
+                    return Result.REACHED;
+                }
+            } else {
+                settledTicks = 0;
+                if (tick - settleStartTick >= SETTLE_TIMEOUT_TICKS) {
+                    return failHard("ARRIVAL_SETTLE_TIMEOUT");
+                }
+            }
+            return Result.MOVING;
+        } else if (settling) {
+            // Drifted off target while settling; fail closed rather than silently handing off.
+            return failHard("DRIFTED_DURING_SETTLE");
+        }
+
+        // 5. Verify Baritone is still driving our exact goal.
+        Goal activeGoal = port.activeGoal();
+        boolean pathing = port.isPathing();
+        boolean calculating = port.isCalcInProgress();
+        boolean goalActive = port.isCustomGoalActive();
+        if (activeGoal != activeLeg.goal() && (pathing || goalActive)) {
+            return failHard("FOREIGN_GOAL_DETECTED");
+        }
+        if (advisoryCalcFailed && !pathing && !calculating) {
+            return failSafe("CALC_FAILED");
+        }
+        if (advisoryCanceled && !pathing && !calculating && !goalActive) {
+            return failSafe("BARITONE_CANCELED");
+        }
+        if (!pathing && !calculating && !goalActive) {
+            // Baritone stopped (including AT_GOAL) without satisfying our independent predicate.
+            return failSafe("STOPPED_WITHOUT_VERIFIED_ARRIVAL");
+        }
+
+        // 6. Planning and progress watchdogs.
+        if (!pathing && calculating) {
+            if (tick - planningStartTick >= planningLimit) {
+                return failSafe("PLANNING_TIMEOUT");
+            }
+            return Result.MOVING;
+        }
+
+        // Track movement progress while pathing using Euclidean distance to nearest goal cell
+        // (avoids static BaritoneAPI/Minecraft registry initialization during heuristic queries).
+        double moved = hasLastPos
+                ? Math.sqrt(sq(player.x() - lastX) + sq(player.y() - lastY) + sq(player.z() - lastZ))
+                : 0.0;
+        double goalDist = nearestGoalDistance(player);
+        if (goalDist + 0.04 < bestDistance || moved >= 0.08) {
+            bestDistance = Math.min(bestDistance, goalDist);
+            lastProgressTick = tick;
+            lastX = player.x();
+            lastY = player.y();
+            lastZ = player.z();
+            hasLastPos = true;
+        }
+        if (tick - lastProgressTick >= CoreEngine.STUCK_TIMEOUT) {
+            return failSafe("STALLED");
+        }
+        return Result.MOVING;
+    }
+
+    /** Routine goal transition cancellation (safe cancel where supported). */
+    void cancelSafe(String reason) {
+        requireClientThread();
+        clearStateAndCancel(false, reason);
+    }
+
+    /** Immediate cancellation for HUMAN takeover, F8, Guard preemption, or disconnect. */
+    void cancelHard(String reason) {
+        requireClientThread();
+        clearStateAndCancel(true, reason);
+    }
+
+    private Result failSafe(String reason) {
+        lastFailure = reason;
+        clearStateAndCancel(false, reason);
+        return Result.FAILED;
+    }
+
+    private Result failHard(String reason) {
+        lastFailure = reason;
+        clearStateAndCancel(true, reason);
+        return Result.FAILED;
+    }
+
+    private void clearStateAndCancel(boolean hard, String reason) {
+        boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
+        activeLeg = null;
+        activeGoalPoints = List.of();
+        activeTarget = null;
+        inputOwner = InputOwner.NONE;
+        settling = false;
+        settledTicks = 0;
+        checkedCurrent = null;
+        checkedNext = null;
+        advisoryCalcFailed = false;
+        advisoryCanceled = false;
+        lastAdvisoryEvent = null;
+        try {
+            if (hadLeg) {
+                port.cancelNativeGoal(hard, reason);
+            }
+        } finally {
+            port.restoreNativeSettings();
+        }
+    }
+
+    private boolean isTokenValid(LegIdentity leg) {
+        CoreEngine.Token current = tokenSupplier.get();
+        return current != null && current.taskId() != null
+                && leg.taskId().equals(current.taskId().toString())
+                && leg.controlEpoch() == current.controlEpoch();
+    }
+
+    private String inspectPath(IPathExecutor executor, IPathExecutor alreadyChecked) {
+        if (executor == null || executor == alreadyChecked) return null;
+        var path = executor.getPath();
+        if (path == null) return null;
+        for (BlockPos raw : path.positions()) {
+            // Normalize BetterBlockPos (custom hashCode in Baritone) to standard BlockPos.
+            BlockPos pos = new BlockPos(raw.getX(), raw.getY(), raw.getZ());
+            if (!world.isChunkLoaded(pos)) return "PATH_CHUNK_UNLOADED";
+            if (!world.isWithinTravelBounds(pos)) return "PATH_OUTSIDE_TRAVEL_BOUNDS";
+            if (world.isProtected(pos)) return "PATH_IN_PROTECTED_AREA";
+        }
+        return null;
+    }
+
+    private void requireClientThread() {
+        if (!port.isClientThread()) {
+            throw new IllegalStateException("NativeBaritoneNavigator must run on the Minecraft client thread");
+        }
+    }
+
+    private double nearestGoalDistance(PlayerState player) {
+        double best = Double.POSITIVE_INFINITY;
+        for (Point g : activeGoalPoints) {
+            double d = Math.sqrt(sq(g.x() + 0.5 - player.x()) + sq(g.y() - player.y()) + sq(g.z() + 0.5 - player.z()));
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    private static BlockPos toBlockPos(Point p) {
+        return new BlockPos(p.x(), p.y(), p.z());
+    }
+
+    private static double sq(double v) { return v * v; }
+}

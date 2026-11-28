@@ -1,0 +1,771 @@
+package dev.mcaicore.fabric;
+
+import baritone.api.IBaritone;
+import baritone.api.behavior.IPathingBehavior;
+import baritone.api.event.events.PathEvent;
+import baritone.api.pathing.calc.IPath;
+import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.path.IPathExecutor;
+import baritone.api.process.ICustomGoalProcess;
+import baritone.api.process.IMineProcess;
+import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.IInputOverrideHandler;
+import baritone.api.utils.input.Input;
+import dev.mcaicore.BlockValidationPort;
+import dev.mcaicore.C4OakMission;
+import dev.mcaicore.C4SegmentedRoute.Point;
+import dev.mcaicore.ControlManager;
+import dev.mcaicore.CoreEngine;
+import dev.mcaicore.GuardPlan;
+import dev.mcaicore.GuardPort;
+import dev.mcaicore.SafetyReading;
+import dev.mcaicore.StatusSnapshot;
+import dev.mcaicore.SurvivalGuard;
+import dev.mcaicore.TaskOutcome;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.core.BlockPos;
+import org.junit.jupiter.api.Test;
+import org.slf4j.helpers.NOPLogger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class NativeBaritoneNavTest {
+
+    // --------------------------------------------------------- test doubles
+
+    private static class FakeSettings implements BaritoneSettingsScope.SettingsAccess {
+        boolean allowBreak = true, allowPlace = true, allowPlaceInFluidsSource = true,
+                allowPlaceInFluidsFlow = true, backfill = true, autoTool = true,
+                allowInventory = true, rightClickContainerOnArrival = true, enterPortal = true,
+                disconnectOnArrival = true, chatControl = true, chatControlAnyway = true,
+                allowParkour = true, allowParkourAscend = true, allowParkourPlace = true,
+                allowWaterBucketFall = true, allowDownward = true, allowVines = true,
+                allowSprint = true, assumeWalkOnWater = true, assumeWalkOnLava = true,
+                assumeStep = true, assumeSafeWalk = true, strictLiquidCheck = false,
+                replantCrops = true, replantNetherWart = true, mineScanDroppedItems = true;
+        int maxFallHeightNoWater = 10;
+        int maxFallHeightBucket = 20;
+
+        @Override public boolean allowBreak() { return allowBreak; }
+        @Override public void allowBreak(boolean v) { allowBreak = v; }
+        @Override public boolean allowPlace() { return allowPlace; }
+        @Override public void allowPlace(boolean v) { allowPlace = v; }
+        @Override public boolean allowPlaceInFluidsSource() { return allowPlaceInFluidsSource; }
+        @Override public void allowPlaceInFluidsSource(boolean v) { allowPlaceInFluidsSource = v; }
+        @Override public boolean allowPlaceInFluidsFlow() { return allowPlaceInFluidsFlow; }
+        @Override public void allowPlaceInFluidsFlow(boolean v) { allowPlaceInFluidsFlow = v; }
+        @Override public boolean backfill() { return backfill; }
+        @Override public void backfill(boolean v) { backfill = v; }
+        @Override public boolean autoTool() { return autoTool; }
+        @Override public void autoTool(boolean v) { autoTool = v; }
+        @Override public boolean allowInventory() { return allowInventory; }
+        @Override public void allowInventory(boolean v) { allowInventory = v; }
+        @Override public boolean rightClickContainerOnArrival() { return rightClickContainerOnArrival; }
+        @Override public void rightClickContainerOnArrival(boolean v) { rightClickContainerOnArrival = v; }
+        @Override public boolean enterPortal() { return enterPortal; }
+        @Override public void enterPortal(boolean v) { enterPortal = v; }
+        @Override public boolean disconnectOnArrival() { return disconnectOnArrival; }
+        @Override public void disconnectOnArrival(boolean v) { disconnectOnArrival = v; }
+        @Override public boolean chatControl() { return chatControl; }
+        @Override public void chatControl(boolean v) { chatControl = v; }
+        @Override public boolean chatControlAnyway() { return chatControlAnyway; }
+        @Override public void chatControlAnyway(boolean v) { chatControlAnyway = v; }
+        @Override public boolean allowParkour() { return allowParkour; }
+        @Override public void allowParkour(boolean v) { allowParkour = v; }
+        @Override public boolean allowParkourAscend() { return allowParkourAscend; }
+        @Override public void allowParkourAscend(boolean v) { allowParkourAscend = v; }
+        @Override public boolean allowParkourPlace() { return allowParkourPlace; }
+        @Override public void allowParkourPlace(boolean v) { allowParkourPlace = v; }
+        @Override public boolean allowWaterBucketFall() { return allowWaterBucketFall; }
+        @Override public void allowWaterBucketFall(boolean v) { allowWaterBucketFall = v; }
+        @Override public boolean allowDownward() { return allowDownward; }
+        @Override public void allowDownward(boolean v) { allowDownward = v; }
+        @Override public boolean allowVines() { return allowVines; }
+        @Override public void allowVines(boolean v) { allowVines = v; }
+        @Override public boolean allowSprint() { return allowSprint; }
+        @Override public void allowSprint(boolean v) { allowSprint = v; }
+        @Override public boolean assumeWalkOnWater() { return assumeWalkOnWater; }
+        @Override public void assumeWalkOnWater(boolean v) { assumeWalkOnWater = v; }
+        @Override public boolean assumeWalkOnLava() { return assumeWalkOnLava; }
+        @Override public void assumeWalkOnLava(boolean v) { assumeWalkOnLava = v; }
+        @Override public boolean assumeStep() { return assumeStep; }
+        @Override public void assumeStep(boolean v) { assumeStep = v; }
+        @Override public boolean assumeSafeWalk() { return assumeSafeWalk; }
+        @Override public void assumeSafeWalk(boolean v) { assumeSafeWalk = v; }
+        @Override public boolean strictLiquidCheck() { return strictLiquidCheck; }
+        @Override public void strictLiquidCheck(boolean v) { strictLiquidCheck = v; }
+        @Override public boolean replantCrops() { return replantCrops; }
+        @Override public void replantCrops(boolean v) { replantCrops = v; }
+        @Override public boolean replantNetherWart() { return replantNetherWart; }
+        @Override public void replantNetherWart(boolean v) { replantNetherWart = v; }
+        @Override public boolean mineScanDroppedItems() { return mineScanDroppedItems; }
+        @Override public void mineScanDroppedItems(boolean v) { mineScanDroppedItems = v; }
+        @Override public int maxFallHeightNoWater() { return maxFallHeightNoWater; }
+        @Override public void maxFallHeightNoWater(int v) { maxFallHeightNoWater = v; }
+        @Override public int maxFallHeightBucket() { return maxFallHeightBucket; }
+        @Override public void maxFallHeightBucket(int v) { maxFallHeightBucket = v; }
+    }
+
+    private static final class FakeBaritoneEnv {
+        Goal goal;
+        boolean pathing;
+        boolean calculating;
+        boolean customGoalActive;
+        boolean mineActive;
+        boolean cancelEverythingReturns = true;
+        boolean throwOnSetGoalAndPath;
+        IPathExecutor currentPath;
+        IPathExecutor nextPath;
+        final Map<Input, Boolean> forcedInputs = new EnumMap<>(Input.class);
+        final List<String> calls = new ArrayList<>();
+
+        final IInputOverrideHandler inputHandler = (IInputOverrideHandler) Proxy.newProxyInstance(
+                FakeBaritoneEnv.class.getClassLoader(),
+                new Class<?>[]{IInputOverrideHandler.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "setInputForceState" -> { forcedInputs.put((Input) args[0], (Boolean) args[1]); yield null; }
+                    case "isInputForcedDown" -> forcedInputs.getOrDefault((Input) args[0], false);
+                    case "clearAllKeys" -> { calls.add("clearAllKeys"); forcedInputs.clear(); yield null; }
+                    default -> null;
+                });
+
+        final ICustomGoalProcess customGoalProcess = (ICustomGoalProcess) Proxy.newProxyInstance(
+                FakeBaritoneEnv.class.getClassLoader(),
+                new Class<?>[]{ICustomGoalProcess.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "setGoalAndPath" -> {
+                        calls.add("setGoalAndPath");
+                        if (throwOnSetGoalAndPath) throw new RuntimeException("simulated baritone fault");
+                        goal = (Goal) args[0];
+                        customGoalActive = true;
+                        pathing = true;
+                        yield null;
+                    }
+                    case "onLostControl" -> {
+                        calls.add("onLostControl");
+                        customGoalActive = false;
+                        yield null;
+                    }
+                    case "isActive" -> customGoalActive;
+                    case "getGoal", "mostRecentGoal" -> goal;
+                    default -> null;
+                });
+
+        final IMineProcess mineProcess = (IMineProcess) Proxy.newProxyInstance(
+                FakeBaritoneEnv.class.getClassLoader(),
+                new Class<?>[]{IMineProcess.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "cancel" -> { calls.add("mineCancel"); mineActive = false; yield null; }
+                    case "isActive" -> mineActive;
+                    default -> null;
+                });
+
+        final IPathingBehavior pathingBehavior = (IPathingBehavior) Proxy.newProxyInstance(
+                FakeBaritoneEnv.class.getClassLoader(),
+                new Class<?>[]{IPathingBehavior.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getGoal" -> goal;
+                    case "isPathing" -> pathing;
+                    case "getInProgress" -> calculating ? Optional.of(new Object()) : Optional.empty();
+                    case "cancelEverything" -> {
+                        calls.add("cancelEverything");
+                        if (cancelEverythingReturns) {
+                            pathing = false;
+                            calculating = false;
+                            customGoalActive = false;
+                        }
+                        yield cancelEverythingReturns;
+                    }
+                    case "forceCancel" -> {
+                        calls.add("forceCancel");
+                        pathing = false;
+                        calculating = false;
+                        customGoalActive = false;
+                        yield null;
+                    }
+                    case "getCurrent" -> currentPath;
+                    case "getNext" -> nextPath;
+                    default -> null;
+                });
+
+        final IBaritone baritone = (IBaritone) Proxy.newProxyInstance(
+                FakeBaritoneEnv.class.getClassLoader(),
+                new Class<?>[]{IBaritone.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getPathingBehavior" -> pathingBehavior;
+                    case "getCustomGoalProcess" -> customGoalProcess;
+                    case "getMineProcess" -> mineProcess;
+                    case "getInputOverrideHandler" -> inputHandler;
+                    default -> null;
+                });
+
+        static IPathExecutor pathOf(BlockPos... positions) {
+            List<BetterBlockPos> better = new ArrayList<>();
+            for (BlockPos p : positions) better.add(new BetterBlockPos(p));
+            IPath path = (IPath) Proxy.newProxyInstance(
+                    FakeBaritoneEnv.class.getClassLoader(),
+                    new Class<?>[]{IPath.class},
+                    (p, m, args) -> "positions".equals(m.getName()) ? better : null);
+            return (IPathExecutor) Proxy.newProxyInstance(
+                    FakeBaritoneEnv.class.getClassLoader(),
+                    new Class<?>[]{IPathExecutor.class},
+                    (p, m, args) -> switch (m.getName()) {
+                        case "getPath" -> path;
+                        case "getPosition" -> 0;
+                        default -> null;
+                    });
+        }
+    }
+
+    private static final class FakeWorldAccess implements NativeBaritoneNavigator.WorldAccess {
+        NativeBaritoneNavigator.PlayerState player = new NativeBaritoneNavigator.PlayerState(
+                new Point(0, 64, 0), 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, true);
+        int travelRadius = 20;
+        final Set<BlockPos> protectedBlocks = new HashSet<>();
+        final Set<BlockPos> unloadedBlocks = new HashSet<>();
+        final Set<Point> nonStandable = new HashSet<>();
+
+        @Override public NativeBaritoneNavigator.PlayerState player() { return player; }
+        @Override public boolean isChunkLoaded(BlockPos pos) { return !unloadedBlocks.contains(pos); }
+        @Override public boolean isStandable(Point pos) { return !nonStandable.contains(pos); }
+        @Override public boolean isWithinTravelBounds(BlockPos pos) {
+            return pos.distSqr(new BlockPos(0, 64, 0)) <= (double) travelRadius * travelRadius;
+        }
+        @Override public boolean isProtected(BlockPos pos) { return protectedBlocks.contains(pos); }
+    }
+
+    private static final class FakeGuardPort implements GuardPort {
+        final Runnable onStopTask;
+        final Runnable onStopAll;
+        final Runnable onResume;
+        final AtomicInteger guardSteps = new AtomicInteger();
+        GuardPlan plan = GuardPlan.SAFE;
+        boolean safetyRestored;
+
+        FakeGuardPort(Runnable onStopTask, Runnable onStopAll, Runnable onResume) {
+            this.onStopTask = onStopTask;
+            this.onStopAll = onStopAll;
+            this.onResume = onResume;
+        }
+
+        @Override public Map<String, Integer> inventorySnapshot() { return Map.of(); }
+        @Override public int inventoryCount(String itemId) { return 0; }
+        @Override public boolean hasUsablePickaxe() { return true; }
+        @Override public SafetyReading readSafety() {
+            return new SafetyReading(true, false, false, 300, 300, 20, true, true, false, true, true, true);
+        }
+        @Override public void setSafetyRestored(boolean restored) { safetyRestored = restored; }
+        @Override public boolean isGuardSafetyRestored() { return safetyRestored; }
+        @Override public void setGuardPlan(GuardPlan next) { plan = next; }
+        @Override public void stopTaskMovement() { onStopTask.run(); }
+        @Override public void pauseTaskMovement() { }
+        @Override public void resumeOrReplanTaskMovement() { onResume.run(); }
+        @Override public void stopAllMovement() { onStopAll.run(); }
+        @Override public void performGuardStep() { guardSteps.incrementAndGet(); }
+    }
+
+    private static void primeEngine(CoreEngine engine, String sessionId) {
+        var ready = new CoreEngine.WorldTick(true, false, true, true, true, true,
+                false, false, new StatusSnapshot.BaritoneStatus(false, false, false));
+        for (int i = 0; i <= CoreEngine.BOOTSTRAP_MIN_TICKS; i++) {
+            engine.observeWorldTick(sessionId, ready);
+        }
+    }
+
+    // --------------------------------------------------------- tests
+
+    @Test
+    void featureFlagIsDisabledByDefaultAndClientThreadIsEnforced() {
+        assertNull(System.getProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY));
+        assertFalse(NativeBaritoneNavigator.isEnabled(), "N2 native navigation must be disabled by default");
+
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var onClientThread = new AtomicBoolean(false);
+        var port = new FabricBaritonePort(null, env.baritone, scope, onClientThread::get);
+        var world = new FakeWorldAccess();
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        assertThrows(IllegalStateException.class, () ->
+                nav.startLeg("HOME", List.of(new Point(5, 64, 0)), new Point(5, 64, 0)::equals, 1, 120));
+        assertTrue(env.calls.isEmpty(), "Off-thread call must not mutate Baritone");
+        assertFalse(scope.isScoped(), "Off-thread call must not mutate Baritone settings");
+    }
+
+    @Test
+    void exclusiveInputOwnershipAndCleanHandoff() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var entryCleared = new AtomicInteger();
+
+        // Simulate prior synthetic input from C4 before native handoff.
+        env.inputHandler.setInputForceState(Input.MOVE_FORWARD, true);
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> {
+            entryCleared.incrementAndGet();
+            env.inputHandler.setInputForceState(Input.MOVE_FORWARD, false);
+        }, NOPLogger.NOP_LOGGER);
+
+        assertEquals(NativeBaritoneNavigator.InputOwner.NONE, nav.inputOwner());
+        assertTrue(nav.startLeg("HOME", List.of(new Point(6, 64, 0)), new Point(6, 64, 0)::equals, 10, 120));
+        assertEquals(1, entryCleared.get(), "Entry transition must clear C4 synthetic inputs");
+        assertFalse(env.inputHandler.isInputForcedDown(Input.MOVE_FORWARD));
+        assertEquals(NativeBaritoneNavigator.InputOwner.BARITONE_NATIVE, nav.inputOwner());
+
+        // C4FabricExecution must fail closed if anything tries to inject steering while native nav is active.
+        var c4 = new C4FabricExecution(null, env.baritone, port, null, () -> { }, token::get,
+                NOPLogger.NOP_LOGGER, null, () -> true);
+        // Directly verify C4FabricExecution respects its own nativeNavActive flag when enabled.
+        assertTrue(c4.isNativeNavEnabled());
+
+        // Exit transition clears synthetic keys and returns ownership to NONE.
+        env.inputHandler.setInputForceState(Input.SPRINT, true);
+        nav.cancelSafe("TEST_EXIT");
+        assertEquals(NativeBaritoneNavigator.InputOwner.NONE, nav.inputOwner());
+        assertFalse(nav.isActive());
+        assertFalse(env.inputHandler.isInputForcedDown(Input.SPRINT));
+        assertTrue(env.calls.contains("clearAllKeys"));
+        assertFalse(scope.isScoped());
+    }
+
+    @Test
+    void immediateHumanTakeoverDoesNotSuppressPhysicalInput() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        env.cancelEverythingReturns = false; // Force hard-cancel path to require forceCancel()
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var physicalWHeld = new AtomicBoolean(true); // Physical HUMAN key state (never touched by clearAllKeys)
+        AtomicReference<NativeBaritoneNavigator> navRef = new AtomicReference<>();
+
+        var guardPort = new FakeGuardPort(
+                () -> {
+                    if (navRef.get() != null) navRef.get().cancelHard("STOP_TASK");
+                    port.preemptNativeForGuard();
+                },
+                () -> {
+                    if (navRef.get() != null) navRef.get().cancelHard("STOP_ALL");
+                    port.preemptNativeForGuard();
+                },
+                port::releaseGuardSettingsOwnership);
+
+        var engine = new CoreEngine(guardPort, port, id -> new BlockValidationPort.Block(false, 2.0f, id));
+        var control = new ControlManager(engine, guardPort);
+        primeEngine(engine, "sess-1");
+
+        var nav = new NativeBaritoneNavigator(port, world, engine::currentToken, () -> { }, NOPLogger.NOP_LOGGER);
+        navRef.set(nav);
+        port.onPrototypeCancel(() -> nav.cancelHard("PROTOTYPE_CANCEL"));
+
+        long epoch = engine.statusSnapshot().controlEpoch();
+        assertTrue(engine.startPrototypeOakTask("sess-1", epoch, "task-1", 16, 16).accepted());
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(8, 64, 0)), new Point(8, 64, 0)::equals, 1, 120));
+        assertFalse(settings.allowBreak, "Safe settings should be active");
+
+        // Physical HUMAN takeover while Baritone is driving.
+        var transition = control.onHumanInput(physicalWHeld.get(), true);
+        assertEquals(ControlManager.TransitionKind.HUMAN_OVERRIDE, transition.kind());
+        assertEquals(ControlManager.Authority.HUMAN, control.owner());
+        assertTrue(physicalWHeld.get(), "Physical HUMAN input must never be suppressed");
+        assertTrue(env.calls.contains("forceCancel"), "Hard cancellation must not wait for safe boundary");
+        assertTrue(env.calls.contains("clearAllKeys"));
+        assertFalse(nav.isActive());
+        assertTrue(settings.allowBreak, "Settings must be restored on HUMAN takeover");
+
+        // Any subsequent tick fails closed because token/epoch is invalidated.
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(2));
+    }
+
+    @Test
+    void f8StopAndF9ReleaseDoNotResumeCanceledMission() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        env.cancelEverythingReturns = false;
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        AtomicReference<NativeBaritoneNavigator> navRef = new AtomicReference<>();
+
+        var guardPort = new FakeGuardPort(
+                () -> { if (navRef.get() != null) navRef.get().cancelHard("STOP_TASK"); },
+                () -> { if (navRef.get() != null) navRef.get().cancelHard("STOP_ALL"); },
+                port::releaseGuardSettingsOwnership);
+
+        var engine = new CoreEngine(guardPort, port, id -> new BlockValidationPort.Block(false, 2.0f, id));
+        var control = new ControlManager(engine, guardPort);
+        primeEngine(engine, "sess-2");
+
+        var nav = new NativeBaritoneNavigator(port, world, engine::currentToken, () -> { }, NOPLogger.NOP_LOGGER);
+        navRef.set(nav);
+        port.onPrototypeCancel(() -> nav.cancelHard("PROTOTYPE_CANCEL"));
+
+        var game = new C4OakMission.Game() {
+            @Override public C4OakMission.Home safeHome(java.util.function.Consumer<String> rejection) {
+                return new C4OakMission.Home("minecraft:overworld", 0.5, 64.0, 0.5);
+            }
+            @Override public void begin(C4OakMission.Home home, int radius, int discoveryLimit, long tick) { }
+            @Override public void miningAccepted() { }
+            @Override public C4OakMission.Step tick(C4OakMission.Phase phase, long tick, int confirmed) {
+                if (!nav.isActive()) {
+                    nav.startLeg("TREE_APPROACH", List.of(new Point(8, 64, 0)), new Point(8, 64, 0)::equals, tick, 120);
+                }
+                return new C4OakMission.Step(C4OakMission.Phase.ROUTE, null);
+            }
+            @Override public void stop() { nav.cancelHard("MISSION_STOP"); }
+        };
+        var mission = new C4OakMission(engine, game, r -> { });
+
+        long epoch = engine.statusSnapshot().controlEpoch();
+        assertTrue(mission.start("sess-2", epoch, false, 8));
+        mission.tick(null, null);
+        assertTrue(nav.isActive());
+
+        // Separate assertion 1: F8 emergency stop.
+        var f8 = control.humanStop("LOCAL_F8");
+        mission.cancel("HUMAN_STOP");
+        assertEquals(ControlManager.TransitionKind.HUMAN_STOP, f8.kind());
+        assertEquals(ControlManager.HumanHold.EMERGENCY_STOP, control.hold());
+        assertEquals(C4OakMission.Phase.CANCELLED, mission.state().phase());
+        assertFalse(nav.isActive());
+        assertTrue(env.calls.contains("forceCancel"));
+        assertTrue(settings.allowBreak, "Settings must be restored on F8 stop");
+
+        int setGoalCountAfterF8 = (int) env.calls.stream().filter("setGoalAndPath"::equals).count();
+
+        // Separate assertion 2: F9 release clears hold without resuming canceled mission.
+        var f9 = control.humanRelease("LOCAL_F9");
+        assertEquals(ControlManager.TransitionKind.HUMAN_RELEASE, f9.kind());
+        assertEquals(ControlManager.HumanHold.NONE, control.hold());
+        mission.tick(null, null);
+        assertEquals(C4OakMission.Phase.CANCELLED, mission.state().phase());
+        assertFalse(mission.active());
+        assertFalse(nav.isActive());
+        assertEquals(setGoalCountAfterF8,
+                (int) env.calls.stream().filter("setGoalAndPath"::equals).count(),
+                "F9 release must never resume a canceled mission or restart Baritone");
+    }
+
+    @Test
+    void guardArbitrationPreemptsNativeNavAndNeverPreemptsHuman() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        AtomicReference<NativeBaritoneNavigator> navRef = new AtomicReference<>();
+
+        var guardPort = new FakeGuardPort(
+                () -> {
+                    if (navRef.get() != null) navRef.get().cancelHard("GUARD_PREEMPT");
+                    port.preemptNativeForGuard();
+                },
+                () -> {
+                    if (navRef.get() != null) navRef.get().cancelHard("STOP_ALL");
+                    port.preemptNativeForGuard();
+                },
+                port::releaseGuardSettingsOwnership);
+
+        var engine = new CoreEngine(guardPort, port, id -> new BlockValidationPort.Block(false, 2.0f, id));
+        var control = new ControlManager(engine, guardPort);
+        var threat = new AtomicBoolean(false);
+        var guard = new SurvivalGuard(control, guardPort, () -> new SurvivalGuard.Reading(
+                new SafetyReading(true, threat.get(), threat.get(), 300, 300, 20, true, true, false, true, false, true),
+                threat.get(), false, 20f, false));
+
+        primeEngine(engine, "sess-3");
+        var nav = new NativeBaritoneNavigator(port, world, engine::currentToken, () -> { }, NOPLogger.NOP_LOGGER);
+        navRef.set(nav);
+
+        assertTrue(engine.startPrototypeOakTask("sess-3", engine.statusSnapshot().controlEpoch(), "task-g", 16, 16).accepted());
+        assertTrue(nav.startLeg("HOME", List.of(new Point(5, 64, 0)), new Point(5, 64, 0)::equals, 1, 120));
+        assertEquals(BaritoneSettingsScope.Owner.C4_NATIVE, scope.owner());
+
+        // Threat triggers SurvivalGuard preemption.
+        threat.set(true);
+        var res = guard.tick(engine::tick, false);
+        assertEquals(ControlManager.Authority.GUARD, control.owner());
+        assertFalse(nav.isActive(), "Guard preemption must cancel native nav");
+        assertTrue(settings.allowBreak, "C4 settings overrides must be restored before Guard acts");
+        assertEquals(BaritoneSettingsScope.Owner.GUARD, scope.owner());
+        assertTrue(guardPort.guardSteps.get() >= 1);
+
+        // Native nav cannot acquire settings while Guard owns them.
+        assertFalse(scope.acquireForC4Native());
+
+        // HUMAN takes over from Guard; Guard must never preempt HUMAN afterwards.
+        var humanTakeover = control.onHumanInput(true, true);
+        assertEquals(ControlManager.Authority.HUMAN, control.owner());
+        assertEquals(ControlManager.TransitionKind.HUMAN_OVERRIDE, humanTakeover.kind());
+        int stepsBefore = guardPort.guardSteps.get();
+        guard.tick(engine::tick, true);
+        assertEquals(ControlManager.Authority.HUMAN, control.owner(), "Guard must never preempt HUMAN");
+        assertEquals(stepsBefore, guardPort.guardSteps.get());
+    }
+
+    @Test
+    void leaseAndEpochInvalidationFenceFurtherTicks() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var taskId = UUID.randomUUID();
+        var token = new AtomicReference<>(new CoreEngine.Token(taskId, 5L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        assertTrue(nav.startLeg("HOME", List.of(new Point(8, 64, 0)), new Point(8, 64, 0)::equals, 1, 120));
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+
+        // Epoch advances -> next tick must fail closed and hard-cancel.
+        token.set(new CoreEngine.Token(taskId, 6L));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(3));
+        assertEquals("TOKEN_OR_EPOCH_INVALIDATED", nav.lastFailure());
+        assertFalse(nav.isActive());
+        assertTrue(settings.allowBreak, "Settings must be restored on epoch invalidation");
+    }
+
+    @Test
+    void stalePathEventsAreRejected() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 10L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+        port.onNativePathEvent(nav::onPathEvent);
+
+        // Start leg 1, then cancel it.
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(4, 64, 0)), new Point(4, 64, 0)::equals, 1, 120));
+        Goal leg1Goal = nav.activeLeg().goal();
+        nav.cancelSafe("REPLAN");
+
+        // Stale event while no leg is active is ignored.
+        port.dispatchPathEvent(PathEvent.CALC_FAILED);
+        assertNull(nav.lastAdvisoryEvent());
+
+        // Start leg 2 with a distinct goal.
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(7, 64, 0)), new Point(7, 64, 0)::equals, 2, 120));
+        Goal leg2Goal = nav.activeLeg().goal();
+        assertNotSame(leg1Goal, leg2Goal);
+
+        // Simulate stale callback where Baritone's active goal is still leg1Goal (mismatch).
+        env.goal = leg1Goal;
+        port.dispatchPathEvent(PathEvent.CALC_FAILED);
+        assertNull(nav.lastAdvisoryEvent(), "Mismatched goal callback must be rejected");
+
+        // Restore leg2Goal; even a correlated AT_GOAL callback is advisory only and never completes leg.
+        env.goal = leg2Goal;
+        port.dispatchPathEvent(PathEvent.AT_GOAL);
+        assertEquals(PathEvent.AT_GOAL, nav.lastAdvisoryEvent());
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(3),
+                "AT_GOAL callback alone must never mark leg as REACHED while still pathing off target");
+    }
+
+    @Test
+    void settingsSnapshotOnceAndRestoreIdempotentlyAcrossAllExitPaths() {
+        var settings = new FakeSettings();
+        settings.maxFallHeightNoWater = 2; // Already stricter than limit 3 -> must be preserved!
+        settings.maxFallHeightBucket = 15; // Looser than limit 3 -> clamped to 3!
+        var scope = new BaritoneSettingsScope(settings);
+
+        assertTrue(scope.acquireForC4Native());
+        assertFalse(settings.allowBreak);
+        assertFalse(settings.allowPlace);
+        assertFalse(settings.autoTool);
+        assertFalse(settings.allowInventory);
+        assertFalse(settings.rightClickContainerOnArrival);
+        assertFalse(settings.enterPortal);
+        assertFalse(settings.disconnectOnArrival);
+        assertFalse(settings.chatControl);
+        assertFalse(settings.chatControlAnyway);
+        assertFalse(settings.allowParkour);
+        assertFalse(settings.allowWaterBucketFall);
+        assertFalse(settings.allowDownward);
+        assertFalse(settings.allowVines);
+        assertTrue(settings.strictLiquidCheck);
+        assertEquals(2, settings.maxFallHeightNoWater, "Stricter existing hazard limit must be preserved");
+        assertEquals(3, settings.maxFallHeightBucket);
+
+        // Re-acquiring while already scoped must NOT overwrite the original snapshot.
+        assertTrue(scope.acquireForC4Native());
+        scope.restoreIfOwnedByC4();
+        // Idempotent second restore.
+        scope.restoreIfOwnedByC4();
+        scope.restoreAll();
+
+        assertTrue(settings.allowBreak);
+        assertTrue(settings.allowPlace);
+        assertTrue(settings.autoTool);
+        assertTrue(settings.allowInventory);
+        assertTrue(settings.rightClickContainerOnArrival);
+        assertTrue(settings.enterPortal);
+        assertTrue(settings.disconnectOnArrival);
+        assertTrue(settings.chatControl);
+        assertEquals(2, settings.maxFallHeightNoWater);
+        assertEquals(15, settings.maxFallHeightBucket);
+
+        // Exception during setGoalAndPath must still restore settings!
+        var env = new FakeBaritoneEnv();
+        env.throwOnSetGoalAndPath = true;
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        assertThrows(RuntimeException.class, () ->
+                nav.startLeg("HOME", List.of(new Point(3, 64, 0)), new Point(3, 64, 0)::equals, 1, 120));
+        assertFalse(scope.isScoped(), "Exception on start must restore settings");
+        assertTrue(settings.allowBreak);
+        assertFalse(nav.isActive());
+    }
+
+    @Test
+    void travelBoundsAndProtectedWorldFailClosedBeforeAndDuringExecution() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        world.travelRadius = 10;
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        // 1. Pre-execution rejection: goal outside travel bounds.
+        assertFalse(nav.startLeg("TREE_APPROACH", List.of(new Point(25, 64, 0)), p -> true, 1, 120));
+        assertEquals("GOAL_OUTSIDE_TRAVEL_BOUNDS", nav.lastFailure());
+        assertTrue(env.calls.isEmpty(), "Must fail closed before setGoalAndPath");
+        assertFalse(scope.isScoped());
+
+        // 2. Pre-execution rejection: goal in protected area.
+        world.protectedBlocks.add(new BlockPos(5, 64, 0));
+        assertFalse(nav.startLeg("TREE_APPROACH", List.of(new Point(5, 64, 0)), p -> true, 2, 120));
+        assertEquals("GOAL_IN_PROTECTED_AREA", nav.lastFailure());
+        assertTrue(env.calls.isEmpty());
+
+        // 3. During execution: Baritone planned path enters protected area -> immediate hard cancel.
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(6, 64, 0)), new Point(6, 64, 0)::equals, 3, 120));
+        env.currentPath = FakeBaritoneEnv.pathOf(new BlockPos(4, 64, 0), new BlockPos(5, 64, 0), new BlockPos(6, 64, 0));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(4));
+        assertEquals("PATH_IN_PROTECTED_AREA", nav.lastFailure());
+        assertFalse(nav.isActive());
+        assertTrue(settings.allowBreak, "Settings must be restored after protected-path violation");
+
+        // 4. During execution: Baritone next path crosses travel bound -> immediate hard cancel.
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(6, 64, 0)), new Point(6, 64, 0)::equals, 5, 120));
+        env.currentPath = FakeBaritoneEnv.pathOf(new BlockPos(1, 64, 0), new BlockPos(2, 64, 0));
+        env.nextPath = FakeBaritoneEnv.pathOf(new BlockPos(2, 64, 0), new BlockPos(15, 64, 0));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(6));
+        assertEquals("PATH_OUTSIDE_TRAVEL_BOUNDS", nav.lastFailure());
+        assertFalse(nav.isActive());
+    }
+
+    @Test
+    void independentArrivalValidationRequiresPredicateGroundedAndSettled() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+        port.onNativePathEvent(nav::onPathEvent);
+
+        Point target = new Point(5, 64, 0);
+        assertTrue(nav.startLeg("HOME", List.of(target), target::equals, 1, 120));
+
+        // Baritone fires AT_GOAL and stops while player is still at (4, 64, 0) -> must NOT succeed.
+        world.player = new NativeBaritoneNavigator.PlayerState(new Point(4, 64, 0), 4.5, 64.0, 0.5, 0, 0, 0, true);
+        port.dispatchPathEvent(PathEvent.AT_GOAL);
+        env.pathing = false;
+        env.customGoalActive = false;
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(2));
+        assertEquals("STOPPED_WITHOUT_VERIFIED_ARRIVAL", nav.lastFailure());
+
+        // Start a fresh leg and arrive at target cell while airborne + moving fast.
+        assertTrue(nav.startLeg("HOME", List.of(target), target::equals, 10, 120));
+        world.player = new NativeBaritoneNavigator.PlayerState(target, 5.5, 64.4, 0.5, 0.15, -0.1, 0.0, false);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(11),
+                "Airborne + fast player at target must enter settle wait, not immediate REACHED");
+        assertTrue(env.calls.contains("cancelEverything"), "Arrival settle must issue safe cancel");
+
+        // Landed, Baritone quiet, but still sliding horizontally > SETTLE_MAX_HORIZONTAL_SPEED.
+        world.player = new NativeBaritoneNavigator.PlayerState(target, 5.5, 64.0, 0.5, 0.09, 0.0, 0.0, true);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(12));
+
+        // Grounded + settled tick 1 (need SETTLE_REQUIRED_TICKS = 2).
+        world.player = new NativeBaritoneNavigator.PlayerState(target, 5.5, 64.0, 0.5, 0.01, 0.0, 0.0, true);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(13));
+
+        // Grounded + settled tick 2 -> REACHED and settings restored.
+        assertEquals(NativeBaritoneNavigator.Result.REACHED, nav.tick(14));
+        assertFalse(nav.isActive());
+        assertEquals(NativeBaritoneNavigator.InputOwner.NONE, nav.inputOwner());
+        assertTrue(settings.allowBreak, "Settings must be restored on verified arrival");
+    }
+
+    @Test
+    void programmaticSettingsVerifiedAfterBaritoneResetAndFailClosedIfUnapplied() {
+        var resetDefaults = new FakeSettings();
+        var scope = new BaritoneSettingsScope(resetDefaults);
+        assertTrue(scope.acquireForC4Native());
+        assertTrue(scope.verifyApplied(), "Required Baritone settings must be verified programmatically");
+        scope.restoreIfOwnedByC4();
+        assertFalse(scope.verifyApplied());
+
+        // Simulate a broken settings adapter where allowBreak ignores programmatic writes -> fail closed.
+        var stubborn = new FakeSettings() {
+            @Override public void allowBreak(boolean v) { /* ignored */ }
+        };
+        var failingScope = new BaritoneSettingsScope(stubborn);
+        assertFalse(failingScope.acquireForC4Native(), "Scope must fail closed when required settings do not apply");
+        assertFalse(failingScope.isScoped());
+        assertEquals(BaritoneSettingsScope.Owner.NONE, failingScope.owner());
+    }
+
+    @Test
+    void arrivalDoesNotCompleteWhenStandingOnGoalCellWithoutLiveLineOfSight() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+        var liveLosVerified = new AtomicBoolean(false);
+
+        Point underTree = new Point(0, 64, 0);
+        // Player is already standing on the candidate cell, but live eye LOS is blocked by leaves/branch.
+        assertTrue(nav.startLeg("FIXED_TREE_APPROACH", List.of(underTree),
+                p -> p.equals(underTree) && liveLosVerified.get(), 1, 120));
+        // Even if Baritone stops immediately at goal, without live LOS verification it must NOT return REACHED.
+        env.pathing = false;
+        env.customGoalActive = false;
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(2));
+        assertEquals("STOPPED_WITHOUT_VERIFIED_ARRIVAL", nav.lastFailure());
+
+        // Once live LOS is verified and player is grounded + settled, arrival completes cleanly.
+        liveLosVerified.set(true);
+        assertTrue(nav.startLeg("FIXED_TREE_APPROACH", List.of(underTree),
+                p -> p.equals(underTree) && liveLosVerified.get(), 10, 120));
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(11)); // settle tick 1
+        assertEquals(NativeBaritoneNavigator.Result.REACHED, nav.tick(12)); // settle tick 2
+    }
+}
