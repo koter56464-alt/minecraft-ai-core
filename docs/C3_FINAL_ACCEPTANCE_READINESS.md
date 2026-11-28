@@ -3,7 +3,7 @@
 Актуальное решение Qwen: C3_ENGINEERING_STATUS=ACCEPTED, C3_FINAL_STATUS=FINAL_ACCEPTANCE_DENIED.
 Ниже сохранена историческая готовность J5. [Реестр J7 и действующие release-гейты](C4_SEQUENTIAL_EXECUTION.md#реестр-j7-и-статусы).
 
-Решение Qwen, переданное владельцем 20.11.2026. `C3=ACCEPTED_WITH_CONDITIONS`, `C3_FINAL_ACCEPTANCE=PENDING`. Кодовый HEAD `ae1699bd04fbe0718738dcc7c70d1e800213c63f`, исходный docs HEAD пакета `bc2a85d59bf60599440f5896d42e2b95043368dc`, J5 SHA-256 `a69e3c93bd925f8e8e182148c2bd566fe8605bea8baffd0ddf24689d60926849`. [Исторический пакет](C3_QWEN_PACKET_DRAFT.md) сохраняет состояние до решения.
+Решение Qwen, переданное владельцем 20.11.2026. `C3=ACCEPTED_WITH_CONDITIONS`, `C3_FINAL_ACCEPTANCE=PENDING`. Кодовый HEAD `ae1699bd04fbe0718738dcc7c70d1e800213c63f`, исходный docs HEAD пакета `bc2a85d59bf60599440f5896d42e2b95043368dc`, J5 SHA-256 `a69e3c93bd925f8e8e182148c2bd566fe8605bea8baffd0ddf24689d60926849`. [Исторический пакет](https://github.com/koter56464-alt/minecraft-ai-core/blob/932460e7b4533069c8b95f3d15359006a4c1e7e1/docs/C3_QWEN_PACKET_DRAFT.md) сохраняет состояние до решения.
 
 | Условие | Статус |
 | --- | --- |

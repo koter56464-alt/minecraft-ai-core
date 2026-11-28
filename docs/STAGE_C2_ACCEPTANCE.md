@@ -10,8 +10,8 @@
 
 | Файл | SHA-256 | mtime (МСК, UTC+03:00) |
 | --- | --- | --- |
-| `C:\Users\user\Documents\Codex\2026-11-17\files-pasted-by-the-user-minecraft\work\SB-RISK-01-candidate\project\fabric\build\libs\mcaicore-0.3.0-dev.jar` | `e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` | `2026-11-19T23:10:27.7740940+03:00` |
-| `C:\Users\user\AppData\Roaming\ModrinthApp\profiles\Minecraft-AI-Core-local\mods\mcaicore-0.3.0-dev.jar` | `e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` | `2026-11-19T23:10:27.7740940+03:00` |
+| `fabric/build/libs/mcaicore-0.3.0-dev.jar` | `e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` | `2026-11-19T23:10:27.7740940+03:00` |
+| `<profile>/mods/mcaicore-0.3.0-dev.jar` | `e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` | `2026-11-19T23:10:27.7740940+03:00` |
 
 **C3-CARRY-03 / C2_DOC_CARRYOVER_01 — CLOSED по документации.** Исторический `C2_DEV_JAR_SHA256=e65182c9d9630a62456bff71426985fbe59c9f31efa54af1cdc40ba75e3e5905` зафиксирован в коммите `bcd053b` и независимо встречается в сохранённом `outputs/c3-evidence/game-jar-hashes.json` за 20.11.2026 для копии Modrinth. `C2_DEV_JAR_PHYSICAL=NOT_AVAILABLE` в проверенных локальных каталогах. Указанные в таблице пути исторические, сейчас на них J5. Повторно вычислить хэш C2 по бинарнику не удалось. Перечень `CoreEngine.Status` сверен по исходникам `0e93ee1`. Семантика F8/F9 того же HEAD приведена ниже.
 

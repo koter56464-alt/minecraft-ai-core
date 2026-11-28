@@ -3,7 +3,7 @@ import java.util.Objects;
 /** Small assertion shim ONLY for the portable offline check. NOT the JUnit runtime. */
 public final class Assertions {
     private Assertions() {}
-    private static void fail(String msg) { throw new AssertionError(msg); }
+    public static void fail(String msg) { throw new AssertionError(msg); }
     public static void assertTrue(boolean x) { assertTrue(x, "expected true"); }
     public static void assertTrue(boolean x, String msg) { if (!x) fail(msg); }
     public static void assertFalse(boolean x) { assertFalse(x, "expected false"); }

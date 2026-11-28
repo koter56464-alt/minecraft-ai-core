@@ -1,4 +1,15 @@
-# Known Issues
+# Known limitations and release status
+
+Stage B was accepted with a known shutdown risk. C3/J7 is closed for development under conditions. Physical input and receipt-boundary cases remain open for release. Sequential C4 has scoped development acceptance at the historical tag. The later pickup, HOME, N1, N2 and MCP changes are development candidates.
+
+* **Human priority.** Evidence is still needed for physical Attack/Use, rebound keys, guard takeover, shield release across F8 and held input after focus returns.
+* **Provenance.** An untagged late pickup remains an open cross-task attribution case. Automatic tests establish the model behavior. Reachability on the production path remains unproven.
+* **Navigation and HOME.** S5 needs a verified unloaded chunk. S7 needs physical input. Ground fallback and descent steering have automated coverage. Live N2 behavior and equivalence between older runtime artifacts and this revision remain unverified.
+* **Scope.** Development targets a single-player integrated server and loaded terrain. Dedicated-server operation, autonomous Nether mining and compatibility outside the documented version set are unverified.
+* **Shutdown.** A GUI quit previously left worker threads alive. Complete disk-write durability and exclusive upstream ownership remain unverified.
+
+## Historical shutdown findings
+
 
 SB-RISK-02: Baritone 1.20.0 shutdown thread retention
 

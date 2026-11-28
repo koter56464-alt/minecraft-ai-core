@@ -36,7 +36,7 @@
 - Замороженные контракты: `CoreEngine`, `WorldPort`, `GuardPort`, `SafetyReading`, `GuardPlan`, `GuardV1`, `taskId`, `controlEpoch`, `DropProvenanceLedger`.
 - Инвариант безопасности: `Human-priority` обязателен (пользователь всегда сохраняет приоритет ручного управления). `Guard` никогда не обращается к LLM.
 
-## 3. Зафиксированное состояние проекта (Baseline)
+## 3. Historical Stage B planning snapshot (superseded for current status)
 Статус: Stage B NOT ACCEPTED · Stage C OFF · Stage D CLOSED.
 Завершено (НЕ перепроверять с нуля):
 - Offline suite: 100 PASS / 0 FAIL / 1 DISABLED.
