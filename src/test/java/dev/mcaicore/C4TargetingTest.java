@@ -10,6 +10,76 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class C4TargetingTest {
     @Test
+    void detectsAnOrdinaryOakBesideThePlayer() {
+        var blocks = new HashMap<Point, C4TreeSearch.Block>();
+        for (int y = 64; y <= 68; y++) blocks.put(new Point(3, y, 0), LOG);
+        for (int x = 1; x <= 5; x++) {
+            for (int z = -2; z <= 2; z++) {
+                blocks.putIfAbsent(new Point(x, 68, z), LEAF);
+            }
+        }
+        blocks.put(new Point(3, 69, 0), LEAF);
+        var scan = new C4TreeSearch(.5, 64, .5, 8, p -> blocks.getOrDefault(p, OTHER));
+
+        assertTrue(scan.tick());
+        assertEquals(new C4TreeSearch.ScanCounts(5, 1, 0, 0, 0, 1), scan.scanCounts());
+        assertEquals(new Point(3, 64, 0), scan.trees().getFirst().anchor());
+        assertTrue(scan.tick());
+        assertEquals(new C4TreeSearch.ScanCounts(5, 1, 0, 0, 0, 1), scan.scanCounts());
+    }
+
+    @Test
+    void reportsAnEmptyLoadedSphereAtTheLoggedFractionalPosition() {
+        var scan = new C4TreeSearch(-0.5394543220346012, 67, 6.3777038113545, 8, p -> OTHER);
+
+        assertTrue(scan.tick());
+        assertEquals(2132, scan.loaded());
+        assertEquals(0, scan.skipped());
+        assertEquals(new C4TreeSearch.ScanCounts(0, 0, 0, 0, 0, 0), scan.scanCounts());
+    }
+
+    @Test
+    void distinguishesTooSmallFaceComponentsFromLeaflessComponents() {
+        var blocks = new HashMap<Point, C4TreeSearch.Block>();
+        blocks.put(new Point(-3, 64, 0), LOG);
+        blocks.put(new Point(-3, 65, 0), LOG);
+        blocks.put(new Point(-2, 66, 0), LOG); // Diagonal contact is not connected.
+        blocks.put(new Point(-3, 66, 1), LEAF);
+        for (int y = 64; y < 67; y++) blocks.put(new Point(4, y, 0), LOG);
+        var scan = new C4TreeSearch(.5, 64, .5, 8, p -> blocks.getOrDefault(p, OTHER));
+
+        assertTrue(scan.tick());
+        assertEquals(new C4TreeSearch.ScanCounts(6, 3, 2, 0, 1, 0), scan.scanCounts());
+    }
+
+    @Test
+    void includesLeavesOnTheSphereBoundaryButIgnoresLeavesOutsideIt() {
+        for (int leafY : new int[] {72, 73}) {
+            var scan = new C4TreeSearch(.5, 64, .5, 8, p -> {
+                if (p.x() != 0 || p.z() != 0) return OTHER;
+                if (p.y() == leafY) return LEAF;
+                return p.y() >= 69 && p.y() <= 71 ? LOG : OTHER;
+            });
+
+            assertTrue(scan.tick());
+            int accepted = leafY == 72 ? 1 : 0;
+            assertEquals(new C4TreeSearch.ScanCounts(3, 1, 0, 0, 1 - accepted, accepted), scan.scanCounts());
+        }
+    }
+
+    @Test
+    void keepsUnloadedPositionsSeparateFromLeafRejection() {
+        var scan = new C4TreeSearch(.5, 64, .5, 8, p -> {
+            if (p.equals(new Point(0, 67, 0))) return UNLOADED;
+            return p.x() == 0 && p.z() == 0 && p.y() >= 64 && p.y() <= 66 ? LOG : OTHER;
+        });
+
+        assertTrue(scan.tick());
+        assertEquals(1, scan.skipped());
+        assertEquals(new C4TreeSearch.ScanCounts(3, 1, 0, 0, 1, 0), scan.scanCounts());
+    }
+
+    @Test
     void sortsConnectedOakWithinSphereAndSkipsUnloadedAndOutsideCells() {
         var blocks = new HashMap<Point, C4TreeSearch.Block>();
         for (int x : new int[] {-3, 3, 9}) {
@@ -26,6 +96,7 @@ final class C4TargetingTest {
         assertEquals(new Point(-3, 64, 0), scan.trees().getFirst().anchor());
         assertEquals(3, scan.trees().getFirst().logs().size());
         assertTrue(scan.skipped() > 0);
+        assertEquals(new C4TreeSearch.ScanCounts(6, 2, 0, 0, 0, 2), scan.scanCounts());
     }
 
     @Test
@@ -46,6 +117,7 @@ final class C4TargetingTest {
         } while (!done && ++ticks < C4TreeSearch.TIMEOUT);
         assertTrue(done);
         assertTrue(scan.trees().isEmpty());
+        assertEquals(new C4TreeSearch.ScanCounts(84, 2, 0, 1, 1, 0), scan.scanCounts());
     }
 
     @Test

@@ -45,6 +45,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     private final Runnable accepted;
     private final Logger log;
     private final Map<Point, Long> excluded = new HashMap<>();
+    private int rejectedExcluded, rejectedNoLiveOak, discardedAfterSelection;
     private final Set<Point> remaining = new HashSet<>();
 
     private Home home;
@@ -78,6 +79,7 @@ final class C4FabricExecution implements C4OakMission.Game {
         this.radius = radius;
         initialInventory = world.inventoryCount(C4OakMission.OAK);
         candidateIndex = replans = settleWait = 0;
+        rejectedExcluded = rejectedNoLiveOak = discardedAfterSelection = 0;
         arrival = new C4HomeArrival();
         search = null;
         candidates = null;
@@ -109,27 +111,52 @@ final class C4FabricExecution implements C4OakMission.Game {
             selectionStarted = tick;
         }
         if (candidates == null) {
-            if (tick - selectionStarted >= C4TreeSearch.TIMEOUT) return failure("TARGET_SELECTION_TIMEOUT");
+            if (tick - selectionStarted >= C4TreeSearch.TIMEOUT) {
+                logScan(false);
+                return failure("TARGET_SELECTION_TIMEOUT");
+            }
             if (!search.tick()) return phase(Phase.SELECTING_TARGET);
             candidates = search.trees();
-            log.info("MCAICORE C4 scan radius={} loaded={} skippedUnloaded={} candidates={}",
-                    radius, search.loaded(), search.skipped(), candidates.size());
+            logScan(true);
             if (candidates.isEmpty()) return failure(search.skipped() > 0 || search.loaded() == 0
                     ? "NO_LOADED_TARGET" : "NO_TARGET_IN_RADIUS");
         }
         while (candidateIndex < candidates.size()) {
             Tree tree = candidates.get(candidateIndex++);
             sawTree = true;
-            if (excluded.getOrDefault(tree.anchor(), 0L) > tick || !tree.logs().stream().anyMatch(this::oak)) continue;
+            if (excluded.getOrDefault(tree.anchor(), 0L) > tick) {
+                rejectedExcluded++;
+                continue;
+            }
+            if (!tree.logs().stream().anyMatch(this::oak)) {
+                rejectedNoLiveOak++;
+                continue;
+            }
             fixed = tree;
             remaining.clear();
             remaining.addAll(tree.logs());
             attacked = pickup = null;
             route = new Route("TREE_APPROACH", this::approach);
             log.info("MCAICORE C4 target anchor={} logs={}", fixed.anchor(), fixed.logs());
+            logSelection("SELECTED");
             return phase(Phase.ROUTE);
         }
+        logSelection("EXHAUSTED");
         return failure(sawTree ? "TARGET_UNREACHABLE" : "NO_TARGET_IN_RADIUS");
+    }
+
+    private void logScan(boolean complete) {
+        var counts = search.scanCounts();
+        log.info("MCAICORE C4 scan radius={} loaded={} skippedUnloaded={} candidates={} complete={} home={} "
+                        + "oakLogs={} logComponents={} rejectedTooSmall={} rejectedTooLarge={} rejectedNoLeaves={}",
+                radius, search.loaded(), search.skipped(), counts.acceptedTrees(), complete, home,
+                counts.oakLogs(), counts.logComponents(), counts.rejectedTooSmall(), counts.rejectedTooLarge(),
+                counts.rejectedNoLeaves());
+    }
+
+    private void logSelection(String result) {
+        log.info("MCAICORE C4 selection result={} rejectedExcluded={} rejectedNoLiveOak={} discardedAfterSelection={}",
+                result, rejectedExcluded, rejectedNoLiveOak, discardedAfterSelection);
     }
 
     private Step routeToTree(long tick) {
@@ -146,6 +173,8 @@ final class C4FabricExecution implements C4OakMission.Game {
     private Step nextTree(long tick) {
         stop();
         excluded.put(fixed.anchor(), tick + C4TreeSearch.EXCLUSION_TICKS);
+        discardedAfterSelection++;
+        logSelection("DISCARDED");
         log.info("MCAICORE C4 target_excluded anchor={} until={} reason=TARGET_UNREACHABLE",
                 fixed.anchor(), tick + C4TreeSearch.EXCLUSION_TICKS);
         fixed = null;

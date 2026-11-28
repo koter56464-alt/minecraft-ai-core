@@ -19,6 +19,8 @@ public final class C4TreeSearch {
     private static final int[][] FACES = {{-1,0,0}, {1,0,0}, {0,-1,0}, {0,1,0}, {0,0,-1}, {0,0,1}};
     public enum Block { UNLOADED, OTHER, LOG, LEAF }
     public record Tree(Point anchor, List<Point> logs) { }
+    public record ScanCounts(int oakLogs, int logComponents, int rejectedTooSmall,
+                             int rejectedTooLarge, int rejectedNoLeaves, int acceptedTrees) { }
 
     private final Point center;
     private final int radius;
@@ -31,7 +33,8 @@ public final class C4TreeSearch {
     private final ArrayList<Tree> trees = new ArrayList<>();
     private final Comparator<Point> order;
     private int x, y, z;
-    private int loaded, skipped;
+    private int loaded, skipped, oakLogs, logComponents;
+    private int rejectedTooSmall, rejectedTooLarge, rejectedNoLeaves;
     private boolean oversized, done;
 
     public C4TreeSearch(double px, double py, double pz, int radius, Function<Point, Block> probe) {
@@ -57,7 +60,7 @@ public final class C4TreeSearch {
                 switch (probe.apply(p)) {
                     case UNLOADED -> skipped++;
                     case OTHER -> loaded++;
-                    case LOG -> { loaded++; logs.add(p); }
+                    case LOG -> { loaded++; oakLogs++; logs.add(p); }
                     case LEAF -> { loaded++; leaves.add(p); }
                 }
             }
@@ -91,7 +94,15 @@ public final class C4TreeSearch {
     }
 
     private void finishComponent() {
-        if (!oversized && component.size() >= 3 && component.stream().anyMatch(this::nearLeaf)) {
+        if (component.isEmpty()) return;
+        logComponents++;
+        if (oversized) {
+            rejectedTooLarge++;
+        } else if (component.size() < 3) {
+            rejectedTooSmall++;
+        } else if (component.stream().noneMatch(this::nearLeaf)) {
+            rejectedNoLeaves++;
+        } else {
             component.sort(order);
             trees.add(new Tree(component.getFirst(), List.copyOf(component)));
         }
@@ -110,6 +121,11 @@ public final class C4TreeSearch {
     public int loaded() { return loaded; }
     public int skipped() { return skipped; }
     public List<Tree> trees() { return List.copyOf(trees); }
+
+    /** Component counts cover only completed components if called before the scan finishes. */
+    public ScanCounts scanCounts() {
+        return new ScanCounts(oakLogs, logComponents, rejectedTooSmall, rejectedTooLarge, rejectedNoLeaves, trees.size());
+    }
 
     private static double squared(double x, double y, double z) { return x * x + y * y + z * z; }
 }
