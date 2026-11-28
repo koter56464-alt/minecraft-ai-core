@@ -63,3 +63,7 @@ dependencies {
 test {
     useJUnitPlatform()
 }
+
+tasks.named('jar', Jar) {
+    from(rootProject.file('../LICENSE')) { into 'META-INF' }
+}
