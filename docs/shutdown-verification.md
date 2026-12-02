@@ -12,6 +12,8 @@ Minecraft 26.3, Loader 0.20.1, Fabric API 0.166.2+26.3, JDK 25.0.5.1. Each row u
 
 The core JAR in both gameplay rows has SHA-256 `4282a2bd028296e2a254a9365f8d6b95f086c5f889f69776eef6f6ee26242689`. The control fixture has SHA-256 `efe40909ae984f2ee88656c6048d824becd1092a6b2c9694e8bfe22aba426ee0`. Core and MCP are unnecessary to reproduce the pinned dependency failure.
 
+The final core JAR after the chunk residency fix has SHA-256 `8174a33b3aa22a0c9ded23d782c264a4af4bf53b4d7f529e3acb4a6b220a84b9`. Its three registered GameTests each logged their pass marker in both the packaged MCP profile and the Loom development profile. The packaged JVM exited −8 after 15.266 seconds from the observed stop. JFR attributed all seven residual pool workers in that multi-world run to Baritone. IDs 119, 120, 150, 159 and 160 started in the cache constructor. IDs 141 and 142 started in path-related code. The regular Loom task also returned 1 after the client exited −8.
+
 ## Worker identity
 
 For baseline JVM PID 13072, Flight Recorder captured these thread start events. Each stack contains `ThreadPoolExecutor.execute` and the indicated Baritone caller. The same Java IDs appear in the post-main thread dump and the game's own crash report.

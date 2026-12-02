@@ -1,0 +1,315 @@
+{
+  "schema": 1,
+  "production_source": "d1ddd2c950fe245e42578c3565d29d830ef8ec05",
+  "evidence_root": "../evidence (relative to worktree)",
+  "junit": {
+    "domain": {
+      "totals": {
+        "discovered": 193,
+        "passed": 192,
+        "failed": 0,
+        "errors": 0,
+        "xml_skipped": 1,
+        "disabled": 1,
+        "other_skipped": 0
+      },
+      "xml_sha256": {
+        "TEST-dev.mcaicore.C4OakMissionTest.xml": "af2e6858a68823532125a2767cc834235f00c0f61d2711849d39788cc667305b",
+        "TEST-dev.mcaicore.C4SegmentedRouteTest.xml": "8857f6f294657cc364980b7d6f4dc06534d39f306c2e5f349c6041ef1158fbdb",
+        "TEST-dev.mcaicore.C4SequenceTest.xml": "c60705900585d7881e6bbf299191ed6f5c774aa683e79fbb3cd5d232c9d35993",
+        "TEST-dev.mcaicore.C4TargetingTest.xml": "8981f53c70633447b6cfd994d1ca892a6a3e82b68eba427c0839fa3d4f0a4cd8",
+        "TEST-dev.mcaicore.DropProvenanceLedgerOracleFailureTest.xml": "9d7316c6e8283e19f463f791d90e7c61a547c74e09f1db899fba92d685fbe5d9",
+        "TEST-dev.mcaicore.Round2AttackTest.xml": "b6fee5df89e48facc1940af54ef73168c6d34eecba061dd014b21109c7c2f714",
+        "TEST-dev.mcaicore.Round3AttackTest.xml": "cd185dc34ff0f8202d17af72bda03b71709afda36739ed0f3f56c6d6163bfcb2",
+        "TEST-dev.mcaicore.Round5AttackTest.xml": "32c1305063167eb7bb939145ab456290d012664a4a4ad6f36f034905e3b71051",
+        "TEST-dev.mcaicore.Round5RegressionTest.xml": "8a2bb33653af846b82378bd16733b8878b493417acc3612709d8eb19cdc08e0f",
+        "TEST-dev.mcaicore.StageAExamTest.xml": "74705e3cb4e5498b6e865a66dbb134b0d3435d0238a67e343b6ccf40122ebb31",
+        "TEST-dev.mcaicore.StageBContractTest.xml": "16057d9c73e961052b0fed3a8c2a902115bb90691dc46fc744d853dd30ffd004",
+        "TEST-dev.mcaicore.StageBStabilityTest.xml": "0a1b32459425c3b25b0379b9e41c7536790c4bcf35f0a07957a4ceb3d006608c",
+        "TEST-dev.mcaicore.StageC1ControlManagerTest.xml": "faa6921074414e9d464db5f2327846450489c596a941efcc4755bc5311f7c28e",
+        "TEST-dev.mcaicore.StageC2SurvivalGuardTest.xml": "83af6121ffa09d50825202ab32bec23ea5602ae4eb7f41f647eaee72692af6fd",
+        "TEST-dev.mcaicore.StageC3ExternalTaskTest.xml": "69953277b63962767b7e6d4953cf3953de75a69c79b760f4b707282cf102e22d",
+        "TEST-dev.mcaicore.StageC3FinalizingDropsTest.xml": "831e6177622347c9efb4a39ab94b4bb862b2fff9e23977cd3089aa5954cd6251",
+        "TEST-dev.mcaicore.StageDPendingTest.xml": "eedcc6886723b06e416a8778264ad794b4b4232919ef699cd689609f89bb4f4f"
+      }
+    },
+    "fabric": {
+      "totals": {
+        "discovered": 106,
+        "passed": 106,
+        "failed": 0,
+        "errors": 0,
+        "xml_skipped": 0,
+        "disabled": 0,
+        "other_skipped": 0
+      },
+      "xml_sha256": {
+        "TEST-dev.mcaicore.fabric.BackgroundAutonomyTest.xml": "e25b5aaf40091c6963714aac87e45f15085881e31f5151c3e654ab35ff1b3f0e",
+        "TEST-dev.mcaicore.fabric.BridgeEmergencyStopTest.xml": "93068119666cd1e043d1be02c0b9f095471f0d294df99be2ad7643dc91fbb72f",
+        "TEST-dev.mcaicore.fabric.C3DevCommandsTest.xml": "22dfaf0a897c559f6ee596b6f116dedd26c5e42cde981c64fcfc53db6a212c3e",
+        "TEST-dev.mcaicore.fabric.C3DiagnosticsTest.xml": "bc59dd7f109dbd52320c64d411c736571376d8ea5426e0c0fbbec5920bbf0a19",
+        "TEST-dev.mcaicore.fabric.C3PhysicalInputTest.xml": "c99816aa935ab8be2ab2c605e8b4b30618f436424376aa7e99db47d0fcfcc994",
+        "TEST-dev.mcaicore.fabric.C3PlayerLifeTest.xml": "95c80984c5342ffb35e7aea3ac1860cff68a3e240e1413e7f8f5770a08e22395",
+        "TEST-dev.mcaicore.fabric.C4CommandsTest.xml": "83c9e71c3358a7d48c5d055c8c3b1bbd0667f5ac825cf6d522990bcc057a8e62",
+        "TEST-dev.mcaicore.fabric.C4HomeFallbackTest.xml": "c0414015d54ef910085f24200bc92ede36925ef6c9af09a7c3c2745c290385ce",
+        "TEST-dev.mcaicore.fabric.C4PickupTest.xml": "861336cad16e5564554dba33a98f1d75a8530619ef013a388c319beba43cf90f",
+        "TEST-dev.mcaicore.fabric.C4RouteSteeringTest.xml": "7983a419a082dcc22966dd09416f26cd56bed3465b3b04c6fae4054557ca55ea",
+        "TEST-dev.mcaicore.fabric.C4TreeExhaustionTest.xml": "4ee4cc330e75a6c13fe064c869a357c8ec7614e06d86d91eb3d7bb636b8c90d4",
+        "TEST-dev.mcaicore.fabric.FabricGuardRetreatTest.xml": "79bc1d5f4e8081b09b56170d2279166bd108360b38e18389c94d8ebe7a529a04",
+        "TEST-dev.mcaicore.fabric.McpFabricBridgeProbeTest.xml": "9e5166aaaf58a249845f18bec167794eaeab73e48f4d328eaa4caa6802a36532",
+        "TEST-dev.mcaicore.fabric.NativeBaritoneNavTest.xml": "ed58b13c3677c9bb59b21cddab711e081290ab7373c184e90860ba31a9aa8d89",
+        "TEST-dev.mcaicore.fabric.NavFlightRecorderTest.xml": "8940f1edec6e717114fc6b7d584d93fe8c53eaa5ab3c34d4d4b5d80567b9c3c1",
+        "TEST-dev.mcaicore.fabric.NavTestHarnessTest.xml": "ce134585667472d1a73b18c0f25f3135f9532e826708fd8a3b3f4d15e3b65517",
+        "TEST-dev.mcaicore.fabric.server.IntegratedOakDropPublicationTest.xml": "1049a28d62d9d8e9a66951797fbd4f43f19d366409ad41086c8f3a0709d4cd51"
+      }
+    }
+  },
+  "runs": {
+    "baseline": {
+      "exit": -8,
+      "timing": {
+        "pid": 13072,
+        "total_seconds": 34.719,
+        "after_stop_observed_seconds": 15.328
+      },
+      "completed_markers": [
+        "Human control gameplay assertions passed"
+      ],
+      "watchdog_reported": true,
+      "evidence_sha256": {
+        "active.threads.txt": "e78b32ba4b51d9f3d61ac4c8c922f90368d2dd7a333289b88777676c42e90ed8",
+        "console.log": "42dc1f6c2bcafb1f69b95c335d07a4b6c50e8fac494059a04e975d32a4245b67",
+        "crash-reports/crash-2026-12-02_23.37.59-client.txt": "e40d3fe08ab82d13856eb6ef2807045f5f9b92862d9313f774711c3bb367f1b9",
+        "exit-code.txt": "96cfd0cd2835f0ef0bf32d6d0b981571a342bf59c8d7a1463e57b68544df4334",
+        "post-main.threads.txt": "c7b0a020d8d0a196c2a7826ca04a64c058bd68c9b8c24bbe6092dcf51f7aea6f",
+        "thread-starts.txt": "a097511eaf9e23a57f7eee40c56e893820ff9f78aea3d648adeea1066983fea1",
+        "threads.jfr": "345da8c634ea3586ef36bf43b15293fb86bf03f5d61a3353ab6411c1c9a7f4f2",
+        "timing.json": "8e5a2e36854bc681a9f857a3d8eaa3977cad4e0ebf7b40abd9c68a6ca318708e"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0.jar": "49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "mcaicore-0.4.0-dev.jar": "4282a2bd028296e2a254a9365f8d6b95f086c5f889f69776eef6f6ee26242689",
+        "mcaicore-input-test.jar": "41d165b9cc5fee02f637e2008f5ff311bd608ccbc988a90057cd006d1d674f33"
+      }
+    },
+    "baritone-control": {
+      "exit": -8,
+      "timing": {
+        "pid": 33652,
+        "total_seconds": 43.406,
+        "after_stop_observed_seconds": 15.156
+      },
+      "completed_markers": [
+        "World cycle completed"
+      ],
+      "watchdog_reported": true,
+      "evidence_sha256": {
+        "active.threads.txt": "db4f9281c8cba403139bd2114bb93977e67ea5d72b762622a18ec49a8cbda061",
+        "console.log": "3c13b1935546794e4cc5ba5cf35a653ce20665582ea955b65c03df2f08d6fad1",
+        "crash-reports/crash-2026-12-02_23.39.29-client.txt": "dd0c700636c6812ab7f4c5d1fe30ce555ec9b075131665d806d3af066ab3eb29",
+        "exit-code.txt": "96cfd0cd2835f0ef0bf32d6d0b981571a342bf59c8d7a1463e57b68544df4334",
+        "post-main.threads.txt": "fdc466a7ca493ab047d19192b62c4a47f37e01791f7e8272820e7793aeee0dfb",
+        "threads.jfr": "5fcf000bcf935dea16f8c41631e2fa8470dd20956c95e17bd534f03e73657e16",
+        "timing.json": "3a7a4dce171afa23b605c0e18670e5c4fde95917369f747dc5a011e449971ddb"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0.jar": "49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "world-cycle.jar": "efe40909ae984f2ee88656c6048d824becd1092a6b2c9694e8bfe22aba426ee0"
+      }
+    },
+    "fabric-control": {
+      "exit": 0,
+      "timing": {
+        "pid": 27932,
+        "total_seconds": 19.579,
+        "after_stop_observed_seconds": 0.094
+      },
+      "completed_markers": [
+        "World cycle completed"
+      ],
+      "watchdog_reported": false,
+      "evidence_sha256": {
+        "active.threads.txt": "7896c0078afc5f5b634c53f175958c7d8c3dc0b9fc76d9b268602fbd39e079df",
+        "console.log": "535cd65867930f3a5db26b246b3802c4706ca5376f697a44b38f9a075a9728f4",
+        "exit-code.txt": "13bf7b3039c63bf5a50491fa3cfd8eb4e699d1ba1436315aef9cbe5711530354",
+        "timing.json": "bb1ad04cb9ba2c55cf51129bff74db758bddb2dd3f95267f979b286a0e9df5db"
+      },
+      "mod_sha256": {
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "world-cycle.jar": "efe40909ae984f2ee88656c6048d824becd1092a6b2c9694e8bfe22aba426ee0"
+      }
+    },
+    "upstream-control": {
+      "exit": 0,
+      "timing": {
+        "pid": 31804,
+        "total_seconds": 19.656,
+        "after_stop_observed_seconds": 0.172
+      },
+      "completed_markers": [
+        "World cycle completed"
+      ],
+      "watchdog_reported": false,
+      "evidence_sha256": {
+        "active.threads.txt": "7e45d4d8a5981b7768b5136b4dd2acd1e13ad8fd780128f5a0decd8b826a6382",
+        "console.log": "127950221de58921eeadddd121ed8437375e6b4c84c8b9aee53644e7c0471b63",
+        "exit-code.txt": "13bf7b3039c63bf5a50491fa3cfd8eb4e699d1ba1436315aef9cbe5711530354",
+        "timing.json": "6ec4dc09c27997035938e815c7c4ec6284cd8b4fa935cc884fc2f212f1d44c9e"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0-3-g5bb372ef.jar": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "world-cycle.jar": "efe40909ae984f2ee88656c6048d824becd1092a6b2c9694e8bfe22aba426ee0"
+      }
+    },
+    "candidate-mcp": {
+      "exit": -8,
+      "timing": {
+        "pid": 14072,
+        "total_seconds": 34.109,
+        "after_stop_observed_seconds": 15.343
+      },
+      "completed_markers": [
+        "Human control gameplay assertions passed"
+      ],
+      "watchdog_reported": true,
+      "evidence_sha256": {
+        "active.threads.txt": "51e4e62861b044e317a36b292a41c14b4922eb08db6412fc6dd5bb3bc69b487b",
+        "bridge-observations.txt": "6366bdc7af5eb6fe4bb2f47cae73bd28926a6d8d285ce98e88727b051ada2ff4",
+        "console.log": "37d0436069adf6e798f9c4521d41f4c50101bfd341c0fba130a04d3adb405820",
+        "crash-reports/crash-2026-12-02_23.44.50-client.txt": "43ccb0e035aed548da8aead5861d5d74ab4a4055b4f3c55155743874e51745e6",
+        "exit-code.txt": "96cfd0cd2835f0ef0bf32d6d0b981571a342bf59c8d7a1463e57b68544df4334",
+        "post-main.threads.txt": "dc622bfcef758dc9f6eaf179a4061c5c33f796acbf0a18b1f0b54d401b7f364c",
+        "threads.jfr": "5f28d716987290005bf04c236bcc2ed4bcade88109e6aaf9ac1c3c5cee1e3480",
+        "timing.json": "9db3fd64e086b1dab6ce57419aa2c200410901407e47dd25246dd74f5dbed023"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0.jar": "49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "mcaicore-0.4.0-dev.jar": "4282a2bd028296e2a254a9365f8d6b95f086c5f889f69776eef6f6ee26242689",
+        "mcaicore-input-test.jar": "576b712369e3f9087d73edc5fabcb9adead90f870072ce73bac5297bf9b747f2",
+        "mcpfabric-0.10.0+26.3.jar": "18f5a058013103f10d7734944dc8816ba485462356712adc2c1c54fef8707015"
+      }
+    },
+    "candidate-mcp-worlds": {
+      "exit": 1,
+      "timing": {
+        "pid": 24492,
+        "total_seconds": 31.234,
+        "after_stop_observed_seconds": null
+      },
+      "completed_markers": [
+        "Human control gameplay assertions passed"
+      ],
+      "watchdog_reported": false,
+      "evidence_sha256": {
+        "active.threads.txt": "b5407ccd8ce4ef5b4d688104b21461b53943d0c343518d58501e8b8ae3446c3a",
+        "bridge-observations.txt": "cb95452532256ab22cedcccf61ac479f389e099757ad472050e51feb6e7d74d5",
+        "console.log": "b375d2b96d7c18c962468cf45beba7fe1f6c08750586db362072a0e012b00bcf",
+        "exit-code.txt": "f1b2f662800122bed0ff255693df89c4487fbdcf453d3524a42d4ec20c3d9c04",
+        "timing.json": "0a249a7ab53edfbb6e0a089b114ca367e77137da8b51de1d52b32772c8595957"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0.jar": "49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "mcaicore-0.4.0-dev.jar": "4282a2bd028296e2a254a9365f8d6b95f086c5f889f69776eef6f6ee26242689",
+        "mcaicore-input-test.jar": "451189a37d9d422411d6a190126aa7d5d9eae8fa59540fc3752cfaa1f50eb18e",
+        "mcpfabric-0.10.0+26.3.jar": "18f5a058013103f10d7734944dc8816ba485462356712adc2c1c54fef8707015"
+      }
+    },
+    "candidate-mcp-native": {
+      "exit": -8,
+      "timing": {
+        "pid": 11804,
+        "total_seconds": 37.141,
+        "after_stop_observed_seconds": 15.328
+      },
+      "completed_markers": [
+        "Human control gameplay assertions passed",
+        "C4 native navigation takeover assertions passed"
+      ],
+      "watchdog_reported": true,
+      "evidence_sha256": {
+        "active.threads.txt": "e38b45844594c645a0a1622ca7d50327dc32a0b5fe665aaaa3a44458105ccaa9",
+        "bridge-observations.txt": "08267735af95cf5c8073830b7d6258a9b21ee35e399ee60b0c9708cf22f14e5b",
+        "console.log": "9d19bd0fedc5a56ebefffcdeb80e30e56628fa8276e7db62f2ab384bd7805d94",
+        "crash-reports/crash-2026-12-02_23.55.06-client.txt": "30d264248b38c0c64d329faa4f32afa7158296874735d9cf0bae28666209a368",
+        "exit-code.txt": "96cfd0cd2835f0ef0bf32d6d0b981571a342bf59c8d7a1463e57b68544df4334",
+        "post-main.threads.txt": "ffab80bfd10a06c5d10f7b42d986cc3e7ff59c1565e1f86ded8ed84f93926fd2",
+        "threads.jfr": "773767feb2501ea2bd5f826c239fb64486ddd6b9afd84ac76ab418bc75203cbd",
+        "timing.json": "4c013ff7a65fdc90581f83f2e8662da32687615620a4ece8508b50bdc7b65a20"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0.jar": "49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "mcaicore-0.4.0-dev.jar": "4282a2bd028296e2a254a9365f8d6b95f086c5f889f69776eef6f6ee26242689",
+        "mcaicore-input-test.jar": "11a96d01eb69c2ebac95348c017ab58d584d6a97e084713e01ce1e1eb4074ad4",
+        "mcpfabric-0.10.0+26.3.jar": "18f5a058013103f10d7734944dc8816ba485462356712adc2c1c54fef8707015"
+      }
+    },
+    "candidate-mcp-residency": {
+      "exit": -8,
+      "timing": {
+        "pid": 14452,
+        "total_seconds": 39.469,
+        "after_stop_observed_seconds": 15.266
+      },
+      "completed_markers": [
+        "Human control gameplay assertions passed",
+        "C4 native navigation takeover assertions passed",
+        "HOME and C3 chunk residency assertions passed"
+      ],
+      "watchdog_reported": true,
+      "evidence_sha256": {
+        "active.threads.txt": "07e562460d6866aa2b78135b18d3524f2296ee97c1f391f625d8dbfccc8495e4",
+        "bridge-observations.txt": "3c05d619e48c988696fe8e6941562a5b6e9445796688af22cb77872e4bb2f566",
+        "console.log": "fff80adbd692ad71e8929c37571a599d0e4e348fc3ca1a9e90812a0f240b5bfc",
+        "crash-reports/crash-2026-12-03_00.12.00-client.txt": "43acc91e11795b31601c51396c042e01a248458c4f4474f03a66b5038884d571",
+        "exit-code.txt": "96cfd0cd2835f0ef0bf32d6d0b981571a342bf59c8d7a1463e57b68544df4334",
+        "post-main.threads.txt": "7c8e9e9ffbba906b09f5232a0df853c978b1fbf1a6956bc31b6963f7664f89a7",
+        "thread-starts.txt": "8f17e14ad64f0cd1e9e325b2b2b039360d28bb48107ca07f4439d896cf6e12b7",
+        "threads.jfr": "6ee6d38f2e8e26f79c637fbd95d853314e7b73cdede11fbd32305e2e698058f2",
+        "timing.json": "43c7832b08432a6b6550a6f1f26fe78bafbb8183231faaf62fbfdd94569b19e8"
+      },
+      "mod_sha256": {
+        "baritone-api-fabric-1.20.0.jar": "49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6",
+        "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+        "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+        "mcaicore-0.4.0-dev.jar": "8174a33b3aa22a0c9ded23d782c264a4af4bf53b4d7f529e3acb4a6b220a84b9",
+        "mcaicore-input-test.jar": "362761003a6d45b4898d02156574e8a70c76f4ee7870e51a9593f5e506744f0c",
+        "mcpfabric-0.10.0+26.3.jar": "18f5a058013103f10d7734944dc8816ba485462356712adc2c1c54fef8707015"
+      }
+    },
+    "loom": {
+      "exit": 1,
+      "timing": {
+        "pid": 25336,
+        "total_seconds": 48.328,
+        "after_stop_observed_seconds": 16.797
+      },
+      "completed_markers": [
+        "Human control gameplay assertions passed",
+        "C4 native navigation takeover assertions passed",
+        "HOME and C3 chunk residency assertions passed"
+      ],
+      "watchdog_reported": true,
+      "evidence_sha256": {
+        "command.json": "de37730eb0b46b30b5297d5e16cc56e67b03b7d6468505eaf23846e8d5adae35",
+        "console.log": "d2935ad3e6420c8843bfdb5158f40f339308cdf5658b21d8cac52fa2cddab022",
+        "crash-2026-12-03_00.12.50-client.txt": "9970244f6b4690667136273f66338d1a3bf270dbf7378eac5e1fd84944d057c8",
+        "exit-code.txt": "f1b2f662800122bed0ff255693df89c4487fbdcf453d3524a42d4ec20c3d9c04",
+        "post-main-16816.threads.txt": "c37bcfd75acbab0e228abe02b30348f5b5a20a452115c2b905bc1f6a020a3875",
+        "timing.json": "9807f90b41b0a32cddd447729efc998f511db99b12ff3faee30a4447f8da5fc2"
+      }
+    }
+  }
+}

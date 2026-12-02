@@ -17,6 +17,8 @@ The `experiment/c4-readiness` branch preserves the earlier control, tree scan, u
 
 ## Roadmap
 
-1. Bind an installed build to a new controlled run. Capture N1 descent and N2 cancellation, setting restoration and HOME behavior on that same build.
+1. Capture live N1 descent and N2 HOME completion on the candidate. A packaged N2 approach already demonstrated movement, HUMAN takeover, route cancellation and restoration of the checked settings.
 2. Verify physical input priority, guard takeover, GUI focus transitions and shutdown on the candidate. The optional telemetry writer uses the Minecraft noncritical I/O pool, which warrants a fresh shutdown observation.
 3. Exercise unloaded terrain and the receipt boundary between tasks. Record observed results and unresolved cases before requesting release acceptance.
+
+The [Nether autonomy proposal](nether-autonomy-architecture.md) defines a walking-survey MVP, dimension-qualified retreat and the acceptance conditions for later portal and collection work.
