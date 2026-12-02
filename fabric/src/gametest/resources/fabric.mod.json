@@ -4,7 +4,11 @@
   "version": "1.0.0",
   "environment": "client",
   "entrypoints": {
-    "fabric-client-gametest": ["dev.mcaicore.fabric.HumanControlGameTest", "dev.mcaicore.fabric.NativeNavigationGameTest"]
+    "fabric-client-gametest": [
+      "dev.mcaicore.fabric.HumanControlGameTest",
+      "dev.mcaicore.fabric.NativeNavigationGameTest",
+      "dev.mcaicore.fabric.ChunkResidencyGameTest"
+    ]
   },
   "depends": {
     "mcaicore": "*"

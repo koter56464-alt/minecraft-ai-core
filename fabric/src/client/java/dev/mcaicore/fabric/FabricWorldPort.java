@@ -740,7 +740,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private boolean isChunkLoaded(BlockPos pos) {
-        return client.level.hasChunk(
+        return client.level.getChunkSource().hasChunk(
                 SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
     }
 
