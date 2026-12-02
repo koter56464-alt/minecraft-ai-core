@@ -2,6 +2,6 @@
   "required": true,
   "package": "dev.mcaicore.fabric.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["C4AttackRetentionMixin"],
+  "client": ["C4AttackRetentionMixin", "KeyboardInputMixin", "MouseInputMixin"],
   "injectors": { "defaultRequire": 1 }
 }

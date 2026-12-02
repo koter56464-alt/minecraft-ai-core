@@ -35,6 +35,13 @@ loom {
 
 sourceSets.main.java.srcDir('../src/main/java')
 
+fabricApi.configureTests {
+    createSourceSet = true
+    modId = 'mcaicore_input_test'
+    enableGameTests = false
+    enableClientGameTests = true
+}
+
 repositories { mavenCentral() }
 
 dependencies {
@@ -45,6 +52,7 @@ dependencies {
     // Install separately as Fabric mods at runtime; do not bundle them.
     compileOnly files('libs/baritone-api-fabric-1.20.0.jar')
     compileOnly files('libs/mcpfabric-0.10.0+26.3.jar')
+    gametestRuntimeOnly files('libs/baritone-api-fabric-1.20.0.jar')
 }
 
 // Minecraft 26.3 dependency classes use Java 25 bytecode. Shared domain source

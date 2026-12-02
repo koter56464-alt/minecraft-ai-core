@@ -876,19 +876,15 @@ public final class FabricWorldPort implements GuardPort {
         return client != null && client.isWindowActive();
     }
 
-    /**
-     * Stage C1 human-takeover sensor: physical movement bindings are held while the
-     * Minecraft window is active and no screen/overlay consumes them. Reads physical key
-     * state, never Baritone's forced inputs, so the Guard's own swim-up override cannot trigger it.
-     */
-    public boolean isManualMovementTakeover() {
+    /** Samples the current bindings directly so Guard and Baritone key overrides cannot trigger takeover. */
+    boolean isManualInputDown() {
         return isManualInputActive(isWindowActive(), isGuiOpen(), isManualOverridePressed());
     }
 
-    boolean isC4ManualInput() {
-        return isManualMovementTakeover() || isManualInputActive(isWindowActive(), isGuiOpen(),
-                client != null && client.options != null
-                        && (isPhysicalKeyDown(client.options.keyAttack) || isPhysicalKeyDown(client.options.keyUse)));
+    /** Movement-only query retained for callers that sample movement separately from Attack and Use. */
+    public boolean isManualMovementTakeover() {
+        return isWindowActive() && !isGuiOpen() && client.options != null
+                && matchesMovementBinding(FabricWorldPort::isPhysicalKeyDown);
     }
 
     /** Stage C1: Baritone is actually moving the player (path or task process). Query only. */
@@ -906,16 +902,24 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private boolean isManualOverridePressed() {
-        if (client == null || !isWindowActive() || client.options == null) return false;
-        return isPhysicalKeyDown(client.options.keyJump)
-                || isPhysicalKeyDown(client.options.keyUp)
-                || isPhysicalKeyDown(client.options.keyDown)
-                || isPhysicalKeyDown(client.options.keyLeft)
-                || isPhysicalKeyDown(client.options.keyRight)
-                || isPhysicalKeyDown(client.options.keyShift);
+        return isWindowActive() && matchesManualBinding(FabricWorldPort::isPhysicalKeyDown);
     }
 
-    private static boolean isPhysicalKeyDown(KeyMapping mapping) {
+    boolean matchesManualBinding(Predicate<KeyMapping> matches) {
+        if (client == null || client.options == null) return false;
+        var options = client.options;
+        return matches.test(options.keyAttack) || matches.test(options.keyUse)
+                || matches.test(options.keySprint) || matchesMovementBinding(matches);
+    }
+
+    private boolean matchesMovementBinding(Predicate<KeyMapping> matches) {
+        var options = client.options;
+        return matches.test(options.keyUp) || matches.test(options.keyDown)
+                || matches.test(options.keyLeft) || matches.test(options.keyRight)
+                || matches.test(options.keyJump) || matches.test(options.keyShift);
+    }
+
+    static boolean isPhysicalKeyDown(KeyMapping mapping) {
         if (mapping == null) return false;
         var bound = KeyMappingHelper.getBoundKeyOf(mapping);
         if (bound == null || bound.equals(InputConstants.UNKNOWN)) return false;

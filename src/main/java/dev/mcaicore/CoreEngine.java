@@ -127,8 +127,7 @@ public final class CoreEngine {
 
     /** Preferred API for the AI bridge: BUSY is a typed outcome, never an exception. */
     public StartResult tryStartMining(String itemId, int goalCount, int tickBudget) {
-        if (sequenceLease || activeTaskStatus() || guardMode != GuardMode.NONE
-                || status == Status.EMERGENCY_STOPPED) {
+        if (controlOwner() != ControlOwner.NONE) {
             return new StartResult(StartOutcome.BUSY, null, status);
         }
         if (itemId == null || itemId.isBlank() || goalCount <= 0 || tickBudget <= 0) {
@@ -731,7 +730,7 @@ public final class CoreEngine {
 
     /** SOFT_PAUSE requires the WorldPort to send the actual navigation pause. */
     public void softPauseForGuard() {
-        if (guardMode != GuardMode.NONE || status == Status.EMERGENCY_STOPPED) return;
+        if (guardMode != GuardMode.NONE || humanHold != ControlManager.HumanHold.NONE) return;
         if (hasExternalTask()) {
             acquireSurvivalGuard("GUARD_SOFT_PAUSE");
             return;
@@ -745,7 +744,7 @@ public final class CoreEngine {
 
     /** HARD_HANDOFF completely gives navigation control to safety Guard. */
     public void hardHandoffToGuard() {
-        if (status == Status.EMERGENCY_STOPPED || guardMode == GuardMode.HARD_HANDOFF) return;
+        if (humanHold != ControlManager.HumanHold.NONE || guardMode == GuardMode.HARD_HANDOFF) return;
         if (hasExternalTask()) {
             acquireSurvivalGuard("GUARD_HARD_HANDOFF");
             return;
@@ -873,7 +872,8 @@ public final class CoreEngine {
 
     void releaseSurvivalGuard(boolean humanOverride, String reason) {
         advanceEpoch();
-        guardMode = humanOverride ? GuardMode.OVERRIDDEN : GuardMode.NONE;
+        guardMode = humanOverride && guardMode == GuardMode.ACTIVE ? GuardMode.OVERRIDDEN : GuardMode.NONE;
+        preGuardStatus = Status.IDLE;
         status = humanOverride ? Status.BLOCKED : Status.AWAITING_EXPLICIT_COMMAND;
         blockReason = humanOverride ? reason : null;
         world.stopAllMovement();

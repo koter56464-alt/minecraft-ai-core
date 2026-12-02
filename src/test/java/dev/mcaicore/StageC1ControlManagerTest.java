@@ -199,6 +199,70 @@ class StageC1ControlManagerTest {
     }
 
     @Test
+    void directTaskAndGuardEntryPointsRespectAnOrdinaryHumanHold() {
+        SimWorld world = new SimWorld();
+        CoreEngine engine = new CoreEngine(world);
+        ControlManager control = new ControlManager(engine, world);
+        GuardV1 guard = new GuardV1(engine, world);
+        control.acquireMining(DIAMOND, 3, 100);
+        control.humanCancel("MANUAL");
+        var terminal = engine.report();
+        assertEquals(CoreEngine.StartOutcome.BUSY, engine.tryStartMining(DIAMOND, 1, 20).outcome());
+        assertNull(engine.startMining(DIAMOND, 1, 20));
+        engine.softPauseForGuard();
+        engine.hardHandoffToGuard();
+        world.inLava = true;
+        assertEquals(GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR, guard.tick().action());
+        engine.tick();
+        assertEquals(terminal, engine.report());
+        assertEquals(GuardPlan.SAFE, world.plan);
+        assertEquals(0, world.guardSteps);
+        assertEquals(0, world.pauses);
+        assertNull(engine.currentToken());
+
+        control.humanRelease("F9");
+        guard.tick();
+        assertEquals(ControlManager.Authority.GUARD, control.owner());
+        assertEquals(1, world.guardSteps);
+        assertEquals(GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR, world.plan.action());
+    }
+
+    @Test
+    void manualInputStopsAnIndependentLegacyRescueEvenWithNoParkedTask() {
+        SimWorld world = new SimWorld();
+        CoreEngine engine = new CoreEngine(world);
+        ControlManager control = new ControlManager(engine, world);
+        GuardV1 guard = new GuardV1(engine, world);
+        world.inLava = true;
+        guard.tick();
+        int steps = world.guardSteps;
+        long epoch = control.controlEpoch();
+        var transition = control.onHumanInput(true, false);
+        assertEquals(ControlManager.TransitionKind.HUMAN_OVERRIDE, transition.kind());
+        assertFalse(transition.taskStopped());
+        assertEquals(1, world.allStops);
+        guard.tick();
+        assertEquals(epoch + 1, control.controlEpoch());
+        assertEquals(ControlManager.Authority.HUMAN, control.owner());
+        assertEquals(steps, world.guardSteps);
+    }
+
+    @Test
+    void legacyRescueReappliesItsPlanAfterStopAndReleaseBetweenGuardTicks() {
+        SimWorld world = new SimWorld();
+        CoreEngine engine = new CoreEngine(world);
+        ControlManager control = new ControlManager(engine, world);
+        GuardV1 guard = new GuardV1(engine, world);
+        world.inLava = true;
+        guard.tick();
+        control.onHumanInput(true, false);
+        assertEquals(GuardPlan.SAFE, world.plan);
+        control.humanRelease("F9");
+        guard.tick();
+        assertEquals(GuardPlan.Action.RETREAT_TO_SAFE_ANCHOR, world.plan.action());
+    }
+
+    @Test
     void humanCancelDuringGuardPausePreventsTaskResurrectionAfterSafetyRestored() {
         SimWorld world = new SimWorld();
         CoreEngine engine = new CoreEngine(world);
@@ -225,10 +289,10 @@ class StageC1ControlManagerTest {
         assertEquals(ControlManager.TransitionKind.NOOP, control.cancel("REPEAT_CANCEL").kind());
         assertEquals(ControlManager.TransitionKind.NOOP, control.revokeByHuman("REPEAT_OVERRIDE").kind());
         assertEquals(3L, control.controlEpoch());
-        // SOFT_PAUSE route must be physically cancelled so unpausing on Guard release won't move
-        assertEquals(1, world.taskStops);
+        // Cancel both the parked task route and any movement issued by the Guard.
+        assertEquals(1, world.allStops);
 
-        // Hazard clears; Guard still operates independently on ticks and releases after 2 safe readings
+        // Remaining safe ticks cannot resurrect the parked task.
         world.lavaNearby = false;
         control.tick(guard::tick);
         control.tick(guard::tick);
@@ -432,7 +496,7 @@ class StageC1ControlManagerTest {
         @Override public void stopTaskMovement() { taskStops++; }
         @Override public void pauseTaskMovement() { pauses++; }
         @Override public void resumeOrReplanTaskMovement() { replans++; }
-        @Override public void stopAllMovement() { allStops++; }
+        @Override public void stopAllMovement() { allStops++; plan = GuardPlan.SAFE; }
         @Override public void performGuardStep() { guardSteps++; }
     }
 }

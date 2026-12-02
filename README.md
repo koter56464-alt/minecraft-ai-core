@@ -27,13 +27,15 @@ Use Minecraft Java Edition **26.3**, Fabric Loader **0.20.1**, Fabric API **0.16
 | F6 | Request the C3 test mining task for one stone, radius 8 |
 | F7 | Record a safe home anchor |
 | F8 | Emergency stop and revoke control |
-| F9 | Clear the emergency locally |
+| F9 | Release a human hold locally |
 | F10 | Request return to the recorded home |
 | `/mcaicore-c4 oak` | Start a 16-log oak mission from the current position |
 | `/mcaicore-c4 status` | Show mission state |
 | `/mcaicore-c4 oak llm` | Request a bounded decision through the local planner bridge |
 
-C4 uses its start position as mission HOME. F7 sets the separate manual home anchor. Configure ordinary key bindings in Minecraft Controls. The client also recognizes physical F8 as an emergency fallback.
+C4 uses its start position as mission HOME. F7 sets the separate manual home anchor.
+
+During gameplay, pressing a movement, Attack or Use binding takes control from C3, C4 or SurvivalGuard. The player can continue the action that triggered takeover. Release the stop key and press F9 to clear the hold. Starting another mining task requires a new request. Bindings follow Minecraft Controls, and physical F8 remains available after rebinding.
 
 Supply an initial radius with `/mcaicore-c4 oak RADIUS` (1–16). Radius 8, the local default, can expand to 12 and 16. Other starting radii remain fixed. Manual input or guard intervention can end the mission.
 

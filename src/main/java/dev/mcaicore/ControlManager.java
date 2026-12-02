@@ -299,7 +299,7 @@ public final class ControlManager {
         String verb = baritoneCancelVerb(message, prefix);
         synchronized (lock) {
             if (verb == null) return noopLocked("NOT_A_CANCEL_COMMAND");
-            if (!engine.hasRunningOrParkedTask() && engine.guardMode() != CoreEngine.GuardMode.ACTIVE) {
+            if (!engine.hasRunningOrParkedTask() && ownerLocked() != Authority.GUARD) {
                 return noopLocked("NO_AGENT_WORK");
             }
             return humanCancel("HUMAN_BARITONE_" + verb.toUpperCase(Locale.ROOT));
@@ -407,16 +407,15 @@ public final class ControlManager {
             boolean stopped;
             try {
                 if (engine.humanHold() != HumanHold.EMERGENCY_STOP) engine.setHumanHold(HumanHold.CANCELLED);
-                if (engine.guardMode() == CoreEngine.GuardMode.ACTIVE) {
+                if (from == Authority.GUARD) {
+                    stopped = engine.hasRunningOrParkedTask();
                     engine.releaseSurvivalGuard(true, reason);
-                    stopped = false;
                 } else {
                     stopped = engine.revokeTaskControl(reason, TaskOutcome.CANCELLED_BY_HUMAN);
-                }
-                if (!stopped && engine.guardMode() == CoreEngine.GuardMode.NONE
-                        && engine.status() != CoreEngine.Status.EMERGENCY_STOPPED) {
-                    // Guarantee a physical stop even if no engine task was live.
-                    world.stopTaskMovement();
+                    if (!stopped && engine.guardMode() == CoreEngine.GuardMode.NONE
+                            && engine.status() != CoreEngine.Status.EMERGENCY_STOPPED) {
+                        world.stopTaskMovement();
+                    }
                 }
                 leasedTaskId = null;
                 lastLeaseEpoch = -1;
@@ -447,7 +446,7 @@ public final class ControlManager {
     private boolean canHumanOverrideLocked(boolean baritoneDriving) {
         Authority owner = ownerLocked();
         return (owner == Authority.AGENT && (baritoneDriving || engine.hasExternalTask() || engine.hasSequenceLease()))
-                || (owner == Authority.GUARD && engine.guardMode() == CoreEngine.GuardMode.ACTIVE);
+                || owner == Authority.GUARD;
     }
 
     private Lease currentLeaseLocked() {

@@ -20,7 +20,7 @@ public final class GuardV1 {
     }
 
     public GuardPlan tick() {
-        if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) {
+        if (engine.controlOwner() == ControlOwner.HUMAN) {
             port.setSafetyRestored(false);
             // stopAllMovement() resets the adapter's plan to SAFE. Discard the
             // cached plan too, or F9 followed by the SAME hazard skips
@@ -28,7 +28,9 @@ public final class GuardV1 {
             previousPlan = GuardPlan.SAFE;
             consecutivelySafe = 0;
             seekAirLatch = false;
-            return GuardPlan.SAFE;
+            if (engine.status() == CoreEngine.Status.EMERGENCY_STOPPED) return GuardPlan.SAFE;
+            // Report the observed hazard during ordinary manual control without commanding the adapter.
+            return evaluate(Objects.requireNonNull(port.readSafety(), "safety sensors"));
         }
         SafetyReading reading = Objects.requireNonNull(port.readSafety(), "safety sensors");
         GuardPlan plan = evaluate(reading);
@@ -60,14 +62,15 @@ public final class GuardV1 {
         port.setSafetyRestored(reading.connected() && consecutivelySafe >= 2);
 
         { // Always-on Guard: even IDLE/completed tasks may need rescue.
+            CoreEngine.GuardMode before = engine.guardMode();
             if (plan.mode() == CoreEngine.GuardMode.HARD_HANDOFF
-                    && engine.guardMode() != CoreEngine.GuardMode.HARD_HANDOFF) {
+                    && before != CoreEngine.GuardMode.HARD_HANDOFF) {
                 engine.hardHandoffToGuard();
             } else if (plan.mode() == CoreEngine.GuardMode.SOFT_PAUSE
-                    && engine.guardMode() == CoreEngine.GuardMode.NONE) {
+                    && before == CoreEngine.GuardMode.NONE) {
                 engine.softPauseForGuard();
             }
-            if (!plan.equals(previousPlan)) port.setGuardPlan(plan);
+            if (engine.guardMode() != before || !plan.equals(previousPlan)) port.setGuardPlan(plan);
         }
         previousPlan = plan;
         engine.tick();
