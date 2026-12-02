@@ -9,9 +9,14 @@ import dev.mcaicore.TaskOutcome;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
@@ -28,36 +33,16 @@ public final class HumanControlGameTest implements FabricClientGameTest {
             world.getConnection().waitForChunksDownload();
             world.getServer().runCommand("gamemode creative @a");
             world.getServer().runCommand("execute at @p run setblock ~3 ~ ~ minecraft:stone");
-            var marker = context.computeOnClient(client -> client.player.blockPosition().offset(0, 1, 2));
-            world.getServer().runOnServer(server ->
-                    server.overworld().setBlockAndUpdate(marker, Blocks.GLASS.defaultBlockState()));
-            input.lookAt(marker);
-            context.waitFor(client -> {
-                var state = core.taskSnapshot();
-                return state != null && state.inputReady() && state.activeWorldTick() >= CoreEngine.BOOTSTRAP_MIN_TICKS
-                        && client.level.getBlockState(marker).is(Blocks.GLASS)
-                        && client.hitResult instanceof BlockHitResult hit && marker.equals(hit.getBlockPos());
-            }, 200);
-
-            input.pressKey(InputConstants.KEY_F6);
-            context.waitTick();
-            var mining = expect(context, core, ControlOwner.AGENT, HumanHold.NONE);
-            input.holdMouse(InputConstants.MOUSE_BUTTON_LEFT);
-            input.releaseMouse(InputConstants.MOUSE_BUTTON_LEFT);
-            var cancelled = expect(context, core, ControlOwner.HUMAN, HumanHold.CANCELLED);
-            if (mining.activeTaskId() == null || !mining.activeTaskId().equals(cancelled.lastTaskId())
-                    || cancelled.lastTaskOutcome() != TaskOutcome.CANCELLED_BY_HUMAN
-                    || cancelled.lastTaskConfirmedDelta() != 0) {
-                throw new AssertionError("C3 attack takeover: " + cancelled);
-            }
-            context.waitTick();
-            world.getConnection().waitForServerboundPackets();
-            if (!world.getServer().computeOnServer(server -> server.overworld().getBlockState(marker).isAir())) {
-                throw new AssertionError("The player's attack did not break the glass marker");
-            }
-            input.pressKey(InputConstants.KEY_F9);
-            context.waitTick();
-            expect(context, core, ControlOwner.NONE, HumanHold.NONE);
+            verifyAttackTakeover(context, world, core, () -> {
+                input.holdMouse(InputConstants.MOUSE_BUTTON_LEFT);
+                input.releaseMouse(InputConstants.MOUSE_BUTTON_LEFT);
+            });
+            context.runOnClient(client -> {
+                client.options.keyAttack.setKey(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_F17));
+                KeyMapping.resetMapping();
+            });
+            context.waitTicks(CoreEngine.SETTLE_TICKS);
+            verifyAttackTakeover(context, world, core, () -> input.pressKey(InputConstants.KEY_F17));
 
             context.runOnClient(client -> {
                 client.options.keyUse.setKey(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_F16));
@@ -85,6 +70,19 @@ public final class HumanControlGameTest implements FabricClientGameTest {
             world.getConnection().waitForServerboundPackets();
             if (!world.getServer().computeOnServer(server -> server.getPlayerList().getPlayers().getFirst()
                     .getUseItem().is(Items.SHIELD))) throw new AssertionError("F8 interrupted the player's shield");
+            world.getServer().waitFor(server -> server.getPlayerList().getPlayers().getFirst().isBlocking(), 20);
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                var blocked = Stats.CUSTOM.get(Stats.DAMAGE_BLOCKED_BY_SHIELD);
+                int before = player.getStats().getValue(blocked);
+                float health = player.getHealth();
+                var type = server.registryAccess().lookupOrThrow(Registries.DAMAGE_TYPE).getOrThrow(DamageTypes.MOB_ATTACK);
+                var inFront = player.position().add(player.getLookAngle().scale(2));
+                player.hurtServer(server.overworld(), new DamageSource(type, inFront), 2.0F);
+                if (player.getStats().getValue(blocked) <= before || player.getHealth() != health) {
+                    throw new AssertionError("Server did not credit the shield with blocking the hit across F8");
+                }
+            });
             input.releaseKey(InputConstants.KEY_F16);
             input.holdKey(InputConstants.KEY_F9);
             context.waitTick();
@@ -105,6 +103,40 @@ public final class HumanControlGameTest implements FabricClientGameTest {
             context.restoreDefaultGameOptions();
         }
         LoggerFactory.getLogger(HumanControlGameTest.class).info("Human control gameplay assertions passed");
+    }
+
+    private static void verifyAttackTakeover(ClientGameTestContext context, TestSingleplayerContext world,
+                                             MinecraftAiCoreClient core, Runnable pressAttack) {
+        var input = context.getInput();
+        var marker = context.computeOnClient(client -> client.player.blockPosition().offset(0, 1, 2));
+        world.getServer().runOnServer(server ->
+                server.overworld().setBlockAndUpdate(marker, Blocks.GLASS.defaultBlockState()));
+        input.lookAt(marker);
+        context.waitFor(client -> {
+            var state = core.taskSnapshot();
+            return state != null && state.inputReady() && state.activeWorldTick() >= CoreEngine.BOOTSTRAP_MIN_TICKS
+                    && client.level.getBlockState(marker).is(Blocks.GLASS)
+                    && client.hitResult instanceof BlockHitResult hit && marker.equals(hit.getBlockPos());
+        }, 200);
+
+        input.pressKey(InputConstants.KEY_F6);
+        context.waitTick();
+        var mining = expect(context, core, ControlOwner.AGENT, HumanHold.NONE);
+        pressAttack.run();
+        var cancelled = expect(context, core, ControlOwner.HUMAN, HumanHold.CANCELLED);
+        if (mining.activeTaskId() == null || !mining.activeTaskId().equals(cancelled.lastTaskId())
+                || cancelled.lastTaskOutcome() != TaskOutcome.CANCELLED_BY_HUMAN
+                || cancelled.lastTaskConfirmedDelta() != 0) {
+            throw new AssertionError("C3 attack takeover: " + cancelled);
+        }
+        context.waitTick();
+        world.getConnection().waitForServerboundPackets();
+        if (!world.getServer().computeOnServer(server -> server.overworld().getBlockState(marker).isAir())) {
+            throw new AssertionError("The player's attack did not break the glass marker");
+        }
+        input.pressKey(InputConstants.KEY_F9);
+        context.waitTick();
+        expect(context, core, ControlOwner.NONE, HumanHold.NONE);
     }
 
     private static StatusSnapshot expect(ClientGameTestContext context, MinecraftAiCoreClient core,
