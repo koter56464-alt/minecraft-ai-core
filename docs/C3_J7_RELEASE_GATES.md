@@ -17,6 +17,8 @@
 | RB-7 | 17 XML исходного прогона на J7 JAR: 160 PASS, 0 FAIL, 1 SKIPPED. Манифест также покрывает CASE_18/20/21A/23 и оба целевых теста A2. | Механически закрыт. SHA, HEAD и отсутствие production diff зафиксированы в `closure-record.json`. |
 | RB-8 | `KNOWN_ISSUES.md` и этот реестр отражают tagged/untagged, границу модели, недоказанную достижимость и физические условия. | Механически закрыт. Diff и SHA зафиксированы в `closure-record.json`. |
 
+Current candidate follow-up. The [packaged shutdown comparison](shutdown-verification.md) attributes all four baseline workers using JFR and same-process dumps. The integrated GameTest also covers rebound Attack and a server-credited shield block across F8. These runs used simulated input and GameTest shutdown. The historical J7 closure manifest and physical release gates retain their original scope.
+
 Физические доказательства привязаны к проверенному JAR. Правки сенсора ввода, очистки клавиш или обработки фокуса аннулируют покрытие RB-4/5/6. Программная инъекция ввода не засчитывается. Внешний HID требует отдельного решения и отдельной маркировки доказательств.
 
 Stage B и production J7 заморожены. `WATCHDOG_RUNTIME=STOP`, `B09_NEXT_RUN=STOP`, `LOGGING_PROBE=STOP` с узким исключением атрибуции. Лимиты Watchdog и B09 сохранены. Этот реестр не разрешает патчи Baritone, принудительное завершение его пула, push или объединение C4 с J7.

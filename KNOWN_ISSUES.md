@@ -2,11 +2,11 @@
 
 Stage B was accepted with a known shutdown risk. C3/J7 is closed for development under conditions. Physical input and receipt-boundary cases remain open for release. Sequential C4 has scoped development acceptance at the historical tag. The later pickup, HOME, N1, N2 and MCP changes are development candidates.
 
-* **Human priority.** The client GameTest exercises a mouse Attack tap during C3, rebound keyboard Use during SurvivalGuard, continued server-side shield use across F8, and a fresh F9 after overlapping stop and release inputs. It uses simulated Minecraft input events in an integrated world. Physical-device checks and held input across real focus changes remain open.
+* **Human priority.** The client GameTest exercises mouse and rebound keyboard Attack during C3, rebound keyboard Use during SurvivalGuard, a server-credited shield block across F8, and a fresh F9 after overlapping stop and release inputs. It uses simulated Minecraft input events in an integrated world. Physical-device checks and held input across real focus changes remain open.
 * **Provenance.** An untagged late pickup remains an open cross-task attribution case. Automatic tests establish the model behavior. Reachability on the production path remains unproven.
 * **Navigation and HOME.** S5 needs a verified unloaded chunk. S7 needs physical input. Ground fallback and descent steering have automated coverage. Live N2 behavior and equivalence between older runtime artifacts and this revision remain unverified.
 * **Scope.** Development targets a single-player integrated server and loaded terrain. Dedicated-server operation, autonomous Nether mining and compatibility outside the documented version set are unverified.
-* **Shutdown.** A GUI quit previously left worker threads alive. Complete disk-write durability and exclusive upstream ownership remain unverified.
+* **Shutdown.** The packaged client exits −8 after gameplay completes. A dependency-only control reproduced the failure. JFR attributed all four residual pool workers in the packaged baseline to Baritone. An upstream 26.3 CI build exited normally in the control fixture. Cache durability and release approval remain open. [Shutdown comparison and worker evidence](docs/shutdown-verification.md)
 
 Run the input regression from the repository root with JDK 25 and `./fabric/gradlew -p fabric runClientGameTest`. Loom creates a disposable game under `fabric/build/run/clientGameTest/`. The test writes `Human control gameplay assertions passed` after the assertions and world cleanup. The same run reproduced the post-main shutdown watchdog with exit `-8`, so the overall Gradle task failed.
 
