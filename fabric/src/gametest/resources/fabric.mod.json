@@ -9,7 +9,8 @@
       "dev.mcaicore.fabric.NativeNavigationGameTest",
       "dev.mcaicore.fabric.ChunkResidencyGameTest",
       "dev.mcaicore.fabric.MiningPickupGameTest",
-      "dev.mcaicore.fabric.OakReturnGameTest"
+      "dev.mcaicore.fabric.OakReturnGameTest",
+      "dev.mcaicore.fabric.PickupHandoffGameTest"
     ]
   },
   "depends": {
