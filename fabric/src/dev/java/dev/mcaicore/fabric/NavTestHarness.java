@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import baritone.api.BaritoneAPI;
+import baritone.api.utils.input.Input;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.mcaicore.C4OakMission;
 import dev.mcaicore.ControlManager;
@@ -373,6 +375,11 @@ public final class NavTestHarness implements DevNavHarnessBridge {
 
     private boolean areInputsCleared() {
         if (customInputsClearCheck != null) return customInputsClearCheck.getAsBoolean();
+        if (sessionBindings == null) return false;
+        var inputs = BaritoneAPI.getProvider().getPrimaryBaritone().getInputOverrideHandler();
+        for (Input input : Input.values()) {
+            if (inputs.isInputForcedDown(input)) return false;
+        }
         return true;
     }
 
