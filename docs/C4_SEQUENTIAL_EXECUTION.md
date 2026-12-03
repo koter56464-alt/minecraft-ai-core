@@ -65,3 +65,8 @@ J7_DEV_ACCEPTANCE=ACCEPTED, J7_RELEASE_ACCEPTANCE=NOT_ACCEPTED, C4_DEV_BASELINE=
 Diff 6eed8abc11bbbfb0bfab187d0f937059bdcf3bcf..b1deae9022d0851844ba141a3a7f3ede929315c0 содержит два файла, +11/−1.
 В коде изменён только предикат C4FabricExecution.loaded: ClientLevel.hasChunk заменён на клиентский источник чанков. Строки алгоритма выбора цели, сегментной математики, endpoint, HOME tolerance и терминалов не изменились. Предикат может изменить набор проверяемых позиций при незагруженных чанках.
 Механическая проверка C4_EVIDENCE_TRANSFER выполнена. S1–S4 и S6 сохраняются как scoped evidence неизменённых путей из 6eed8ab для b1deae9. Происхождение PASS остаётся прежним. Для последовательной сборки этот перенос не является её игровым прогоном. S5 и S7 сохраняют собственные гейты.
+
+On the December 3 candidate the radius-16 production scan observed 2,359 absent
+positions while HOME remained safe. The hidden oak stayed intact on the server
+and the task ended with zero credit. This closes the missing S5 development
+observation on this candidate. See the [release report](../OVERNIGHT_REPORT.md).

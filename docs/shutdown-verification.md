@@ -14,7 +14,7 @@ The core JAR in both gameplay rows has SHA-256 `4282a2bd028296e2a254a9365f8d6b95
 
 The final core JAR after the chunk residency fix has SHA-256 `8174a33b3aa22a0c9ded23d782c264a4af4bf53b4d7f529e3acb4a6b220a84b9`. Its three registered GameTests each logged their pass marker in both the packaged MCP profile and the Loom development profile. The packaged JVM exited −8 after 15.266 seconds from the observed stop. JFR attributed all seven residual pool workers in that multi-world run to Baritone. IDs 119, 120, 150, 159 and 160 started in the cache constructor. IDs 141 and 142 started in path-related code. The regular Loom task also returned 1 after the client exited −8.
 
-## Worker identity
+## Worker identity on the original release dependency
 
 For baseline JVM PID 13072, Flight Recorder captured these thread start events. Each stack contains `ThreadPoolExecutor.execute` and the indicated Baritone caller. The same Java IDs appear in the post-main thread dump and the game's own crash report.
 
@@ -29,7 +29,7 @@ The first two IDs also appeared in the in-world jcmd sample. JFR recorded the ot
 
 In the MCP profile, the authenticated loopback configuration used a disposable Java home and an ephemeral port. An in-world health request returned HTTP 200. The active dump contained non-daemon `HTTP-Dispatcher` and daemon `mcpfabric-http-1`. After client stop, the dispatcher and discovery file were gone, the health request timed out, and the worker still present was daemon. MCP Fabric's client stopping callback calls its public `stopBridge()`, which stops the HTTP server, closes auditing and removes discovery. Minecraft AI Core reads the config/router/server holder on the tick thread. Optional navigation telemetry borrows Minecraft's noncritical I/O pool and was disabled in these runs.
 
-## Upstream correction and release decision
+## Upstream investigation before the dependency change
 
 The published 26.3 Fabric JAR, SHA-256 `49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6`, predates the 26.3 branch change. The upstream CI archive for commit `5bb372eff0cf0da68f7c29f3917ed8d4828e5288` matched GitHub's published SHA-256 `a5917a7e74b712c7d0bf9d22f010a1df9e592676d73fb03659a5fe266b33c980`. Its Fabric API mod SHA-256 is `aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7`. The branch names the shared workers and makes them daemon. Its world-close path still submits cache saving asynchronously. Normal process exit alone establishes no disk durability. [Release](https://github.com/cabaletta/baritone/releases/tag/v1.20.0) · [PR 5123](https://github.com/cabaletta/baritone/pull/5123) · [26.3 code](https://github.com/cabaletta/baritone/blob/5bb372eff0cf0da68f7c29f3917ed8d4828e5288/src/main/java/baritone/cache/WorldData.java) · [Verified upstream build](https://github.com/cabaletta/baritone/actions/runs/45052731239)
 
@@ -82,3 +82,15 @@ Repeat with a fresh identical copy and the JVM property
 Normal Quit left no region to reopen on either dependency. The separately built
 fixture repeated the GUI results with the candidate and the released baseline.
 The test records cache durability for explicitly packed data in this world.
+
+### Reproducing the candidate dependency
+
+A clean LF checkout at `5bb372eff0cf0da68f7c29f3917ed8d4828e5288` built the
+same Fabric JAR as CI, SHA-256
+`aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7`.
+The upstream Gradle 8.14.4 wrapper ran on JDK 25 with the explicit CI version and
+the Fabric loader selected. A Windows checkout with CRLF produced the same
+entry names and byte-identical class files. Its one different resource was
+`mixins.baritone.json`. Both the installer and the ordinary Gradle compilation
+rejected that JAR. This provides a verified installation path after the CI archive
+expires. [Source recipe](../fabric/libs/README.txt)

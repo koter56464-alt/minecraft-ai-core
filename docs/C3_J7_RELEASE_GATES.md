@@ -17,7 +17,7 @@
 | RB-7 | 17 XML исходного прогона на J7 JAR: 160 PASS, 0 FAIL, 1 SKIPPED. Манифест также покрывает CASE_18/20/21A/23 и оба целевых теста A2. | Механически закрыт. SHA, HEAD и отсутствие production diff зафиксированы в `closure-record.json`. |
 | RB-8 | `KNOWN_ISSUES.md` и этот реестр отражают tagged/untagged, границу модели, недоказанную достижимость и физические условия. | Механически закрыт. Diff и SHA зафиксированы в `closure-record.json`. |
 
-Current candidate follow-up. The [packaged shutdown comparison](shutdown-verification.md) attributes all four baseline workers using JFR and same-process dumps. The integrated GameTest also covers rebound Attack and a server-credited shield block across F8. These runs used simulated input and GameTest shutdown. The historical J7 closure manifest and physical release gates retain their original scope.
+December 3 release-prep follow-up. The candidate passed normal pickup and tagged cross-task pickup checks on the integrated server. The late untagged server entry remains open. The pinned upstream CI build exited normally through both the development suite and the ordinary client GUI. The marked final-world cache region was absent after ordinary Quit on both dependencies. The isolated no-key focus experiment moved native Win32 focus without a Minecraft focus-loss observation. The historical J7 evidence and sign-off requirements retain their original scope. [Current release report](../OVERNIGHT_REPORT.md)
 
 Физические доказательства привязаны к проверенному JAR. Правки сенсора ввода, очистки клавиш или обработки фокуса аннулируют покрытие RB-4/5/6. Программная инъекция ввода не засчитывается. Внешний HID требует отдельного решения и отдельной маркировки доказательств.
 

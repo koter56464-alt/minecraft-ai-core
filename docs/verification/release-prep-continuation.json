@@ -1,0 +1,294 @@
+{
+  "base_commit": "3dbe2b6e30fe1b5ee280c714509eef7c36a02bf9",
+  "gameplay_test_commit": "eb721962fe6b119bc136e1483e2b778cfdac3aa0",
+  "evidence_root_relative_to_worktree": "../evidence",
+  "launcher_root_relative_to_worktree": "..",
+  "local_driver_sha256": {
+    "bounded.py": "3269652385322fffd2ea0b2abd50b5aafdccafdbf27b3ef3d7f22800c7d45b5c",
+    "run-continuation-loom.py": "347722582716bbacfef42f3be6a842d6227264f0a2a178190ea90122b5fa3c00",
+    "run-continuation.py": "6d4d1043b63cbd95ed9362353d2eecfd28c138c4d21faf6ba51783b220ff0ec4"
+  },
+  "registered_game_tests": [
+    "dev.mcaicore.fabric.HumanControlGameTest",
+    "dev.mcaicore.fabric.NativeNavigationGameTest",
+    "dev.mcaicore.fabric.ChunkResidencyGameTest",
+    "dev.mcaicore.fabric.MiningPickupGameTest",
+    "dev.mcaicore.fabric.OakReturnGameTest",
+    "dev.mcaicore.fabric.PickupHandoffGameTest"
+  ],
+  "gameplay_runs": {
+    "candidate-mcp-release-verified": {
+      "exit": 0,
+      "pid": 10900,
+      "total_seconds": 76.078,
+      "after_stop_observed_seconds": 0.297,
+      "console_sha256": "9bacf0c1df81e903402431944ec8fb9e4640f8c15964f64b3df743cb368fe18c",
+      "marker_lines": {
+        "Human control gameplay assertions passed": 295,
+        "C4 unloaded target passed": 374,
+        "C4 native navigation takeover assertions passed": 478,
+        "HOME and C3 chunk residency assertions passed": 566,
+        "C3 pickup control passed": 653,
+        "Native HOME mission passed": 927,
+        "C3 pickup handoff passed": 1043,
+        "Tagged pickup handoff passed": 1164
+      },
+      "unloaded_scan_line": 366,
+      "home_arrival_line": 918,
+      "stale_drop_ledger_link_line": 1130,
+      "stale_drop_token_settled_line": 1145
+    },
+    "cont-release-loom": {
+      "exit": 0,
+      "pid": 13392,
+      "total_seconds": 84.5,
+      "after_stop_observed_seconds": 0.047,
+      "console_sha256": "df17a491a9381a32fcf501475ac0fce8c0e439b7f17432fa4b6cd664f0f69f35",
+      "marker_lines": {
+        "Human control gameplay assertions passed": 312,
+        "C4 unloaded target passed": 391,
+        "C4 native navigation takeover assertions passed": 495,
+        "HOME and C3 chunk residency assertions passed": 582,
+        "C3 pickup control passed": 669,
+        "Native HOME mission passed": 950,
+        "C3 pickup handoff passed": 1067,
+        "Tagged pickup handoff passed": 1186
+      },
+      "unloaded_scan_line": 383,
+      "home_arrival_line": 941,
+      "stale_drop_ledger_link_line": 1152,
+      "stale_drop_token_settled_line": 1167
+    },
+    "cont-pin-verified-loom": {
+      "exit": 0,
+      "pid": 10088,
+      "total_seconds": 86.906,
+      "after_stop_observed_seconds": 0.156,
+      "console_sha256": "b28cd3773a0ae5a22f41a9e4298eecd1090dcdd91cb83e91de783e6adc52e11a",
+      "marker_lines": {
+        "Human control gameplay assertions passed": 281,
+        "C4 unloaded target passed": 358,
+        "C4 native navigation takeover assertions passed": 462,
+        "HOME and C3 chunk residency assertions passed": 549,
+        "C3 pickup control passed": 635,
+        "Native HOME mission passed": 915,
+        "C3 pickup handoff passed": 1033,
+        "Tagged pickup handoff passed": 1154
+      },
+      "unloaded_scan_line": 350,
+      "home_arrival_line": 906,
+      "stale_drop_ledger_link_line": 1120,
+      "stale_drop_token_settled_line": 1135
+    }
+  },
+  "packaged_mod_sha256": {
+    "baritone-api-fabric-1.20.0-3-g5bb372ef.jar": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+    "fabric-api-0.166.2+26.3.jar": "e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea",
+    "fabric-client-gametest-api-v1-6.0.12+131f8d475d.jar": "6b4911a09e8d965f0b2c13c04db7b63bf8f71df1fa12830c53c319eefdf1c029",
+    "mcaicore-0.4.0-dev.jar": "ae0b0d4da6d98d272169a9c51783754c74910ac9bb03508d2f75547c2c4e1e68",
+    "mcaicore-input-test.jar": "ffefecb9f346c79a8612eec2f325ae7412636dc90185210b89e58f16b5cb79cc",
+    "mcpfabric-0.10.0+26.3.jar": "18f5a058013103f10d7734944dc8816ba485462356712adc2c1c54fef8707015"
+  },
+  "gui_probe_jar_sha256": "2d10fc0fd00db22a4d28b48310ea53fe0c283552a1a15bdd0af8fe0e0498d3d0",
+  "gui_quit_runs": {
+    "candidate-mcp-gui-fixture": {
+      "exit": 0,
+      "pid": 4288,
+      "total_seconds": 20.25,
+      "after_stop_observed_seconds": 0.266,
+      "console_sha256": "856db5c3748587530fdc683078bdd6956b729d9c61e28801d3f205238bc58a25",
+      "beacon_in_memory_line": 175,
+      "quit_after_server_termination_line": 189,
+      "region_files": 0,
+      "region_readback": {
+        "region_present": false,
+        "beacons": []
+      },
+      "mod_inventory_sha256": "1886414f264bdc93b31c43dd66c594ae881ae179597389e90b67ce3c50c36c33"
+    },
+    "candidate-mcp-gui-fixture-released": {
+      "exit": -8,
+      "pid": 23440,
+      "total_seconds": 35.656,
+      "after_stop_observed_seconds": 15.25,
+      "console_sha256": "7a4dd3ed8ad8adf4240229d328e436e2417e389990967944d70286feb4ef2039",
+      "beacon_in_memory_line": 177,
+      "quit_after_server_termination_line": 195,
+      "region_files": 0,
+      "region_readback": {
+        "region_present": false,
+        "beacons": []
+      },
+      "mod_inventory_sha256": "0f81e3b8766ff95ad1bda289254a4ea4d30671345f9c2acdff7928125e01023d"
+    },
+    "candidate-mcp-gui-fixture-save": {
+      "exit": 0,
+      "pid": 10212,
+      "total_seconds": 20.484,
+      "after_stop_observed_seconds": 0.281,
+      "console_sha256": "fcbfa0fa9d2b6fb1864dbf4216049fcfead3a325e83c02f100273ca37e84de29",
+      "beacon_in_memory_line": 169,
+      "quit_after_server_termination_line": 197,
+      "region_files": 4,
+      "region_readback": {
+        "region_present": true,
+        "beacons": [
+          [
+            5,
+            -59,
+            5
+          ]
+        ]
+      },
+      "mod_inventory_sha256": "1886414f264bdc93b31c43dd66c594ae881ae179597389e90b67ce3c50c36c33"
+    }
+  },
+  "builds": {
+    "cont-domain": {
+      "bound_seconds": 220,
+      "seconds": 8.968,
+      "exit": 0,
+      "log_sha256": "3c9d263d582346e572ddcdb8536515821f4b04110ec3593bea0dd3a144259293"
+    },
+    "cont-release-build": {
+      "bound_seconds": 240,
+      "seconds": 10.688,
+      "exit": 0,
+      "log_sha256": "34b17b05b80b86b84abda488dbe6dc38d53c10cc493bd4a057d1631bb78f2bea"
+    },
+    "cont-verified-build": {
+      "bound_seconds": 220,
+      "seconds": 11.516,
+      "exit": 0,
+      "log_sha256": "077edb6bac2cd0da222369953698ac344dfc0ea3cf1b6c145e8e9d96188a6f6b"
+    },
+    "cont-offline": {
+      "bound_seconds": 100,
+      "seconds": 2.281,
+      "exit": 0,
+      "log_sha256": "68440c005a5215bc3c0c0ba84b0c4d6188c5d072f130d4b07ab16f3abe518e89"
+    },
+    "cont-evidence-tools": {
+      "bound_seconds": 80,
+      "seconds": 0.594,
+      "exit": 0,
+      "log_sha256": "ed9051ed73eeea4e84b4862193c6fa59f59cee5b8642b8a3e924fe9eda9f4a6a"
+    }
+  },
+  "junit": {
+    "domain": {
+      "tests": 193,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "passed": 192,
+      "files": 17,
+      "preserved_directory": "cont-verified-junit/domain",
+      "xml_inventory_sha256": "de1df7ae331d642bbff18cce272032e7a75ead565fd82f9cd0043fb15578442e"
+    },
+    "fabric": {
+      "tests": 106,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 106,
+      "files": 17,
+      "preserved_directory": "cont-verified-junit/fabric",
+      "xml_inventory_sha256": "688de75007102c08a357188ed1e0d912e6f69efee142de35c9749a21d3eaa416"
+    }
+  },
+  "development_navigation": {
+    "core_sha256": "d23c620291a1837aab6227abd355ec2b1ee38514872fadf0fcbe12fd45366710",
+    "trials": {
+      "ascent_control.json": {
+        "frames": 29,
+        "outcome": "REACHED",
+        "inputs_cleared_on_exit": true,
+        "sha256": "af654b2aa5f22eb40aa7f5904af064a3dd80d58befb2b1ba4f271312da935584"
+      },
+      "collinear_descent.json": {
+        "frames": 30,
+        "outcome": "REACHED",
+        "inputs_cleared_on_exit": true,
+        "sha256": "2629dc6295df6d6a919c116f93b7ab1ca74fd414580210b0f06fceb114020b78"
+      },
+      "corner_descent.json": {
+        "frames": 30,
+        "outcome": "REACHED",
+        "inputs_cleared_on_exit": true,
+        "sha256": "8510d4925351732604f000f90916a281c289fc56c77fb2331a0cbb484b401b1d"
+      },
+      "flat_control.json": {
+        "frames": 22,
+        "outcome": "REACHED",
+        "inputs_cleared_on_exit": true,
+        "sha256": "08bfcc9872ab0071d9022d64fd54f8dccae24328d8310fa5eb0a3308f9c311ba"
+      },
+      "terminal_descent.json": {
+        "frames": 24,
+        "outcome": "REACHED",
+        "inputs_cleared_on_exit": true,
+        "sha256": "e1ebf807862d02819cbbfbf8952255dbd05bfabcd20b3c566e44ecc4f5d9d95d"
+      }
+    }
+  },
+  "focus": {
+    "case": "candidate-mcp-focus-win32",
+    "console_sha256": "ae2b861c71eb0a702e64ed0d7cf3a2bdfa693716cc17e43a62595e0a4c9d7f37",
+    "moving_line": 188,
+    "incomplete_line": 195,
+    "game_focus_loss_observed": false,
+    "physical_input_exercised": false
+  },
+  "supporting_evidence_sha256": {
+    "cont-cache-readback.jsonl": "e45e1304debfb761c8bbcc588f577e278f3988100420e13376d0ae7a8353d566",
+    "cont-server-action.txt": "d0d9d53698adf15facc6a5aa101c9be1b656d251159e917b76e40aadf96dee63",
+    "cont-server-game-mode.txt": "40ffb0b095ff661bf3b1ca65c7149678f85308ba28e74e4eb91085468021b239",
+    "DescentLanes.java": "712deba038ec69678d50c2cda0f2d9a3a591789e2de48b1772b2f2a400d33f3a",
+    "FocusProbe.java": "a24e32300e1365217cd6259b022db5d4ef1459798497b9fe0a1579d52d253ac6",
+    "read-beacon.py": "8d9bb370b76eb79636f62122e1c319c9dac2d9f19de4120e09baacc360e21be8"
+  },
+  "final_build_commit": "e6110f95e1aaa568910da8f12cd7d9ad45002a39",
+  "dependency_reproduction": {
+    "commit": "5bb372eff0cf0da68f7c29f3917ed8d4828e5288",
+    "ci_run": "https://github.com/cabaletta/baritone/actions/runs/45052731239",
+    "official_archive_sha256": "a5917a7e74b712c7d0bf9d22f010a1df9e592676d73fb03659a5fe266b33c980",
+    "source_build_lf_sha256": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+    "source_build_crlf_sha256": "1ca98b97b5803ff4b6185f293d5c3a6e3ff7609bf6cb9062f16fa1d66e26aceb",
+    "jar_entries": 495,
+    "changed_entry_with_crlf": "mixins.baritone.json",
+    "source_build": 36.453,
+    "installer_controls": [
+      {
+        "case": "reject_crlf_build",
+        "input_sha256": "1ca98b97b5803ff4b6185f293d5c3a6e3ff7609bf6cb9062f16fa1d66e26aceb",
+        "exit": 1,
+        "installed_sha256": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+        "seconds": 0.203
+      },
+      {
+        "case": "source_rebuild",
+        "input_sha256": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+        "exit": 0,
+        "installed_sha256": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+        "seconds": 0.234
+      },
+      {
+        "case": "official_archive",
+        "input_sha256": "a5917a7e74b712c7d0bf9d22f010a1df9e592676d73fb03659a5fe266b33c980",
+        "exit": 0,
+        "installed_sha256": "aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7",
+        "seconds": 0.313
+      }
+    ],
+    "direct_gradle_compile_rejection": 1
+  },
+  "process_cleanup": {
+    "checked_utc": "2026-12-03T10:42:55.6360591Z",
+    "observed_runtime_pids_checked": 29,
+    "observed_mcp_ports_checked": 26,
+    "matching_listeners": 0,
+    "remaining_mission_processes": 0,
+    "evidence_sha256": "f2e3f5730b573dc6f2bb7cc2fcbba883c80ec3e50cc3510bae032ea1cc862f96"
+  }
+}

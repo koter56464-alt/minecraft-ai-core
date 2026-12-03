@@ -17,8 +17,8 @@ The `experiment/c4-readiness` branch preserves the earlier control, tree scan, u
 
 ## Roadmap
 
-1. Capture live N1 descent and N2 HOME completion on the candidate. A packaged N2 approach already demonstrated movement, HUMAN takeover, route cancellation and restoration of the checked settings.
-2. Verify physical input priority, guard takeover, GUI focus transitions and shutdown on the candidate. The optional telemetry writer uses the Minecraft noncritical I/O pool, which warrants a fresh shutdown observation.
-3. Exercise unloaded terrain and the receipt boundary between tasks. Record observed results and unresolved cases before requesting release acceptance.
+1. Review origin binding for server-side breaks across task changes. Integrated tests now distinguish the normal cancelled attack, a new credited break, and a tagged item collected under a subsequent task.
+2. Review final-world cache persistence with upstream. Ordinary GUI Quit exits cleanly on the candidate and loses the observed dirty cache region.
+3. Collect the physical takeover, shield and focus-transition evidence for release. The N1 development fixture, opt-in native HOME return and unloaded-target scan have candidate runtime results. [Release-prep evidence](../OVERNIGHT_REPORT.md)
 
 The [Nether autonomy proposal](nether-autonomy-architecture.md) defines a walking-survey MVP, dimension-qualified retreat and the acceptance conditions for later portal and collection work.
