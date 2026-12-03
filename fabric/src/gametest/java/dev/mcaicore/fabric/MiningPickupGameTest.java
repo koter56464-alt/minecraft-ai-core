@@ -3,10 +3,8 @@ package dev.mcaicore.fabric;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.TaskOutcome;
-import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import org.slf4j.LoggerFactory;
@@ -14,9 +12,7 @@ import org.slf4j.LoggerFactory;
 /** Exercise the full C3 receipt path, including real loot, pickup and client inventory reconciliation. */
 public final class MiningPickupGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
-        var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
-                .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast)
-                .findFirst().orElseThrow();
+        var core = GameplayTestSupport.core();
         try (var world = context.worldBuilder().create()) {
             world.getConnection().waitForChunksDownload();
             world.getServer().runCommand("gamemode survival @a");

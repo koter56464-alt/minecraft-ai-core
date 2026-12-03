@@ -4,10 +4,8 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.TaskOutcome;
-import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.world.level.block.Blocks;
 import org.slf4j.LoggerFactory;
@@ -15,9 +13,7 @@ import org.slf4j.LoggerFactory;
 /** Covers the 26.3 client cache boundary used by HOME validation and by an active C3 task. */
 public final class ChunkResidencyGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
-        var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
-                .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast)
-                .findFirst().orElseThrow();
+        var core = GameplayTestSupport.core();
         try (var world = context.worldBuilder().create()) {
             world.getConnection().waitForChunksDownload();
             world.getServer().runCommand("gamemode creative @a");

@@ -6,11 +6,9 @@ import dev.mcaicore.ControlOwner;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.StatusSnapshot;
 import dev.mcaicore.TaskOutcome;
-import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.core.registries.Registries;
@@ -25,9 +23,7 @@ import org.slf4j.LoggerFactory;
 /** Exercises vanilla input handlers and the real control state in a disposable integrated world. */
 public final class HumanControlGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
-        var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
-                .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast)
-                .findFirst().orElseThrow();
+        var core = GameplayTestSupport.core();
         var input = context.getInput();
         try (var world = context.worldBuilder().create()) {
             world.getConnection().waitForChunksDownload();
