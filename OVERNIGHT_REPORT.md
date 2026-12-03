@@ -1,5 +1,59 @@
 # Minecraft AI Core overnight report
 
+## Release-prep continuation, December 3, 2026
+
+**Release acceptance remains open.** The candidate now exits normally after gameplay and vanilla GUI Quit. C4 correctly rejected a known oak in an unloaded client chunk. Two integrated handoffs establish which ordinary and already-tagged pickups earn credit. The remaining release decisions concern late untagged destruction, final-world Baritone cache durability and physical human control.
+
+Work continued locally on `overnight/release-prep` from the requested clean commit `3dbe2b6e30fe1b5ee280c714509eef7c36a02bf9`. Gameplay source and fixtures were tested through `eb72196`. Build verification through `e6110f9` produced the same production JAR, SHA-256 `ae0b0d4da6d98d272169a9c51783754c74910ac9bb03508d2f75547c2c4e1e68`. The original worktree stayed at `20489d5`. All launches used isolated test profiles or Loom. [Evidence index with hashes, log lines and timings](docs/verification/release-prep-continuation.json)
+
+### Shutdown and dependency recovery
+
+The dependency-only result from the prior mission justified testing the official 26.3 Baritone build `1.20.0-3-g5bb372ef` in the packaged client. Commit `a53fc2f` pins that build for compilation, test and Loader admission. The candidate passed the complete packaged gameplay suite with MCP present and exited 0, 0.297 s after the observer saw shutdown. An ordinary-client fixture invoked the vanilla return and Quit buttons, waited for the integrated server thread to terminate before Quit, and observed the game clear its running flag. Commit `73ea4a5` makes the fixture buildable separately and restricts world modification to a marked disposable save. [Shutdown comparison and fixture instructions](docs/shutdown-verification.md)
+
+| Ordinary-client GUI test | Exit | Seconds after observed stop | Final-world Baritone region files |
+|---|---:|---:|---|
+| Previous core and released dependency | −8 | 15.250 | 0 |
+| Candidate core and pinned dependency | 0 | 0.266 | 0 |
+| Candidate with explicit fixture-only cache save | 0 | 0.281 | 4 |
+
+In all three profiles the cache contained the known beacon at (5, −59, 5) before disconnect. A fresh process decoded the saved control region and recovered that exact position. Both ordinary exits left no region to reopen. This isolates an existing final-world write gap, including on the released dependency. Earlier GameTest-driven menu experiments could stop through the runner or reach Title while the server was still alive. The table uses the standalone client. [Readback results](../evidence/cont-cache-readback.jsonl) · [Candidate GUI log](../evidence/candidate-mcp-gui-fixture/console.log) · [Released control](../evidence/candidate-mcp-gui-fixture-released/console.log) · [Explicit save](../evidence/candidate-mcp-gui-fixture-save/console.log)
+
+The dependency can be recovered after the Actions archive expires. A clean LF checkout at upstream commit `5bb372eff0cf0da68f7c29f3917ed8d4828e5288` reproduced the CI JAR byte for byte. Of 495 entries, the Windows CRLF build differed only in `mixins.baritone.json`. The archive and clean source build both passed the installer. Both the installer and direct Gradle compilation rejected the other same-version JAR. Commits `15d9689` and `e6110f9` supply the source recipe and enforce the pin through the build scripts and direct Gradle entry point. The archived and source routes were exercised locally. The live authenticated CLI download remains unverified. [Source recipe](fabric/libs/README.txt) · [Upstream CI](https://github.com/cabaletta/baritone/actions/runs/45052731239) · [Installation controls](../evidence/cont-dependency-install.json)
+
+### Pickup attribution
+
+| Integrated-server observation | Result |
+|---|---|
+| Ordinary F6 stone mining, natural cobblestone pickup, commit `288b3ec` | Server-linked drop, inventory +1 and confirmed +1. An earlier overhead fixture reached `NO_PENDING_DROPS` with inventory and credit both zero. The underfoot fixture isolates actual pickup. |
+| Interrupted attack A followed by same-item task B, commit `901ed99` | Client and server observed A attacking stone. F8 cancelled A, F9 released control and the settle interval elapsed. Only B's distinct cobblestone block broke. A received 0 and B received 1. |
+| A's tagged drop collected during B, commit `eb72196` | Vanilla generated the drop under A. The fixture held and released pickup delay on that exact entity. The original UUID was linked before A settled. During B the entity disappeared into inventory (+1), B's own target remained intact and B finished with 0 credit. |
+
+The trace uses Fabric attack and break callbacks. Polling the transient client mining flag missed an attack that Baritone clears between samples. These tests run against the normal integrated-server hooks in the production JAR. The overhead case documents a bounded finalization limitation. It recorded no later pickup and gives no basis for awarding credit. [Packaged trace](../evidence/candidate-mcp-release-verified/console.log) · [Overhead observation](../evidence/candidate-mcp-pickup-control/console.log)
+
+**RB-1 remains open.** The model admits an action from A first entering server destruction after B arms. No runtime trial established that ordering or showed wrong-task credit. The installed server passes a sequence into block-break action handling. Vanilla also has a deferred-destruction path whose later tick calls `destroyBlock(pos)`. The production hook samples the armed task at destruction. A tagged drop can be correctly rejected later while this earlier attribution boundary remains unresolved. [Server action dispatch](../evidence/cont-server-action.txt) · [Deferred destruction bytecode](../evidence/cont-server-game-mode.txt) · [J7 gate register](docs/C3_J7_RELEASE_GATES.md)
+
+### Chunk residency and navigation
+
+- **C4 S5 verified on this candidate** in `67c8cd1`. HOME at (8, −60, 8) retained its full support window. A normal unload packet withdrew the client's neighboring chunk containing the server oak at (17, −60, 8). The radius-16 production scan examined 14,718 loaded positions, skipped 2,359 absent positions and found zero candidates. The command ended with `NO_LOADED_TARGET`, zero credit, no issued or pathing route and the server tree intact.
+- **Native N2 HOME verified in survival** in `04f20e5`. The opt-in navigator harvested four four-log trees, gained 16 logs in inventory, confirmed 16 and returned to the original HOME. The arrival record showed 10 stable ticks, quiet navigation and no fallback.
+- **Five N1 fixture lanes reached their endpoints** in the development derivative. Commit `6639a12` replaces a constant success flag with a measurement of Baritone's actual forced inputs. Terminal, corner and collinear descent, flat and ascent controls recorded 24, 30, 30, 22 and 29 frames respectively. Every exit had inputs clear. [Trial files](../evidence/candidate-mcp-lanes/logs/mcaicore-nav-test/)
+
+### Verification and remaining decisions
+
+The Java 21 domain build passed 192 tests with one existing disabled replay test. The Java 25 Fabric build passed 106. The overlapping offline subset passed 121 with one disabled. The evidence-tool checks passed. The clean Fabric build included all six GameTest classes and the standalone GUI probe. The production JAR excludes the fixture classes, development harness and dependency JARs. The packaged and Loom runs passed eight gameplay assertion groups and exited 0. The evidence index identifies the current binaries and preserves the distinction between the release candidate and the navigation development derivative. [Final build](../evidence/cont-verified-build.log) · [Preserved JUnit XML](../evidence/cont-verified-junit/) · [Loom suite](../evidence/cont-pin-verified-loom/console.log)
+
+The builds used Gradle 9.8.1 and Loom 1.19.7. From the worktree root, run `./fabric/gradlew -p . clean build` on JDK 21, then `./fabric/gradlew -p fabric clean build gametestClasses guiCacheProbeJar` and `./fabric/gradlew -p fabric runClientGameTest` on JDK 25. For the packaged comparison, the local command from the parent directory was `python run-continuation.py candidate-mcp-release-verified` in a fresh evidence directory. Local drivers bounded game processes to 300 s with 60 s for observed shutdown. The complete Fabric build took 11.516 s against a 220 s limit. [Packaged driver](../run-continuation.py) · [Loom driver](../run-continuation-loom.py)
+
+1. **RB-1 needs an architectural decision on origin at dispatch.** Preserve an independently observed originating task through any deferred server destruction, or establish a server-side boundary proving the prior action cannot still complete. Unknown and stale origins should fail closed. Receipt of a packet alone does not establish completion of deferred work. Changing the frozen provenance contract requires arbitration under the project policy.
+2. **RB-3 needs a final-cache lifecycle decision.** Review an upstream final-world close/flush path, or authorize a bounded adapter at an appropriate disconnect boundary. Verify it by ordinary Quit and independent disk readback with dirty data, then measure save latency with a representative cache. The existing public synchronous save was exercised only by the fixture. The pinned build resolves JVM termination in the exercised profiles. Historical J7 elapsed-time and owner sign-off requirements retain their original scope.
+3. **RB-4 through RB-6 and C4 S7 need physical verification on the candidate.** The isolated two-window experiment observed a moving route, then native Win32 focus on the helper while Minecraft still reported active. The route subsequently timed out and cancelled. It yielded no in-game focus-loss transition or first five return ticks. Physical rebound Attack/Use/Sneak, GUARD takeover, shield-through-F8, F9 sequencing, C4 interruption and real Alt-Tab with W held/released remain pending. [Focus trace](../evidence/candidate-mcp-focus-win32/console.log) · [Project policy](AGENTS.md)
+
+The final process check covered 29 recorded runtime PIDs and 26 observed MCP ports. It found zero mission runtimes and zero listeners on those ports. The authenticated packaged MCP health check had returned HTTP 200 in-world. The release worktree and report commits are local. Automatic command review blocked recursive removal of the temporary source-rebuild-lf checkout outside the release worktree. That scratch directory remains beside the source-build evidence. [Process and socket check](../evidence/cont-cleanup.json)
+
+## Historical overnight run ending at `3dbe2b6`
+
+The following records describe the earlier dependency, binaries and observations.
+
 **2026-12-02 to 2026-12-03, Europe/Moscow. Release acceptance remains open.** The final packaged client completed all three gameplay assertion groups and subsequently exited −8. JUnit reported 298 passed and one existing disabled test. Two production calls now check actual client chunk residency before HOME and mining decisions.
 
 | Priority | Status | Outcome |
