@@ -9,7 +9,7 @@ exec > >(tee "$LOG") 2>&1
 trap 'rc=$?; echo "MCAICORE_BUILD_EXIT=$rc"; if (( rc != 0 )); then echo "MCAICORE_BUILD_STATUS=BLOCKED_OR_FAILED"; fi' EXIT
 
 echo "MCAICORE_BUILD_STATUS=STARTED"
-echo "PROJECT=MC26.3 FABRIC_LOADER=0.20.1 LOOM=1.19-SNAPSHOT BARITONE=1.20.0"
+echo "PROJECT=MC26.3 FABRIC_LOADER=0.20.1 LOOM=1.19-SNAPSHOT BARITONE=1.20.0-3-g5bb372ef"
 if [[ -n "${JAVA_HOME:-}" ]]; then
   JAVA="$JAVA_HOME/bin/java"
   JAVAC="$JAVA_HOME/bin/javac"
@@ -45,11 +45,11 @@ if [[ "$gradle_version" != 9 ]]; then
   exit 3
 fi
 
-jar='libs/baritone-api-fabric-1.20.0.jar'
+jar='libs/baritone-api-fabric-1.20.0-3-g5bb372ef.jar'
 if [[ ! -f "$jar" ]]; then
   bash libs/install-baritone-api.sh
 fi
-printf '%s  %s\n' '49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6' "$jar" | sha256sum --check
+printf '%s  %s\n' 'aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7' "$jar" | sha256sum --check
 
 "${GRADLE[@]}" --no-daemon --stacktrace clean compileJava compileClientJava build
 echo 'MCAICORE_BUILD_STATUS=SUCCESS_REAL_GRADLE'

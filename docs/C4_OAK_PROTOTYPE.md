@@ -1,6 +1,6 @@
 # C4 oak mission
 
-Use the C4 Fabric JAR in an isolated Minecraft 26.3 single-player profile with Fabric Loader 0.20.1, Fabric API 0.166.2 and Baritone API Fabric 1.20.0.
+Use the C4 Fabric JAR in an isolated Minecraft 26.3 single-player profile with Fabric Loader 0.20.1, Fabric API 0.166.2 and the Baritone API Fabric build pinned in the root README.
 
 - `/mcaicore-c4 oak [radius]` starts the local mission. The initial radius is 1–16 and defaults to 8. A local start at radius 8 tries 12 and then 16 when no eligible candidates remain at the current radius. This includes continuing after a tree is harvested or excluded as unreachable, while the existing replan budget permits another target. Other initial radii are fixed. The radius is independent of the 16-log quota.
 - `/mcaicore-c4 oak llm [radius]` optionally waits for one MCP planner decision. The decision cannot extend the requested search radius. Local segment replans issue no model calls. Use `tools/Invoke-C4OakPlanner.ps1` with the existing authenticated loopback MCP Fabric 0.10.0 bridge and local llama.cpp.

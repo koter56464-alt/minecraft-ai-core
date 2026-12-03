@@ -34,3 +34,32 @@ In the MCP profile, the authenticated loopback configuration used a disposable J
 The published 26.3 Fabric JAR, SHA-256 `49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6`, predates the 26.3 branch change. The upstream CI archive for commit `5bb372eff0cf0da68f7c29f3917ed8d4828e5288` matched GitHub's published SHA-256 `a5917a7e74b712c7d0bf9d22f010a1df9e592676d73fb03659a5fe266b33c980`. Its Fabric API mod SHA-256 is `aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7`. The branch names the shared workers and makes them daemon. Its world-close path still submits cache saving asynchronously. Normal process exit alone establishes no disk durability. [Release](https://github.com/cabaletta/baritone/releases/tag/v1.20.0) · [PR 5123](https://github.com/cabaletta/baritone/pull/5123) · [26.3 code](https://github.com/cabaletta/baritone/blob/5bb372eff0cf0da68f7c29f3917ed8d4828e5288/src/main/java/baritone/cache/WorldData.java) · [Verified upstream build](https://github.com/cabaletta/baritone/actions/runs/45052731239)
 
 Fabric Loader 0.20.1 returned `false` for the core manifest's `~1.20.0` predicate applied to `1.20.0-3-g5bb372ef`. Only the dependency control ran this prerelease. The supported core profile still fails. Evaluate a compatible published build with the complete packaged client and a cache write/reopen comparison. J7 RB-2 and RB-3 retain their release gates, including the GUI path and owner decision. This GameTest evidence identifies the workers on the current candidate.
+
+## December 3 release-prep comparison
+
+The candidate pins the official 26.3 CI Fabric JAR at the digest above for compilation,
+tests and Loader admission. The installer accepts a retained, digest-checked CI archive.
+The four-world packaged run with MCP completed all assertions and exited 0 in 0.125 s
+after observed stop. Its live dump shows named daemon Baritone workers.
+
+A standalone Fabric fixture ran the packaged client on a disposable offline profile.
+It opened a copy of the same flat world with Quick Play, packed a beacon at (5, −59, 5),
+and found that position through Baritone's cache API. It pressed the vanilla pause
+menu's return button, waited for the integrated server thread to terminate, then
+pressed the title screen's Quit button and observed the client clear its running flag.
+This fixture used the regular Minecraft client without the Fabric GameTest runner.
+
+| GUI scenario | JVM exit | Seconds after observed stop | Cache after exit |
+|---|---:|---:|---|
+| Prior packaged core and released Baritone | −8 | 15.282 | No region file |
+| Candidate core and CI Baritone | 0 | 0.031 | No region file |
+| Candidate with explicit cache save in the fixture | 0 | 0.469 | Four region files |
+
+The pin fixes JVM termination in both exercised exit paths. RB-3 remains open for
+the last world's dirty cache. The positive control used Baritone's synchronous public
+save before leaving the world. The ordinary GUI runs produced no final region save
+message. The 26.3 Baritone mixin observes `Minecraft.setLevel`; the normal final
+disconnect can clear the world without a subsequent world-open notification. The
+positive control does not measure save cost under a large working set. Changing
+the core's lifecycle interaction with Baritone requires architecture review.
+[Upstream world events](https://github.com/cabaletta/baritone/blob/5bb372eff0cf0da68f7c29f3917ed8d4828e5288/src/launch/java/baritone/launch/mixins/MixinMinecraft.java)

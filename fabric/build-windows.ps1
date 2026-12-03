@@ -48,20 +48,26 @@ try {
     $GradleVersion | ForEach-Object { Write-Host $_ }
     if (($GradleVersion -join "`n") -notmatch '(?m)^Gradle 9\.') { throw 'BLOCKED: Gradle 9.x required.' }
 
-    $Jar = Join-Path $Here 'libs\baritone-api-fabric-1.20.0.jar'
+    $ExpectedHash = 'aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7'
+    $Jar = Join-Path $Here 'libs\baritone-api-fabric-1.20.0-3-g5bb372ef.jar'
     if (-not (Test-Path $Jar)) {
-        $Url = 'https://github.com/cabaletta/baritone/releases/download/v1.20.0/baritone-api-fabric-1.20.0.jar'
-        $Temp = "$Jar.part"
+        $Gh = Get-Command gh -ErrorAction SilentlyContinue
+        if (-not $Gh) { throw 'Install the verified CI JAR in fabric/libs as described in fabric/libs/README.txt, or install GitHub CLI.' }
+        $Temp = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString()))
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $Temp -UseBasicParsing
-            $Actual = (Get-FileHash -Algorithm SHA256 -Path $Temp).Hash.ToLowerInvariant()
-            $Expected = '49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6'
-            if ($Actual -ne $Expected) { throw 'BLOCKED: Baritone SHA256 mismatch.' }
-            Move-Item -Force -Path $Temp -Destination $Jar
-        } finally { if (Test-Path $Temp) { Remove-Item $Temp -Force } }
+            & $Gh.Source run download 45052731239 --repo cabaletta/baritone --name Artifacts --dir $Temp.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Upstream artifact download failed. See fabric/libs/README.txt for offline installation.' }
+            $Downloaded = Join-Path $Temp.FullName ([IO.Path]::GetFileName($Jar))
+            if ((Get-FileHash -LiteralPath $Downloaded).Hash -ne $ExpectedHash) { throw 'Downloaded Baritone digest mismatch.' }
+            Move-Item -LiteralPath $Downloaded -Destination $Jar
+        } finally {
+            if ($Temp.Parent.FullName -eq ([IO.Path]::GetTempPath()).TrimEnd('\')) {
+                Remove-Item -LiteralPath $Temp.FullName -Recurse -Force
+            }
+        }
     }
     $Hash = (Get-FileHash -Algorithm SHA256 -Path $Jar).Hash.ToLowerInvariant()
-    if ($Hash -ne '49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6') {
+    if ($Hash -ne $ExpectedHash) {
         throw 'BLOCKED: existing Baritone JAR SHA256 mismatch.'
     }
 

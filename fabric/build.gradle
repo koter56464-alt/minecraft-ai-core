@@ -44,15 +44,17 @@ fabricApi.configureTests {
 
 repositories { mavenCentral() }
 
+def baritoneApi = files("libs/baritone-api-fabric-${project.baritone_version}.jar")
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
     // Explicit local official artifacts, not fabricated Maven coordinates.
     // Install separately as Fabric mods at runtime; do not bundle them.
-    compileOnly files('libs/baritone-api-fabric-1.20.0.jar')
+    compileOnly baritoneApi
     compileOnly files('libs/mcpfabric-0.10.0+26.3.jar')
-    gametestImplementation files('libs/baritone-api-fabric-1.20.0.jar')
+    gametestImplementation baritoneApi
 }
 
 // Minecraft 26.3 dependency classes use Java 25 bytecode. Shared domain source
@@ -75,8 +77,9 @@ if (includeDevHarness) {
 
 processResources {
     inputs.property 'version', project.version
+    inputs.property 'baritone_version', project.baritone_version
     filesMatching('fabric.mod.json') {
-        expand 'version': project.version
+        expand version: project.version, baritone_version: project.baritone_version
     }
 }
 
@@ -90,7 +93,7 @@ dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-    testRuntimeOnly files('libs/baritone-api-fabric-1.20.0.jar')
+    testRuntimeOnly baritoneApi
     testImplementation files('libs/mcpfabric-0.10.0+26.3.jar')
 }
 

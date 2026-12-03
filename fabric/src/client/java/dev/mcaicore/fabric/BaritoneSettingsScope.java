@@ -11,7 +11,7 @@ import java.util.Objects;
  * temporary overrides to disk.
  *
  * <p>Every field referenced in {@link BaritoneSettingsAccess} is verified against
- * {@code baritone-api-fabric-1.20.0.jar}.
+ * the pinned Baritone Fabric API.
  */
 final class BaritoneSettingsScope {
     static final int MAX_FALL_HEIGHT_NO_WATER_LIMIT = 3;

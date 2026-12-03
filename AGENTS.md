@@ -36,6 +36,10 @@
 - Замороженные контракты: `CoreEngine`, `WorldPort`, `GuardPort`, `SafetyReading`, `GuardPlan`, `GuardV1`, `taskId`, `controlEpoch`, `DropProvenanceLedger`.
 - Инвариант безопасности: `Human-priority` обязателен (пользователь всегда сохраняет приоритет ручного управления). `Guard` никогда не обращается к LLM.
 
+The release-prep branch uses the verified Minecraft 26.3 CI build
+`1.20.0-3-g5bb372ef` for current candidate builds. Historical Stage B and J7
+artifact pins retain their original scope. See `docs/shutdown-verification.md`.
+
 ## 3. Historical Stage B planning snapshot (superseded for current status)
 Статус: Stage B NOT ACCEPTED · Stage C OFF · Stage D CLOSED.
 Завершено (НЕ перепроверять с нуля):
