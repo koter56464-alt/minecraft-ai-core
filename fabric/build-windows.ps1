@@ -48,8 +48,9 @@ try {
     $GradleVersion | ForEach-Object { Write-Host $_ }
     if (($GradleVersion -join "`n") -notmatch '(?m)^Gradle 9\.') { throw 'BLOCKED: Gradle 9.x required.' }
 
-    $ExpectedHash = 'aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7'
-    $Jar = Join-Path $Here 'libs\baritone-api-fabric-1.20.0-3-g5bb372ef.jar'
+    $Pin = ((Get-Content -LiteralPath (Join-Path $Here 'libs\baritone-api.sha256') -Raw).Trim() -split '\s+')
+    $ExpectedHash = $Pin[0]
+    $Jar = Join-Path (Join-Path $Here 'libs') $Pin[1]
     if (-not (Test-Path $Jar)) {
         $Gh = Get-Command gh -ErrorAction SilentlyContinue
         if (-not $Gh) { throw 'Install the verified CI JAR in fabric/libs as described in fabric/libs/README.txt, or install GitHub CLI.' }

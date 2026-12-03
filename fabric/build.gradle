@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
@@ -44,7 +46,20 @@ fabricApi.configureTests {
 
 repositories { mavenCentral() }
 
-def baritoneApi = files("libs/baritone-api-fabric-${project.baritone_version}.jar")
+def baritoneJar = layout.projectDirectory.file("libs/baritone-api-fabric-${project.baritone_version}.jar")
+def baritoneChecksum = layout.projectDirectory.file('libs/baritone-api.sha256')
+def verifyBaritone = tasks.register('verifyBaritone') {
+    inputs.files(baritoneJar, baritoneChecksum)
+    doLast {
+        def checksum = MessageDigest.getInstance('SHA-256')
+        def actual = checksum.digest(baritoneJar.asFile.bytes).encodeHex().toString()
+        def expected = baritoneChecksum.asFile.getText('US-ASCII').trim().split(/\s+/)
+        if (expected.toList() != [actual, baritoneJar.asFile.name]) {
+            throw new GradleException("Baritone SHA-256 mismatch for ${baritoneJar.asFile.name}. See libs/README.txt.")
+        }
+    }
+}
+def baritoneApi = files(baritoneJar).builtBy(verifyBaritone)
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"

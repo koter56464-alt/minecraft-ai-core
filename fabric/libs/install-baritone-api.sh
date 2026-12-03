@@ -22,5 +22,5 @@ else
   echo 'Usage: install-baritone-api.sh [Artifacts.zip | baritone-api-fabric.jar]' >&2
   exit 2
 fi
-printf '%s  %s\n' 'aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7' "$tmp/$file" | sha256sum --check
+(cd "$tmp" && sha256sum --check "$here/baritone-api.sha256")
 mv -f "$tmp/$file" "$here/$file"

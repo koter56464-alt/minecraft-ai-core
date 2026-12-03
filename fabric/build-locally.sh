@@ -49,7 +49,7 @@ jar='libs/baritone-api-fabric-1.20.0-3-g5bb372ef.jar'
 if [[ ! -f "$jar" ]]; then
   bash libs/install-baritone-api.sh
 fi
-printf '%s  %s\n' 'aaae5211eb31a45752ddc6da8208c05b701b3f3af280161c37871f74d2d6a5b7' "$jar" | sha256sum --check
+(cd libs && sha256sum --check baritone-api.sha256)
 
 "${GRADLE[@]}" --no-daemon --stacktrace clean compileJava compileClientJava build
 echo 'MCAICORE_BUILD_STATUS=SUCCESS_REAL_GRADLE'
