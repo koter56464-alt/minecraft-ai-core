@@ -18,6 +18,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
@@ -26,6 +28,7 @@ public final class NativeNavigationGameTest implements FabricClientGameTest {
         var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
                 .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast)
                 .findFirst().orElseThrow();
+        unloadedTarget(context, core);
         String previous = System.getProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY);
         System.setProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY, "true");
         try (var world = context.worldBuilder().create()) {
@@ -77,7 +80,42 @@ public final class NativeNavigationGameTest implements FabricClientGameTest {
         LoggerFactory.getLogger(NativeNavigationGameTest.class).info("C4 native navigation takeover assertions passed");
     }
 
-    private static BlockPos ready(ClientGameTestContext context, TestSingleplayerContext world, MinecraftAiCoreClient core) {
+    private static void unloadedTarget(ClientGameTestContext context, MinecraftAiCoreClient core) {
+        try (var world = context.worldBuilder().create()) {
+            ready(context, world, core);
+            // Keep the entire HOME support window in chunk (0,0), with the tree inside radius 16.
+            world.getServer().runCommand("tp @a 8.5 ~ 8.5");
+            context.waitFor(c -> c.player.blockPosition().getX() == 8
+                    && c.player.blockPosition().getZ() == 8 && c.player.onGround(), 80);
+            var home = context.computeOnClient(c -> c.player.blockPosition());
+            var tree = home.east(9);
+            var chunk = new ChunkPos(1, 0);
+            plant(world, tree);
+            context.waitFor(c -> c.level.getBlockState(tree).is(Blocks.OAK_LOG), 80);
+            world.getServer().runOnServer(s -> s.getPlayerList().getPlayers().getFirst().connection
+                    .send(new ClientboundForgetLevelChunkPacket(chunk)));
+            context.waitFor(c -> !c.level.getChunkSource().hasChunk(chunk.x(), chunk.z()), 80);
+            context.runOnClient(c -> {
+                var port = new FabricWorldPort(c, null, null);
+                if (port.validateHomeGround(home, c.player.onGround()) != null || !port.isSafeAnchor(home, null)) {
+                    throw new AssertionError("HOME lost support while unloading the separate tree chunk");
+                }
+            });
+            startOak(context);
+            context.waitFor(c -> "NO_LOADED_TARGET".equals(core.taskSnapshot().lastTaskReason()), 140);
+            var state = context.computeOnClient(c -> core.taskSnapshot());
+            if (state.lastTaskOutcome() != TaskOutcome.PATH_FAILED || state.lastTaskConfirmedDelta() != 0
+                    || state.activeTaskId() != null || state.baritone().issued() || state.baritone().pathing()
+                    || context.computeOnClient(c -> c.level.getChunkSource().hasChunk(chunk.x(), chunk.z()))
+                    || !world.getServer().computeOnServer(s -> s.overworld().getBlockState(tree).is(Blocks.OAK_LOG))) {
+                throw new AssertionError("Unexpected terminal for absent oak chunk: " + state);
+            }
+            LoggerFactory.getLogger(NativeNavigationGameTest.class).info(
+                    "C4 unloaded target passed home={} tree={} reason={}", home, tree, state.lastTaskReason());
+        }
+    }
+
+    static BlockPos ready(ClientGameTestContext context, TestSingleplayerContext world, MinecraftAiCoreClient core) {
         world.getConnection().waitForChunksDownload();
         context.waitFor(c -> c.player != null && c.level != null && c.player.onGround()
                 && core.taskSnapshot() != null && core.taskSnapshot().inputReady()
@@ -94,7 +132,7 @@ public final class NativeNavigationGameTest implements FabricClientGameTest {
         });
     }
 
-    private static void startOak(ClientGameTestContext context) {
+    static void startOak(ClientGameTestContext context) {
         context.runOnClient(c -> {
             var dispatcher = ClientCommands.getActiveDispatcher();
             if (dispatcher == null) throw new AssertionError("C4 command dispatcher unavailable");

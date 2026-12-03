@@ -22,3 +22,9 @@ S1–S4 and S6 passed on `6eed8ab` in the isolated Minecraft profile. S3 travers
 The S5 rerun on `9a38bae` used the corrected client cache lookup. The radius-64 scan saw 1,097,917 loaded positions, zero unloaded positions and zero candidates. It reported `NO_TARGET_IN_RADIUS`, leaving the unloaded-chunk runtime case open. The cache lookup resolves to `getChunk(..., FULL, false)`, which returns null for an absent chunk.
 
 In-world V2 evidence identifies the MCP HTTP dispatcher and daemon workers, and Baritone workers 1 and 2. The two unnamed pool workers from A6 were absent from these runs and remain `UNKNOWN_OWNER`. The shutdown verdict remains `NOT VERIFIED`.
+
+On the December 3 release candidate, HOME at (8, −60, 8) remained safe after
+the server withdrew the client chunk containing the planted tree at (17, −60, 8).
+The radius-16 production scan observed 14,718 loaded and 2,359 absent positions.
+It ended with `NO_LOADED_TARGET`, zero credit, an intact server-side tree and
+no issued route. This supplies the missing S5 development observation.
