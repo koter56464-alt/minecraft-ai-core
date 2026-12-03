@@ -9,7 +9,7 @@ The J7 and sequential C4 baselines have scoped development acceptance. The conso
 Use Minecraft Java Edition **26.3**, Fabric Loader **0.20.1**, Fabric API **0.166.2+26.3** and Baritone API Fabric **1.20.0-3-g5bb372ef**. The wrapper selects Gradle 9.8.1. Fabric Loom uses the 1.19 snapshot line. The publication build resolved Loom 1.19.4.
 
 1. Clone the repository. Install complete JDKs 21 and 25. Set `JAVA_HOME` to JDK 21 for the domain build and JDK 25 for the Fabric build.
-2. Download the named Fabric dependency JARs into `fabric/libs/` and compare their SHA-256 values with the [dependency list](fabric/libs/README.txt).
+2. Install the named Fabric dependency JARs in `fabric/libs/` and verify their SHA-256 values. Baritone can also be rebuilt from the pinned source revision. [Dependency list and source build instructions](fabric/libs/README.txt)
 3. From the repository root run the two builds below. On Windows use `.\fabric\gradlew.bat` for the wrapper. The initial build needs network access for Gradle, Fabric and Mojang dependencies.
 
    ```sh
