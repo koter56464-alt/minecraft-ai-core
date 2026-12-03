@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "mcaicore_gui_cache_fixture",
+  "version": "1.0",
+  "environment": "client",
+  "entrypoints": { "client": ["dev.mcaicore.fabric.GuiCacheProbe"] },
+  "depends": { "minecraft": "~26.3", "fabric-api": "*", "baritone": "*" }
+}

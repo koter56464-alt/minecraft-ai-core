@@ -63,3 +63,22 @@ disconnect can clear the world without a subsequent world-open notification. The
 positive control does not measure save cost under a large working set. Changing
 the core's lifecycle interaction with Baritone requires architecture review.
 [Upstream world events](https://github.com/cabaletta/baritone/blob/5bb372eff0cf0da68f7c29f3917ed8d4828e5288/src/launch/java/baritone/launch/mixins/MixinMinecraft.java)
+
+### Repeat the ordinary-client GUI comparison
+
+With JDK 25 run `./fabric/gradlew -p fabric guiCacheProbeJar`. Add
+`fabric/build/verification/gui-cache-probe.jar` alongside the normal mods in a
+disposable offline profile. Use a copy of a flat, uncached Overworld with spawn
+near (0, −60, 0), and create an empty `mcaicore-gui-cache-fixture` file inside
+that copy's world save directory. Launch the normal client with
+`--quickPlaySingleplayer "New World"` (substitute the copy's folder name).
+The verifier places a beacon at (5, −59, 5) and invokes the game's menu buttons.
+Record the process exit, the two `GUI_CACHE` markers, and the contents of
+`baritone/minecraft/overworld_384/cache` inside the save after exit.
+
+Repeat with a fresh identical copy and the JVM property
+`-Dfixture.cache.saveControl=true`. Opening the control's gzip region
+`r.0.0.bcr` in a fresh process recovered the beacon at the original position.
+Normal Quit left no region to reopen on either dependency. The separately built
+fixture repeated the GUI results with the candidate and the released baseline.
+The test records cache durability for explicitly packed data in this world.

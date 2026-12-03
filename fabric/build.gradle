@@ -104,3 +104,12 @@ test {
 tasks.named('jar', Jar) {
     from(rootProject.file('../LICENSE')) { into 'META-INF' }
 }
+
+// Standalone probe for the ordinary client GUI. Keep it outside the mod and its publication directory.
+tasks.register('guiCacheProbeJar', Jar) {
+    dependsOn tasks.named('gametestClasses')
+    archiveFileName = 'gui-cache-probe.jar'
+    destinationDirectory = layout.buildDirectory.dir('verification')
+    from(sourceSets.gametest.output.classesDirs) { include 'dev/mcaicore/fabric/GuiCacheProbe.class' }
+    from('src/gametest/fixtures/gui-cache.fabric.mod.json') { rename { 'fabric.mod.json' } }
+}
