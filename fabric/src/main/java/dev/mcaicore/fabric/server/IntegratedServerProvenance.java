@@ -44,6 +44,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
     private static final ConcurrentLinkedQueue<ConsumptionProof> CONSUMPTIONS = new ConcurrentLinkedQueue<>();
     private static final Map<UUID, CoreEngine.Token> ENTITY_TASK = new HashMap<>();
     private static volatile CoreEngine.Token armedTask;
+    public static CoreEngine.Token armedToken() { return armedTask; }
     private static volatile UUID localPlayerId;
     // The break window and receipt acceptance window differ: vanilla drops
     // cannot be picked up immediately (pickupDelay). Closing MineProcess must
@@ -200,6 +201,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
     private static synchronized BreakSpan openBreak(ServerPlayer player, BlockPos pos) {
         if (BREAK.isBound() || player == null || player.level().isClientSide()
                 || armedTask == null || !player.getUUID().equals(localPlayerId)) return null;
+        if (!BreakOrigin.permits(pos, armedTask)) return null;
         return new BreakSpan(player, pos, armedTask);
     }
 

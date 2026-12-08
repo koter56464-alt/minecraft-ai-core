@@ -80,7 +80,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private SurvivalGuard guard;
     private String sessionId;
     private boolean joining;
-    private boolean disconnecting;
+    private volatile boolean disconnecting;
+    private volatile baritone.api.cache.ICachedWorld finalWorldCache;
     private boolean worldWasDisconnected;
     private dev.mcaicore.FabricAdapterPolicy.ConnectionCapability capability =
             dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
@@ -150,7 +151,19 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             LOG.info("MCAICORE world_join worldJoinTick={} renderTick={} windowActive={}",
                     worldJoinTick, renderTicks, client.isWindowActive());
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> disconnecting = true);
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            disconnecting = true;
+            dev.mcaicore.fabric.server.BreakOrigin.disconnect();
+            var cache = finalWorldCache;
+            finalWorldCache = null;
+            if (cache != null && BaritoneAPI.getSettings().chunkCaching.value) {
+                try {
+                    cache.save();
+                } catch (RuntimeException failure) {
+                    LOG.error("Baritone cache save failed during disconnect", failure);
+                }
+            }
+        });
         LevelRenderEvents.END_MAIN.register(context -> renderTicks++);
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         commands.register();
@@ -470,6 +483,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         if (guard == null || joining || worldWasDisconnected) {
             newSession(client);
+        }
+        // Resolve the world provider on the client thread. Disconnect may run on Netty.
+        if (client.getSingleplayerServer() != null && (finalWorldCache == null || client.level != lastLevel)) {
+            var data = baritone.getWorldProvider().getCurrentWorld();
+            finalWorldCache = data == null ? null : data.getCachedWorld();
         }
         // Stage C1: the whole connected tick is atomic with respect to the
         // ControlManager monitor, so no command can interleave with a human or

@@ -427,6 +427,8 @@ final class C4FabricExecution implements C4OakMission.Game {
             return remaining.isEmpty() ? deferTreeExit(tick, TreeExit.UNREACHABLE) : phase(Phase.MINING);
         }
         selectAxe();
+        // Pickup can finish and the next attack can start within this same client tick.
+        IntegratedServerProvenance.arm(taskToken.get(), client.player.getUUID());
         if (!breaking) {
             log.info("MCAICORE C4 fixed_break anchor={} block={}", fixed.anchor(), attacked);
             breaking = true;

@@ -3,6 +3,7 @@
   "id": "mcaicore_input_test",
   "version": "1.0.0",
   "environment": "client",
+  "mixins": ["mcaicore-handoff-test.mixins.json"],
   "entrypoints": {
     "fabric-client-gametest": [
       "dev.mcaicore.fabric.HumanControlGameTest",
@@ -10,7 +11,8 @@
       "dev.mcaicore.fabric.ChunkResidencyGameTest",
       "dev.mcaicore.fabric.MiningPickupGameTest",
       "dev.mcaicore.fabric.OakReturnGameTest",
-      "dev.mcaicore.fabric.PickupHandoffGameTest"
+      "dev.mcaicore.fabric.PickupHandoffGameTest",
+      "dev.mcaicore.fabric.DelayedBreakGameTest"
     ]
   },
   "depends": {
