@@ -2,3 +2,4 @@
 fabric/gradlew text eol=lf
 *.jar binary
 *.sha256 text eol=lf
+fabric/src/gametest/fixtures/gui-cache.fabric.mod.json text eol=lf
