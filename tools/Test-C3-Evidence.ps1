@@ -37,6 +37,10 @@ $sessionPaths = foreach ($n in 1..3) {
     $log = Join-Path $path 'named.log'
     $archive = Join-Path $path 'raw.zip'
     Set-Content -LiteralPath $log -Value "fixture-$n"
+    $end = [DateTimeOffset]::UtcNow.ToString('o')
+    if ($n -eq 1) {
+        @{PID=42;ExitCode=0;UTC_END=$end} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $path 'process-exit.json')
+    }
     [IO.Compression.ZipFile]::CreateFromDirectory($path, (Join-Path $scratch "fixture-$n.zip"))
     Move-Item -LiteralPath (Join-Path $scratch "fixture-$n.zip") -Destination $archive
     $logHash = (Get-FileHash -LiteralPath $log).Hash.ToLowerInvariant()
@@ -45,9 +49,10 @@ $sessionPaths = foreach ($n in 1..3) {
         RUN_ID="run-$n";SESSION_ID="session-$n";GIT_HEAD=('1'*40);JAR_MATCH='yes';GIT_STATUS_PORCELAIN_EMPTY='yes'
         JAR_SHA256=('a'*64);BUILD_LIBS_JAR_SHA256=('a'*64);BARITONE_JAR_SHA256=('b'*64);FABRIC_API_JAR_SHA256=('c'*64)
         PROFILE_NAME='Minecraft-AI-Core-C3-Minimal';LOG_COPY_PATH=$log;LOG_SHA256=$logHash;LOG_COPY_SHA256=$logHash
-        FINISH_STATUS=$finishStatus
+        FINISH_STATUS=$finishStatus;UTC_END=$end
         ARCHIVE_PATH=$archive;ARCHIVE_SHA256=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
-        CASE_COVERAGE=@(@{Case='CASE_01';Result=(@('PASS','FAIL','NOT_VERIFIED')[$n-1]);Evidence=@('named.log:1')})
+        CASE_COVERAGE=@(@{Case='CASE_01';Result=(@('PASS','FAIL','NOT_VERIFIED')[$n-1]);Evidence=@('named.log:1')}
+            if ($n -eq 1) { @{Case='CASE_15';Result='PASS';Evidence=@('process-exit.json')} })
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $path 'sidecar.json')
     $path
 }
@@ -56,7 +61,8 @@ $campaign = Join-Path $scratch 'campaign'
 $result = Get-Content -Raw -LiteralPath (Join-Path $campaign 'campaign.json') | ConvertFrom-Json
 if ($result.SESSIONS.Count -ne 3 -or $result.SESSIONS[1].FinishStatus -ne 'INCOMPLETE' -or
     $result.CASE_COVERAGE.Count -ne 25 -or
-    $result.CASE_COVERAGE[0].Result -ne 'FAIL' -or $result.CASE_COVERAGE[-1].Result -ne 'NOT_VERIFIED') {
+    $result.CASE_COVERAGE[0].Result -ne 'FAIL' -or $result.CASE_COVERAGE[14].Result -ne 'PASS' -or
+    $result.CASE_COVERAGE[-1].Result -ne 'NOT_VERIFIED') {
     throw 'Incorrect aggregation of three evidence sessions.'
 }
 $incompletePath = Join-Path $sessionPaths[1] 'sidecar.json'
@@ -67,6 +73,13 @@ try {
     & $script -Action Consolidate -RunDirectory (Join-Path $scratch 'missing-exit') -Sessions $sessionPaths
     throw 'Unobserved shutdown accepted.'
 } catch { if ($_.Exception.Message -notlike 'CASE_15 PASS requires an observed exit:*') { throw } }
+$incomplete.FINISH_STATUS = 'COMPLETE'
+$incomplete | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $incompletePath
+try {
+    & $script -Action Consolidate -RunDirectory (Join-Path $scratch 'missing-observation') -Sessions $sessionPaths
+    throw 'Missing archived exit accepted.'
+} catch { if ($_.Exception.Message -notlike 'Missing process-exit.json in *') { throw } }
+$incomplete.FINISH_STATUS = 'INCOMPLETE'
 $incomplete.CASE_COVERAGE[-1].Result = 'NOT_VERIFIED'
 $incomplete | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $incompletePath
 Add-Content -LiteralPath (Join-Path $sessionPaths[0] 'named.log') -Value 'tampered'

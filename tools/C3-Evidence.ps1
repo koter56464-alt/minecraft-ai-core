@@ -37,13 +37,13 @@ function Write-Json([string]$Path, $Value) {
     [IO.File]::WriteAllText($Path,($Value | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
 }
 
-function Read-Mod([string]$Path) {
+function Read-ArchiveJson([string]$Path, [string]$EntryName) {
     $zip = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
-        $entry = $zip.GetEntry('fabric.mod.json')
-        if ($null -eq $entry) { throw "Missing fabric.mod.json in $Path" }
+        $entry = $zip.GetEntry($EntryName)
+        if ($null -eq $entry) { throw "Missing $EntryName in $Path" }
         $reader = [IO.StreamReader]::new($entry.Open())
-        try { $reader.ReadToEnd() | ConvertFrom-Json }
+        try { $reader.ReadToEnd() | ConvertFrom-Json -DateKind String }
         finally { $reader.Dispose() }
     } finally { $zip.Dispose() }
 }
@@ -80,9 +80,16 @@ if ($Action -eq 'Consolidate') {
             throw "Evidence identity mismatch: $path"
         }
         $finishStatus = if ($data.PSObject.Properties['FINISH_STATUS']) { $data.FINISH_STATUS } else { 'COMPLETE' }
-        if ($finishStatus -eq 'INCOMPLETE' -and @($data.CASE_COVERAGE | Where-Object {
+        if (@($data.CASE_COVERAGE | Where-Object {
             $_.Case -eq 'CASE_15' -and $_.Result -eq 'PASS'
-        }).Count) { throw "CASE_15 PASS requires an observed exit: $path" }
+        }).Count) {
+            if ($finishStatus -ne 'COMPLETE') { throw "CASE_15 PASS requires an observed exit: $path" }
+            $observed = Read-ArchiveJson $data.ARCHIVE_PATH 'process-exit.json'
+            if ($observed.PID -le 0 -or $null -eq $observed.ExitCode -or !$data.UTC_END -or
+                [DateTimeOffset]::Parse($observed.UTC_END) -ne [DateTimeOffset]::Parse($data.UTC_END)) {
+                throw "CASE_15 exit record does not match the session: $path"
+            }
+        }
         [ordered]@{Path=$path;Sha256=(Hash $path);FinishStatus=$finishStatus;Data=$data}
     }
     $first = @($manifests)[0].Data
@@ -212,7 +219,7 @@ if ($Action -in 'Check','Start') {
     }
     $verified = [ordered]@{}
     foreach ($mod in $mods) {
-        $metadata = Read-Mod $mod.FullName
+        $metadata = Read-ArchiveJson $mod.FullName 'fabric.mod.json'
         $expected = $allow[$metadata.id]
         if ($null -eq $expected -or $verified.Contains($metadata.id) -or
             $metadata.version -ne $expected.Version -or (Hash $mod.FullName) -ne $expected.Sha) {
@@ -221,7 +228,7 @@ if ($Action -in 'Check','Start') {
         $verified.Add($metadata.id,[ordered]@{Version=$metadata.version;Path=$mod.FullName;Sha256=$expected.Sha})
     }
     $loader = (Resolve-Path -LiteralPath $LoaderJar).Path
-    $loaderMeta = Read-Mod $loader
+    $loaderMeta = Read-ArchiveJson $loader 'fabric.mod.json'
     if ($loaderMeta.id -ne 'fabricloader' -or $loaderMeta.version -ne '0.20.1') { throw 'Expected Fabric Loader 0.20.1.' }
     $verified.Add('fabricloader',[ordered]@{Version=$loaderMeta.version;Path=$loader;Sha256=(Hash $loader)})
 
