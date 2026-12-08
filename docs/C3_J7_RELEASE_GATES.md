@@ -1,5 +1,34 @@
 # J7 — реестр условий релиза
 
+## December 8 development integration
+
+**Development integration passed. Release acceptance remains open.** The clean local baseline was `f7e410c`. Changes through `e071ca2` correct evidence collection and make the standalone Quit probe reproducible. The production JAR matches the December 3 packaged candidate byte for byte.
+
+| Gate | Candidate disposition | Evidence still needed for release |
+|---|---|---|
+| P0 / RB-2, JVM shutdown | The automated Loom suite exited 0 on December 8. The same packaged core and pinned Baritone previously exited 0 after ordinary GUI Quit. | The original J7 artifact retains its CASE_15 disposition and V1.1.1 sign-off requirements. |
+| RB-3, final-world cache | Open. Normal Quit lost the marked Baritone region on both the released and candidate dependencies. Explicit save recovered the beacon at (5, −59, 5). | Upstream fix or reviewed lifecycle decision, followed by ordinary Quit and fresh-process readback. The upstream 26.3 branch still points to the pinned commit. |
+| RB-1, CASE_25 | Open. The integrated normal handoff credited B for its own block. The handoff with A's tagged drop added one item to inventory and zero to B's credit. | Independent identification of an action issued under A that first enters server destruction after B arms, or the documented owner risk decision. Server destruction samples the currently armed token. The model admits cross-credit. |
+| RB-4 / RB-5 / RB-6 and C4 S7 | Pending physical input. Simulated takeover, shield blocking and F8/F9 arbitration passed. | Physical rebound Attack/Use/Sneak, takeover from GUARD, shield through F8, fresh F9, interruption of C4 and the first five ticks after genuine focus return with W released and held. |
+| RB-7 / RB-8 | Mechanically closed on their historical J7 evidence. | Formal C3 final, C4 and overall Stage C acceptance retain their recorded dispositions. |
+
+### December 8 verification
+
+| Check | Result |
+|---|---|
+| Java 21 domain clean build | 192 passed, 1 previously disabled Stage D replay test. |
+| Java 25 Fabric clean production build | 106 passed. GameTest classes and standalone GUI probe built. Gradle 9.8.1, Loom 1.19.7. |
+| Full registered client GameTest suite | All six entrypoints completed on a non-interactive test desktop, exit 0. Eight scenario markers cover human takeover, unloaded oak, native cancellation, chunk residency, mining pickup, the 16-log HOME return and both handoffs. |
+| Offline subset | 121 passed, 1 disabled. These overlap the domain suite. |
+| Evidence collector | Current three-mod profile passed preflight. The previous Baritone failed candidate preflight. A synthetic incomplete session rejected a CASE_15 pass at Finish. Consolidate rejected both an incomplete pass and a complete-labeled pass lacking an archived exit record. |
+| Dependency installation | The authenticated upstream CI download passed the installer's SHA-256 check. The pinned source recipe remains available after archive expiry. |
+
+Production JAR SHA-256 `ae0b0d4da6d98d272169a9c51783754c74910ac9bb03508d2f75547c2c4e1e68`. Standalone GUI probe SHA-256 `2d10fc0fd00db22a4d28b48310ea53fe0c283552a1a15bdd0af8fe0e0498d3d0`. The latter now also reproduces with Windows CRLF checkout enabled. December 8 Loom console SHA-256 `74563571bea216eed1e3970134e3a6b48b5487f581e9f11d78a8b411d37ac3f7`. The ordinary GUI and cache readback evidence comes from December 3. [Packaged evidence manifest](verification/release-prep-continuation.json) · [Shutdown comparison](shutdown-verification.md)
+
+For candidate manual evidence, pass `-ReleaseCandidate` to `tools/C3-Evidence.ps1 -Action Check` and `-Action Start`, with the prepared minimal profile, loader JAR, full build commit, expected core SHA-256 and case numbers. The collector checks the clean checkout, core JAR, pinned Baritone, Fabric API and Loader. Later actions read the recorded session. Omit the switch for the original J7 profile on `stage-c`. CASE_15 requires an observed process exit before it can pass.
+
+## Historical J7 register
+
 Решение Qwen разрешает использовать J7 как замороженную основу разработки. J7 release остаётся `NOT_ACCEPTED`, Stage C не принята целиком, `STATIC_CLOSE=NOT_AUTHORIZED`.
 
 `CODE_HEAD_AT_BUILD=4ce7caff0a52c513f99fc8b425a9ef01cc88d05a`

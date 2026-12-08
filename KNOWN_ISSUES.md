@@ -1,6 +1,6 @@
 # Known limitations and release status
 
-Stage B was accepted with a known shutdown risk. C3/J7 is closed for development under conditions. Physical input and receipt-boundary cases remain open for release. Sequential C4 has scoped development acceptance at the historical tag. The later pickup, HOME, N1, N2 and MCP changes are development candidates.
+The December 8 candidate passed development integration. Stage B, C3/J7 and sequential C4 retain their historical acceptance scopes. Release gates remain open for final-world cache persistence, late pickup attribution and physical control. [Current gate dispositions and verification](docs/C3_J7_RELEASE_GATES.md)
 
 * **Human priority.** The client GameTest exercises mouse and rebound keyboard Attack during C3, rebound keyboard Use during SurvivalGuard, a server-credited shield block across F8, and a fresh F9 after overlapping stop and release inputs. It uses simulated Minecraft input events in an integrated world. Physical-device checks and held input across real focus changes remain open.
 * **Provenance.** Real C3 mining credited one cobblestone. During a normal task handoff the cancelled attack left its stone intact and the next task earned one credit for its own block. A separate handoff delivered the first task's already-linked cobblestone to inventory during the second task, which finished with zero credit. The model can credit a late, untagged action to the newly armed task. Production reachability remains open for release.
