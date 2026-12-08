@@ -59,10 +59,20 @@ if ($result.SESSIONS.Count -ne 3 -or $result.SESSIONS[1].FinishStatus -ne 'INCOM
     $result.CASE_COVERAGE[0].Result -ne 'FAIL' -or $result.CASE_COVERAGE[-1].Result -ne 'NOT_VERIFIED') {
     throw 'Incorrect aggregation of three evidence sessions.'
 }
+$incompletePath = Join-Path $sessionPaths[1] 'sidecar.json'
+$incomplete = Get-Content -Raw -LiteralPath $incompletePath | ConvertFrom-Json
+$incomplete.CASE_COVERAGE += @{Case='CASE_15';Result='PASS';Evidence=@('named.log:1')}
+$incomplete | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $incompletePath
+try {
+    & $script -Action Consolidate -RunDirectory (Join-Path $scratch 'missing-exit') -Sessions $sessionPaths
+    throw 'Unobserved shutdown accepted.'
+} catch { if ($_.Exception.Message -notlike 'CASE_15 PASS requires an observed exit:*') { throw } }
+$incomplete.CASE_COVERAGE[-1].Result = 'NOT_VERIFIED'
+$incomplete | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $incompletePath
 Add-Content -LiteralPath (Join-Path $sessionPaths[0] 'named.log') -Value 'tampered'
 try {
     & $script -Action Consolidate -RunDirectory (Join-Path $scratch 'tampered') -Sessions $sessionPaths
     throw 'Modified session accepted.'
 } catch { if ($_.Exception.Message -notlike 'Evidence identity mismatch:*') { throw } }
 
-Write-Host 'PASS: case IDs, J7 log markers, incomplete-session aggregation, and hash mismatch rejection.'
+Write-Host 'PASS: case IDs, J7 markers, aggregation, rejection of unobserved shutdown and hash mismatch.'

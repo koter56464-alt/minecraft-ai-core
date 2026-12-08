@@ -7,6 +7,7 @@ param(
     [string]$ProfilePath,
     [string]$ExpectedJarSha256,
     [string]$BuildHead,
+    [switch]$ReleaseCandidate,
     [string]$LoaderJar,
     [string]$JcmdPath,
     [int]$GamePid,
@@ -19,7 +20,6 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$buildJar = Join-Path $repo 'fabric/build/libs/mcaicore-0.3.0-dev.jar'
 $runPath = [IO.Path]::GetFullPath($RunDirectory)
 if ($runPath.Equals($repo,[StringComparison]::OrdinalIgnoreCase) -or
     $runPath.StartsWith("$repo\",[StringComparison]::OrdinalIgnoreCase)) {
@@ -80,6 +80,9 @@ if ($Action -eq 'Consolidate') {
             throw "Evidence identity mismatch: $path"
         }
         $finishStatus = if ($data.PSObject.Properties['FINISH_STATUS']) { $data.FINISH_STATUS } else { 'COMPLETE' }
+        if ($finishStatus -eq 'INCOMPLETE' -and @($data.CASE_COVERAGE | Where-Object {
+            $_.Case -eq 'CASE_15' -and $_.Result -eq 'PASS'
+        }).Count) { throw "CASE_15 PASS requires an observed exit: $path" }
         [ordered]@{Path=$path;Sha256=(Hash $path);FinishStatus=$finishStatus;Data=$data}
     }
     $first = @($manifests)[0].Data
@@ -174,13 +177,27 @@ if ($Action -in 'Check','Start') {
     if (!$profileItem.PSIsContainer) { throw 'ProfilePath must be a launcher game directory.' }
     if (@(Find-GameProcess $profile).Count) { throw 'The selected profile already has a running client.' }
     $head = Invoke-Git @('rev-parse','HEAD')
-    if ((Invoke-Git @('branch','--show-current')) -ne 'stage-c' -or @(Invoke-Git @('status','--porcelain')).Count) {
-        throw 'The run requires clean stage-c.'
+    if (@(Invoke-Git @('status','--porcelain')).Count) { throw 'The run requires a clean checkout.' }
+    if (!$ReleaseCandidate -and (Invoke-Git @('branch','--show-current')) -ne 'stage-c') {
+        throw 'Historical J7 runs require stage-c. Use -ReleaseCandidate for a candidate preflight.'
     }
     $codeDiff = @(Invoke-Git @('diff','--name-only',$BuildHead,$head,'--','.',' :(exclude)docs'.Trim()))
     if ($codeDiff.Count) { throw 'HEAD and the supplied build commit differ outside docs.' }
     Invoke-Git @('merge-base','--is-ancestor',$BuildHead,$head) | Out-Null
-    $installedJar = Join-Path $profile 'mods/mcaicore-0.3.0-dev.jar'
+    $coreVersion = '0.3.0-dev'
+    $baritoneVersion = '1.20.0'
+    $baritoneSha = '49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6'
+    if ($ReleaseCandidate) {
+        $versions = Get-Content -Raw -LiteralPath (Join-Path $repo 'fabric/gradle.properties') | ConvertFrom-StringData
+        $coreVersion = $versions.mod_version
+        $baritoneVersion = $versions.baritone_version
+        $pin = (Get-Content -Raw -LiteralPath (Join-Path $repo 'fabric/libs/baritone-api.sha256')).Trim() -split '\s+'
+        if ($pin.Count -ne 2 -or $pin[0] -notmatch '^[a-f0-9]{64}$' -or
+            $pin[1] -cne "baritone-api-fabric-$baritoneVersion.jar") { throw 'Invalid candidate Baritone pin.' }
+        $baritoneSha = $pin[0]
+    }
+    $buildJar = Join-Path $repo "fabric/build/libs/mcaicore-$coreVersion.jar"
+    $installedJar = Join-Path $profile "mods/mcaicore-$coreVersion.jar"
     if ((Hash $buildJar) -ne $ExpectedJarSha256 -or (Hash $installedJar) -ne $ExpectedJarSha256) {
         throw 'Build and installed JARs must both match the pinned build SHA-256.'
     }
@@ -189,8 +206,8 @@ if ($Action -in 'Check','Start') {
         throw 'The minimal mods directory must contain exactly three JARs.'
     }
     $allow = @{
-        'mcaicore' = @{Version='0.3.0-dev';Sha=$ExpectedJarSha256}
-        'baritone' = @{Version='1.20.0';Sha='49adfc063cfbfd0b6f08e9d814359807baa2d1768c0d39d6c5968268547cbca6'}
+        'mcaicore' = @{Version=$coreVersion;Sha=$ExpectedJarSha256}
+        'baritone' = @{Version=$baritoneVersion;Sha=$baritoneSha}
         'fabric-api' = @{Version='0.166.2+26.3';Sha='e8acacc7836f39237c83c2a664b039647ee36f93822797acc40cda44666002ea'}
     }
     $verified = [ordered]@{}
@@ -301,6 +318,7 @@ if ((Invoke-Git @('rev-parse','HEAD')) -ne $state.GIT_HEAD -or $identityChanges.
 foreach ($jar in $state.VERIFIED_JARS.PSObject.Properties.Value) {
     if ((Hash $jar.Path) -ne $jar.Sha256) { throw "Mod changed during the run: $($jar.Path)" }
 }
+$buildJar = Join-Path $repo "fabric/build/libs/mcaicore-$($state.VERIFIED_JARS.mcaicore.Version).jar"
 if ((Hash $buildJar) -ne $state.BUILD_LIBS_JAR_SHA256) { throw 'Build JAR changed during run.' }
 
 $exitRecord = $null
@@ -340,6 +358,9 @@ $coverage = @(Get-Content -Raw -LiteralPath $coveragePath | ConvertFrom-Json)
 $caseIds = if ($state.PSObject.Properties['CASE_IDS']) { @($state.CASE_IDS) } else { @(Get-CaseIds (1..15)) }
 if (($coverage.Case -join ',') -cne ($caseIds -join ',')) { throw 'Coverage must list the cases recorded at Start exactly once and in order.' }
 foreach ($case in $coverage) {
+    if ($case.Case -eq 'CASE_15' -and $case.Result -eq 'PASS' -and !$hasExitRecord) {
+        throw 'CASE_15 PASS requires an observed exit.'
+    }
     if ($case.Result -notin @('PASS','FAIL','NOT_VERIFIED')) { throw "Invalid coverage result for $($case.Case)" }
     if ($case.Result -ne 'NOT_VERIFIED' -and !@($case.Evidence | Where-Object { $_ -is [string] -and $_.Trim() }).Count) {
         throw "Provide actual evidence references for $($case.Case)."
