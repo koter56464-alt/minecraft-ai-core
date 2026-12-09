@@ -82,7 +82,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     private int radius, discoveryLimit, initialInventory, candidateIndex, replans, ineffectiveApproaches;
     private long selectionStarted, lastBreakProgress;
     private int breakStage;
-    private boolean breaking, sawTree, returnStanding;
+    private boolean breaking, treeStarted, sawTree, returnStanding;
     private C4TreeSearch search;
     private List<Tree> candidates;
     private Tree fixed;
@@ -234,6 +234,7 @@ final class C4FabricExecution implements C4OakMission.Game {
             sawTree = true;
             if (excluded.getOrDefault(tree.anchor(), 0L) > tick || !tree.logs().stream().anyMatch(hasOak)) continue;
             fixed = tree;
+            treeStarted = false;
             remaining.clear();
             remaining.addAll(tree.logs());
             unreachableLogs.clear();
@@ -275,6 +276,10 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     Step excludeTree(long tick, TreeExit exit) {
+        if (exit == TreeExit.UNREACHABLE && treeStarted) {
+            log.warn("MCAICORE C4 tree_incomplete anchor={} remaining={}", fixed.anchor(), remaining);
+            return failure("TREE_INCOMPLETE");
+        }
         stop();
         excluded.put(fixed.anchor(), tick + C4TreeSearch.EXCLUSION_TICKS);
         log.info("MCAICORE C4 target_excluded anchor={} until={} reason={}",
@@ -290,16 +295,18 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     private Step mine(long tick, int confirmed) {
-        if (confirmed >= C4OakMission.REQUIRED && inventoryReady()) {
-            stop();
-            log.info("MCAICORE C4 mining_quota confirmed={} inventory={}", confirmed, world.inventoryCount(C4OakMission.OAK));
-            return phase(Phase.RETURNING_HOME);
-        }
         var token = taskToken.get();
         var activeDrops = IntegratedServerProvenance.activeOakDrops(token);
         var latest = IntegratedServerProvenance.latestOakDrop(token).orElse(null);
         var link = selectActiveDropLink(activeDrops, latest);
-        return miningStep(tick, link, this::visiblePickup, () -> mineTree(tick), exit -> excludeTree(tick, exit));
+        return miningStep(tick, link, this::visiblePickup, () -> mineTree(tick), exit -> {
+            if (exit == TreeExit.EXHAUSTED && confirmed >= C4OakMission.REQUIRED && inventoryReady()) {
+                log.info("MCAICORE C4 tree_exhausted anchor={} confirmed={}", fixed.anchor(), confirmed);
+                stop();
+                return phase(Phase.RETURNING_HOME);
+            }
+            return excludeTree(tick, exit);
+        });
     }
 
     OakDropLink selectActiveDropLink(List<OakDropLink> activeDrops, OakDropLink latest) {
@@ -373,7 +380,6 @@ final class C4FabricExecution implements C4OakMission.Game {
                 failedApproachCells.clear();
             } else {
                 remaining.removeIf(p -> loaded(p) && !oak(p));
-                remaining.removeAll(unreachableLogs);
                 if (remaining.isEmpty()) return deferTreeExit(tick, TreeExit.EXHAUSTED);
                 if (ineffectiveApproaches >= MAX_INEFFECTIVE_APPROACHES) {
                     log.info("MCAICORE C4 tree_approach_stalled anchor={} pos={} remaining={}",
@@ -395,7 +401,6 @@ final class C4FabricExecution implements C4OakMission.Game {
                     fixed.anchor(), attacked, position());
             stopBreaking();
             unreachableLogs.add(attacked);
-            remaining.remove(attacked);
             attacked = null;
             if (remaining.isEmpty()) return deferTreeExit(tick, TreeExit.UNREACHABLE);
             return reserveReplan() ? phase(Phase.MINING) : deferTreeExit(tick, TreeExit.UNREACHABLE);
@@ -404,7 +409,6 @@ final class C4FabricExecution implements C4OakMission.Game {
             log.info("MCAICORE C4 fixed_break_stalled anchor={} block={}", fixed.anchor(), attacked);
             stopBreaking();
             unreachableLogs.add(attacked);
-            remaining.remove(attacked);
             attacked = null;
             return remaining.isEmpty() ? deferTreeExit(tick, TreeExit.UNREACHABLE) : phase(Phase.MINING);
         }
@@ -413,6 +417,7 @@ final class C4FabricExecution implements C4OakMission.Game {
         IntegratedServerProvenance.arm(taskToken.get(), client.player.getUUID());
         if (!breaking) {
             log.info("MCAICORE C4 fixed_break anchor={} block={}", fixed.anchor(), attacked);
+            treeStarted = true;
             breaking = true;
             baritone.getPlayerContext().playerController().clickBlock(pos(attacked), hit.getDirection());
         } else {
@@ -1033,7 +1038,10 @@ final class C4FabricExecution implements C4OakMission.Game {
         Map<Point, Integer> cellLowestLogY = new HashMap<>();
         for (Point logPos : orderedRemainingLogs()) {
             for (int dx = -4; dx <= 4; dx++) {
-                for (int dy = -2; dy <= 2; dy++) {
+                // The observer's eye is above their feet. Canopy logs can be in reach
+                // from ground several blocks below the target, especially below the trunk.
+                int below = (int) Math.ceil(client.player.blockInteractionRange() + client.player.getEyeHeight());
+                for (int dy = -below; dy <= 2; dy++) {
                     for (int dz = -4; dz <= 4; dz++) {
                         Point candidate = logPos.offset(dx, dy, dz);
                         if (!canMineHere && candidate.equals(origin)) continue;

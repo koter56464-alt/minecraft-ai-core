@@ -591,8 +591,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         commands.tick(engine, () -> onTaskAccepted(client));
         updateProvenance(client);
         tickExternalTask();
+        var c4Snapshot = engine.statusSnapshot();
+        if (oakMission.owns(c4Snapshot) && !c4Snapshot.paused()
+                && (!inputReady || c4Snapshot.threatPresent() || c4Snapshot.manualMovementActive())) {
+            LOG.info("MCAICORE C4 control_unavailable input=[{}] threat={} manual={}",
+                    input.evidence(), c4Snapshot.threatPresent(), c4Snapshot.manualMovementActive());
+        }
         try {
-            c4Commands.tick(oakMission, engine.statusSnapshot(), client.getSingleplayerServer() != null, input);
+            c4Commands.tick(oakMission, c4Snapshot, client.getSingleplayerServer() != null, input);
             if (devNavHarness != null) {
                 devNavHarness.onTick(engine.statusSnapshot().activeWorldTick(), engine.statusSnapshot(),
                         client.getSingleplayerServer() != null, paused);

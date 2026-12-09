@@ -80,6 +80,7 @@ final class BackgroundAutonomyTest {
                     switch (method.getName()) {
                         case "safeHome" -> { return new C4OakMission.Home("minecraft:overworld", 0.5, 64.0, 0.5); }
                         case "tick" -> { return new C4OakMission.Step(C4OakMission.Phase.MINING, null); }
+                        case "stop" -> { baritoneDriving.set(false); return null; }
                         default -> { return null; }
                     }
                 });
@@ -177,6 +178,30 @@ final class BackgroundAutonomyTest {
         assertFalse(input.humanInputReady());
         assertFalse(input.autonomousReady());
         assertEquals("REJECTED_NOT_READY", h.submitOpen("open-off"));
+    }
+
+    @Test
+    void focusedMissionFailsClosedOnAnOverlayWithoutPhysicalInputAndDoesNotResume() {
+        var h = new Harness();
+        assertEquals("ACCEPTED", h.submitOpen("open-overlay-loss"));
+        assertEquals("ACCEPTED", h.enqueueAndStartTask("enq-overlay-loss", "task-overlay-loss"));
+        h.tickWorld();
+        assertTrue(h.mission.owns(h.engine.statusSnapshot()));
+        long before = h.engine.statusSnapshot().controlEpoch();
+        h.baritoneDriving.set(true);
+
+        h.overlayOpen.set(true);
+        h.tickWorld();
+        assertFalse(h.mission.owns(h.engine.statusSnapshot()));
+        assertEquals("CONTROL_UNAVAILABLE", h.engine.statusSnapshot().lastTaskReason());
+        assertTrue(h.engine.statusSnapshot().controlEpoch() > before);
+        assertFalse(h.baritoneDriving.get());
+
+        h.overlayOpen.set(false);
+        h.tickWorld();
+        assertTrue(h.sampleReadiness().autonomousReady());
+        assertFalse(h.mission.owns(h.engine.statusSnapshot()));
+        assertFalse(h.baritoneDriving.get());
     }
 
     @Test
