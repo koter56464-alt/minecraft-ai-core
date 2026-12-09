@@ -215,6 +215,40 @@ final class AiCoreConfigAndGuiTest {
     }
 
     @Test
+    void lowAirThresholdAbove150RecoversTo150AndReportsRecoveredKey(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve(AiCoreConfig.FILE_NAME),
+                "configVersion=2\nsurvivalGuard.lowAirThreshold=200\n", StandardCharsets.UTF_8);
+
+        var loaded = AiCoreConfig.loadAndRecover(dir, NOPLogger.NOP_LOGGER);
+        assertEquals(AiCoreConfig.LoadStatus.RECOVERED_INVALID_VALUES, loaded.status());
+        assertTrue(loaded.recoveredKeys().contains("survivalGuard.lowAirThreshold"));
+        assertEquals(150, loaded.config().lowAirThreshold());
+        assertEquals(150, loaded.config().survivalPolicy().lowAirThreshold());
+    }
+
+    @Test
+    void systemPropertyOverridesDoNotLeakIntoPersistedConfig(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve(AiCoreConfig.FILE_NAME);
+        Files.writeString(file, "backgroundAutonomy=false\nopenScreenAutonomy=true\n", StandardCharsets.UTF_8);
+        System.setProperty(C4ExecutionSettings.BACKGROUND_PROPERTY, "true");
+        try {
+            var loaded = AiCoreConfig.loadAndRecover(dir, NOPLogger.NOP_LOGGER);
+            assertEquals(AiCoreConfig.LoadStatus.MIGRATED_LEGACY, loaded.status());
+            assertTrue(loaded.config().backgroundAutonomy());
+            assertFalse(loaded.fileConfig().backgroundAutonomy());
+            assertTrue(loaded.backgroundForced());
+            assertFalse(loaded.openScreenForced());
+
+            String persisted = Files.readString(file, StandardCharsets.UTF_8);
+            assertTrue(persisted.contains("backgroundAutonomy=false"),
+                    "Forced JVM override must not be written to disk: " + persisted);
+            assertFalse(persisted.contains("backgroundAutonomy=true"));
+        } finally {
+            System.clearProperty(C4ExecutionSettings.BACKGROUND_PROPERTY);
+        }
+    }
+
+    @Test
     void corruptPropertiesFileIsBackedUpAndRecoveredToSafeDefaults(@TempDir Path dir) throws IOException {
         Path file = dir.resolve(AiCoreConfig.FILE_NAME);
         Files.writeString(file, "backgroundAutonomy=\\uZZZZ\n", StandardCharsets.UTF_8);
@@ -306,6 +340,9 @@ final class AiCoreConfigAndGuiTest {
     @Test
     void survivalGuardPolicyControlsAutoEatThresholdsAndCleanReleaseOnDisable() {
         var food = new AtomicInteger(14);
+        var air = new AtomicInteger(300);
+        var inLava = new AtomicBoolean(false);
+        var submerged = new AtomicBoolean(false);
         var health = new AtomicReference<>(20.0f);
         var returnHome = new AtomicBoolean(false);
         var policyRef = new AtomicReference<>(SurvivalGuard.Policy.DEFAULT);
@@ -315,7 +352,7 @@ final class AiCoreConfigAndGuiTest {
                 getClass().getClassLoader(), new Class<?>[]{GuardPort.class}, (p, m, args) -> switch (m.getName()) {
                     case "inventorySnapshot" -> Map.of();
                     case "hasUsablePickaxe", "isGuardSafetyRestored" -> true;
-                    case "readSafety" -> new SafetyReading(true, false, false, 300, 300,
+                    case "readSafety" -> new SafetyReading(true, inLava.get(), inLava.get(), air.get(), 300,
                             food.get(), true, true, returnHome.get(), true, false, true);
                     case "setGuardPlan" -> { lastPlan.set((GuardPlan) args[0]); yield null; }
                     default -> m.getReturnType() == boolean.class ? false : m.getReturnType() == int.class ? 0 : null;
@@ -327,7 +364,7 @@ final class AiCoreConfigAndGuiTest {
         var engine = new CoreEngine(port, baritone, id -> new BlockValidationPort.Block(false, 1.0f));
         var control = new ControlManager(engine, port);
         var guard = new SurvivalGuard(control, port,
-                () -> new SurvivalGuard.Reading(port.readSafety(), false, false, health.get(), false),
+                () -> new SurvivalGuard.Reading(port.readSafety(), inLava.get(), submerged.get(), health.get(), false),
                 policyRef::get);
 
         // Default auto-eat threshold is 12; food=14 is safe.
@@ -341,14 +378,43 @@ final class AiCoreConfigAndGuiTest {
         assertEquals(GuardPlan.Action.EAT_FOOD, r2.plan().action());
         assertEquals(ControlManager.Authority.GUARD, control.owner());
 
-        // Disable SurvivalGuard while Guard owns control -> releases cleanly on next tick!
+        // Disable SurvivalGuard interventions while Guard owns control -> releases cleanly on next tick!
         policyRef.set(AiCoreConfig.defaults().withSurvivalGuardEnabled(false).survivalPolicy());
         var r3 = guard.tick(engine::tick, false);
         assertEquals(GuardPlan.Action.NONE, r3.plan().action());
         assertEquals(ControlManager.Authority.NONE, control.owner());
         assertEquals(ControlManager.TransitionKind.GUARD_RELEASE, r3.transition().kind());
 
-        // Explicit Return HOME still works even when automatic SurvivalGuard is disabled!
+        // With interventions disabled, low food must NOT trigger EAT_FOOD,
+        // while life-critical lava and drowning hazards MUST still acquire Guard!
+        food.set(8);
+        var rLowFoodDisabled = guard.tick(engine::tick, false);
+        assertEquals(GuardPlan.Action.NONE, rLowFoodDisabled.plan().action());
+        assertEquals(ControlManager.Authority.NONE, control.owner());
+
+        inLava.set(true);
+        var rLava = guard.tick(engine::tick, false);
+        assertEquals(GuardPlan.Action.ESCAPE_LAVA, rLava.plan().action());
+        assertEquals("LAVA_OR_FIRE", rLava.plan().reason());
+        assertEquals(ControlManager.Authority.GUARD, control.owner());
+        inLava.set(false);
+        guard.tick(engine::tick, false);
+        guard.tick(engine::tick, false);
+        assertEquals(ControlManager.Authority.NONE, control.owner());
+
+        submerged.set(true);
+        air.set(80);
+        var rAir = guard.tick(engine::tick, false);
+        assertEquals(GuardPlan.Action.SEEK_AIR, rAir.plan().action());
+        assertEquals(ControlManager.Authority.GUARD, control.owner());
+        submerged.set(false);
+        air.set(300);
+        guard.tick(engine::tick, false);
+        guard.tick(engine::tick, false);
+        assertEquals(ControlManager.Authority.NONE, control.owner());
+        food.set(14);
+
+        // Explicit Return HOME still works even when automatic SurvivalGuard interventions are disabled!
         returnHome.set(true);
         var r4 = guard.tick(engine::tick, false);
         assertEquals(GuardPlan.Action.RETURN_HOME, r4.plan().action());

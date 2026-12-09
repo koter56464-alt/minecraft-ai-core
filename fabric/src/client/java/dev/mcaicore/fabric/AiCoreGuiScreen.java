@@ -225,16 +225,23 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
                 val -> applyConfigUpdate(c -> c.withBaritoneAllowSprint(val)));
 
         y += step;
-        addToggle(x, y, colW, "Background Autonomy", cfg.backgroundAutonomy(),
-                "Allow autonomy while game window is unfocused (requires authenticated MCPFabric bridge E-stop).",
+        var load = controller.configLoadResult();
+        boolean bgForced = load != null && load.backgroundForced();
+        boolean screenForced = load != null && load.openScreenForced();
+        var bgBtn = addToggle(x, y, colW, "Background Autonomy", cfg.backgroundAutonomy(),
+                bgForced ? "Forced by JVM property -D" + C4ExecutionSettings.BACKGROUND_PROPERTY
+                        : "Allow autonomy while game window is unfocused (requires authenticated MCPFabric bridge E-stop).",
                 val -> applyConfigUpdate(c -> c.withBackgroundAutonomy(val)));
-        addToggle(rightX, y, colW, "Open-Screen Autonomy", cfg.openScreenAutonomy(),
-                "Allow autonomy to continue while Inventory, Chat, or AI Core GUI is open.",
+        bgBtn.active = !bgForced;
+        var screenBtn = addToggle(rightX, y, colW, "Open-Screen Autonomy", cfg.openScreenAutonomy(),
+                screenForced ? "Forced by JVM property -D" + C4ExecutionSettings.OPEN_SCREEN_PROPERTY
+                        : "Allow autonomy to continue while Inventory, Chat, or AI Core GUI is open.",
                 val -> applyConfigUpdate(c -> c.withOpenScreenAutonomy(val)));
+        screenBtn.active = !screenForced;
 
         y += step;
-        addToggle(x, y, colW, "SurvivalGuard", cfg.survivalGuardEnabled(),
-                "Enable automatic tick-based survival protection (lava, drowning, low health, starvation, tool safety).",
+        addToggle(x, y, colW, "Guard Interventions", cfg.survivalGuardEnabled(),
+                "Disables health retreat, starvation response, auto-eat and tool protection. Lava/fire escape, drowning rescue, Return HOME and F8 always remain active.",
                 val -> {
                     applyConfigUpdate(c -> c.withSurvivalGuardEnabled(val));
                     syncDynamicState();
@@ -302,17 +309,24 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int step = 21;
         int y = startY;
 
+        var load = controller.configLoadResult();
+        boolean bgForced = load != null && load.backgroundForced();
+        boolean screenForced = load != null && load.openScreenForced();
         addToggle(x, y, colW, "Autonomy", cfg.autonomyEnabled(),
                 "Master autonomous execution toggle. Turning OFF cancels active missions safely.",
                 val -> applyConfigUpdate(c -> c.withAutonomyEnabled(val)));
-        addToggle(rightX, y, colW, "Background Autonomy", cfg.backgroundAutonomy(),
-                "Independent opt-in unfocused autonomy. Requires active authenticated MCPFabric bridge E-stop.",
+        var bgBtn = addToggle(rightX, y, colW, "Background Autonomy", cfg.backgroundAutonomy(),
+                bgForced ? "Forced by JVM property -D" + C4ExecutionSettings.BACKGROUND_PROPERTY
+                        : "Independent opt-in unfocused autonomy. Requires active authenticated MCPFabric bridge E-stop.",
                 val -> applyConfigUpdate(c -> c.withBackgroundAutonomy(val)));
+        bgBtn.active = !bgForced;
 
         y += step;
-        addToggle(x, y, colW, "Open-Screen Autonomy", cfg.openScreenAutonomy(),
-                "Independent opt-in autonomy while Inventory, Chat, or AI Core GUI is open.",
+        var screenBtn = addToggle(x, y, colW, "Open-Screen Autonomy", cfg.openScreenAutonomy(),
+                screenForced ? "Forced by JVM property -D" + C4ExecutionSettings.OPEN_SCREEN_PROPERTY
+                        : "Independent opt-in autonomy while Inventory, Chat, or AI Core GUI is open.",
                 val -> applyConfigUpdate(c -> c.withOpenScreenAutonomy(val)));
+        screenBtn.active = !screenForced;
         addToggle(rightX, y, colW, "Baritone allowSprint", cfg.baritoneAllowSprint(),
                 "Applies live to Baritone and updates C4 native navigation snapshot without breaking active routes.",
                 val -> applyConfigUpdate(c -> c.withBaritoneAllowSprint(val)));
@@ -338,8 +352,8 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int step = 20;
         int y = startY;
 
-        addToggle(x, y, colW, "SurvivalGuard", cfg.survivalGuardEnabled(),
-                "Master toggle for automatic survival interventions. Explicit Return HOME and F8 remain active.",
+        addToggle(x, y, colW, "Guard Interventions", cfg.survivalGuardEnabled(),
+                "Disables health retreat, starvation response, auto-eat and tool protection. Lava/fire escape, drowning rescue, Return HOME and F8 always remain active.",
                 val -> {
                     applyConfigUpdate(c -> c.withSurvivalGuardEnabled(val));
                     syncDynamicState();
@@ -517,8 +531,8 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         String homeStr = snap.homeCoords() == null
                 ? "Not set"
                 : snap.homeCoords() + (snap.atHome() ? " (here)" : snap.homeVerified() ? " (safe)" : " (unsafe)");
-        String guardStr = !cfg.survivalGuardEnabled()
-                ? "OFF"
+        String guardStr = !cfg.survivalGuardEnabled() && snap.guardMode() == CoreEngine.GuardMode.NONE
+                ? "CRITICAL ONLY"
                 : snap.guardMode() == CoreEngine.GuardMode.NONE ? "Standby"
                         : snap.guardMode() + ":" + snap.guardAction();
         String line2 = trimToWidth("Home: " + homeStr + " | Guard: " + guardStr

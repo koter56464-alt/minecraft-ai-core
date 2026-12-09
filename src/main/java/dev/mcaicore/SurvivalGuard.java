@@ -15,7 +15,7 @@ public final class SurvivalGuard {
         public Policy {
             autoEatFoodThreshold = Math.clamp(autoEatFoodThreshold, 2, 19);
             lowHealthRetreatThreshold = Math.clamp(lowHealthRetreatThreshold, 2, 16);
-            lowAirThreshold = Math.clamp(lowAirThreshold, 30, 240);
+            lowAirThreshold = Math.clamp(lowAirThreshold, 30, 150);
         }
     }
 
@@ -127,12 +127,6 @@ public final class SurvivalGuard {
     public boolean isSeekAirLatchActive() { return seekAirLatch; }
 
     private void updateAirLatch(Reading reading, Policy policy) {
-        if (!policy.enabled()) {
-            seekAirLatch = false;
-            airRecoveryTicks = 0;
-            seekAirTicks = 0;
-            return;
-        }
         SafetyReading safety = reading.safety();
         if (reading.submerged() && safety.maximumAir() > 0
                 && safety.air() <= Math.min(policy.lowAirThreshold(), safety.maximumAir() / 2)) {
@@ -152,12 +146,12 @@ public final class SurvivalGuard {
 
     private GuardPlan evaluate(Reading reading, Policy policy) {
         SafetyReading safety = reading.safety();
+        if (safety.inLava() || reading.burning()) {
+            return active(safety.safeAnchorKnown() ? GuardPlan.Action.ESCAPE_LAVA
+                    : GuardPlan.Action.HALT_AND_ALERT, "LAVA_OR_FIRE");
+        }
+        if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
         if (policy.enabled()) {
-            if (safety.inLava() || reading.burning()) {
-                return active(safety.safeAnchorKnown() ? GuardPlan.Action.ESCAPE_LAVA
-                        : GuardPlan.Action.HALT_AND_ALERT, "LAVA_OR_FIRE");
-            }
-            if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
             if (reading.health() <= policy.lowHealthRetreatThreshold()
                     || (safety.food() <= 6 && !safety.hasFood())) {
                 return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT

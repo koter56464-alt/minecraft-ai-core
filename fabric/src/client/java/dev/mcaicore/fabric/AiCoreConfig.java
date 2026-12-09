@@ -62,7 +62,7 @@ public record AiCoreConfig(
     public static final int DEFAULT_LOW_HEALTH_THRESHOLD = 6;
 
     public static final int MIN_LOW_AIR_THRESHOLD = 30;
-    public static final int MAX_LOW_AIR_THRESHOLD = 240;
+    public static final int MAX_LOW_AIR_THRESHOLD = 150;
     public static final int DEFAULT_LOW_AIR_THRESHOLD = 120;
 
     public static final int MIN_EAT_TIMEOUT_TICKS = 20;
@@ -115,6 +115,9 @@ public record AiCoreConfig(
 
     public record LoadResult(
             AiCoreConfig config,
+            AiCoreConfig fileConfig,
+            boolean backgroundForced,
+            boolean openScreenForced,
             LoadStatus status,
             int sourceVersion,
             List<String> recoveredKeys,
@@ -122,6 +125,7 @@ public record AiCoreConfig(
             Path backupPath) {
         public LoadResult {
             Objects.requireNonNull(config, "config");
+            fileConfig = fileConfig == null ? config : fileConfig;
             Objects.requireNonNull(status, "status");
             recoveredKeys = List.copyOf(recoveredKeys == null ? List.of() : recoveredKeys);
         }
@@ -351,12 +355,12 @@ public record AiCoreConfig(
             properties.load(reader);
             filePresent = true;
         } catch (NoSuchFileException absent) {
-            return applySystemOverrides(new LoadResult(defaults(), LoadStatus.CREATED_DEFAULT,
-                    CURRENT_VERSION, List.of(), file, null));
+            return applySystemOverrides(defaults(), LoadStatus.CREATED_DEFAULT,
+                    CURRENT_VERSION, List.of(), file, null);
         } catch (IOException | IllegalArgumentException invalid) {
             if (log != null) log.warn("MCAICORE config malformed or unreadable at {}; falling back to safe defaults", file, invalid);
-            return applySystemOverrides(new LoadResult(defaults(), LoadStatus.RECOVERED_CORRUPT_FILE,
-                    0, List.of("FILE_UNREADABLE"), file, null));
+            return applySystemOverrides(defaults(), LoadStatus.RECOVERED_CORRUPT_FILE,
+                    0, List.of("FILE_UNREADABLE"), file, null);
         }
 
         List<String> recovered = new ArrayList<>();
@@ -444,7 +448,7 @@ public record AiCoreConfig(
             log.warn("MCAICORE config load status={} sourceVersion={} recoveredKeys={} path={}",
                     status, sourceVersion, recovered, file);
         }
-        return applySystemOverrides(new LoadResult(loaded, status, sourceVersion, recovered, file, null));
+        return applySystemOverrides(loaded, status, sourceVersion, recovered, file, null);
     }
 
     /**
@@ -466,12 +470,14 @@ public record AiCoreConfig(
         }
         if (result.neededRecoveryOrMigration()) {
             try {
-                result.config().save(configDirectory, log);
+                result.fileConfig().save(configDirectory, log);
             } catch (IOException ex) {
                 if (log != null) log.warn("MCAICORE failed to persist recovered config to {}", result.filePath(), ex);
             }
         }
-        return new LoadResult(result.config(), result.status(), result.sourceVersion(),
+        return new LoadResult(result.config(), result.fileConfig(),
+                result.backgroundForced(), result.openScreenForced(),
+                result.status(), result.sourceVersion(),
                 result.recoveredKeys(), result.filePath(), backupPath);
     }
 
@@ -529,18 +535,21 @@ public record AiCoreConfig(
         return map;
     }
 
-    private static LoadResult applySystemOverrides(LoadResult base) {
-        AiCoreConfig config = base.config();
-        if (Boolean.getBoolean(C4ExecutionSettings.BACKGROUND_PROPERTY)) {
-            config = config.withBackgroundAutonomy(true);
+    private static LoadResult applySystemOverrides(AiCoreConfig fileConfig, LoadStatus status, int sourceVersion,
+                                                   List<String> recoveredKeys, Path filePath, Path backupPath) {
+        AiCoreConfig effective = fileConfig;
+        boolean backgroundForced = Boolean.getBoolean(C4ExecutionSettings.BACKGROUND_PROPERTY);
+        if (backgroundForced) {
+            effective = effective.withBackgroundAutonomy(true);
         }
         String openScreenOverride = System.getProperty(C4ExecutionSettings.OPEN_SCREEN_PROPERTY);
-        if (openScreenOverride != null) {
+        boolean openScreenForced = openScreenOverride != null;
+        if (openScreenForced) {
             Boolean parsed = parseStrictBoolean(openScreenOverride);
-            config = config.withOpenScreenAutonomy(parsed != null && parsed);
+            effective = effective.withOpenScreenAutonomy(parsed != null && parsed);
         }
-        return new LoadResult(config, base.status(), base.sourceVersion(),
-                base.recoveredKeys(), base.filePath(), base.backupPath());
+        return new LoadResult(effective, fileConfig, backgroundForced, openScreenForced,
+                status, sourceVersion, recoveredKeys, filePath, backupPath);
     }
 
     private static boolean parseBoolean(Properties properties, String key, boolean defaultValue, List<String> recovered) {

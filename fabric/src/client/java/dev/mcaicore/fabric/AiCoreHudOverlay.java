@@ -103,10 +103,12 @@ final class AiCoreHudOverlay {
 
         if (snap.guardMode() != CoreEngine.GuardMode.NONE || snap.guardAction() != GuardPlan.Action.NONE
                 || snap.threatPresent() || !config.survivalGuardEnabled()) {
-            String guardText = !config.survivalGuardEnabled()
-                    ? "Guard: DISABLED"
+            String guardText = !config.survivalGuardEnabled() && snap.guardMode() == CoreEngine.GuardMode.NONE
+                    && snap.guardAction() == GuardPlan.Action.NONE && !snap.threatPresent()
+                    ? "Guard: CRITICAL ONLY"
                     : "Guard: " + snap.guardMode() + " / " + snap.guardAction()
-                            + ("NONE".equals(snap.guardReason()) ? "" : " (" + snap.guardReason() + ")");
+                            + ("NONE".equals(snap.guardReason()) ? "" : " (" + snap.guardReason() + ")")
+                            + (!config.survivalGuardEnabled() ? " [CRITICAL ONLY]" : "");
             int guardColor = snap.threatPresent() || snap.guardMode() != CoreEngine.GuardMode.NONE
                     ? COLOR_WARN : COLOR_MUTED;
             lines.add(new HudLine(guardText, guardColor));
