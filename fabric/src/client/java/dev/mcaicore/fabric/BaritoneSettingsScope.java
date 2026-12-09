@@ -19,6 +19,9 @@ final class BaritoneSettingsScope {
 
     enum Owner { NONE, C4_NATIVE, GUARD }
 
+    record SprintSettings(boolean allowSprint, boolean sprintAscends,
+                          boolean sprintInWater, boolean sprintJumping) { }
+
     /** Minimal abstraction over Baritone global settings for deterministic unit testing. */
     interface SettingsAccess {
         boolean allowBreak();
@@ -233,6 +236,7 @@ final class BaritoneSettingsScope {
     private final SettingsAccess settings;
     private Snapshot snapshot;
     private Owner owner = Owner.NONE;
+    private SprintSettings pendingGuardSprint;
 
     BaritoneSettingsScope(SettingsAccess settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -240,6 +244,49 @@ final class BaritoneSettingsScope {
 
     Owner owner() { return owner; }
     boolean isScoped() { return snapshot != null; }
+    boolean liveAllowSprint() { return settings.allowSprint(); }
+
+    /**
+     * Safely applies user Baritone sprint settings according to current scope ownership:
+     * <ul>
+     *   <li>{@link Owner#NONE}: updates all four Baritone sprint settings immediately.</li>
+     *   <li>{@link Owner#C4_NATIVE}: updates the restore snapshot for all four settings and
+     *       applies {@code allowSprint} live immediately, preserving the C4 safe-navigation
+     *       clamp on sprint tricks until the leg finishes.</li>
+     *   <li>{@link Owner#GUARD}: defers live Baritone mutations until Guard releases control.</li>
+     * </ul>
+     */
+    void applyUserSprintSettings(SprintSettings user) {
+        Objects.requireNonNull(user, "user");
+        if (owner == Owner.GUARD) {
+            pendingGuardSprint = user;
+            return;
+        }
+        if (owner == Owner.C4_NATIVE && snapshot != null) {
+            snapshot = new Snapshot(
+                    snapshot.allowBreak(), snapshot.allowPlace(), snapshot.allowPlaceInFluidsSource(),
+                    snapshot.allowPlaceInFluidsFlow(), snapshot.backfill(), snapshot.autoTool(),
+                    snapshot.allowInventory(), snapshot.rightClickContainerOnArrival(), snapshot.enterPortal(),
+                    snapshot.disconnectOnArrival(), snapshot.chatControl(), snapshot.chatControlAnyway(),
+                    snapshot.allowParkour(), snapshot.allowParkourAscend(), snapshot.allowParkourPlace(),
+                    snapshot.allowWaterBucketFall(), snapshot.allowDownward(), snapshot.allowVines(),
+                    user.allowSprint(), user.sprintAscends(), user.sprintInWater(), user.sprintJumping(),
+                    snapshot.allowSwimming(), snapshot.assumeWalkOnWater(), snapshot.assumeWalkOnLava(),
+                    snapshot.assumeStep(), snapshot.assumeSafeWalk(), snapshot.strictLiquidCheck(),
+                    snapshot.replantCrops(), snapshot.replantNetherWart(), snapshot.mineScanDroppedItems(),
+                    snapshot.maxFallHeightNoWater(), snapshot.maxFallHeightBucket());
+            settings.allowSprint(user.allowSprint());
+            return;
+        }
+        applySprintToSettings(user);
+    }
+
+    private void applySprintToSettings(SprintSettings user) {
+        settings.allowSprint(user.allowSprint());
+        settings.sprintAscends(user.sprintAscends());
+        settings.sprintInWater(user.sprintInWater());
+        settings.sprintJumping(user.sprintJumping());
+    }
 
     /**
      * Snapshots settings once (if not already snapshotted) and applies safe C4 native navigation overrides.
@@ -283,6 +330,11 @@ final class BaritoneSettingsScope {
     void releaseGuard() {
         if (owner == Owner.GUARD) {
             owner = Owner.NONE;
+            SprintSettings deferred = pendingGuardSprint;
+            pendingGuardSprint = null;
+            if (deferred != null) {
+                applySprintToSettings(deferred);
+            }
         }
     }
 

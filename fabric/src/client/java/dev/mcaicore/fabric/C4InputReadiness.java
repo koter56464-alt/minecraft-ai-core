@@ -25,18 +25,26 @@ record C4InputReadiness(long clientTick, boolean windowActive, boolean backgroun
     static C4InputReadiness sample(long tick, boolean windowActive, boolean backgroundAutonomy,
                                    boolean bridgeEstopAvailable, BooleanSupplier gui, BooleanSupplier screen,
                                    BooleanSupplier overlay, BooleanSupplier screenAllowed) {
+        return sample(tick, windowActive, true, backgroundAutonomy, bridgeEstopAvailable,
+                gui, screen, overlay, screenAllowed);
+    }
+
+    static C4InputReadiness sample(long tick, boolean windowActive, boolean autonomyEnabled,
+                                   boolean backgroundAutonomy, boolean bridgeEstopAvailable,
+                                   BooleanSupplier gui, BooleanSupplier screen,
+                                   BooleanSupplier overlay, BooleanSupplier screenAllowed) {
         boolean windowAllowed = windowAllowsAutonomy(windowActive, backgroundAutonomy, bridgeEstopAvailable);
         Boolean guiPresent = null;
         Boolean screenOpen = null;
         Boolean overlayOpen = null;
         boolean humanInputReady = windowActive;
-        boolean autonomousReady = windowAllowed;
+        boolean autonomousReady = autonomyEnabled && windowAllowed;
         if (windowAllowed && (guiPresent = gui.getAsBoolean())) {
             screenOpen = screen.getAsBoolean();
             boolean screenBlocked = screenOpen && !screenAllowed.getAsBoolean();
             boolean overlayBlocked = !screenBlocked && (overlayOpen = overlay.getAsBoolean());
             humanInputReady = windowActive && !screenOpen && !overlayBlocked;
-            autonomousReady = !screenBlocked && !overlayBlocked;
+            autonomousReady = autonomyEnabled && !screenBlocked && !overlayBlocked;
         }
         return new C4InputReadiness(tick, windowActive, backgroundAutonomy, bridgeEstopAvailable,
                 guiPresent, screenOpen, overlayOpen, humanInputReady, autonomousReady);

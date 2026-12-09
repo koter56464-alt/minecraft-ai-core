@@ -48,7 +48,7 @@ public final class FabricWorldPort implements GuardPort {
     private final Minecraft client;
     private final IBaritone baritone;
     private final BaritonePauseProcess pause;
-    private final C4ExecutionSettings executionSettings;
+    private final java.util.function.Supplier<AiCoreConfig> configSupplier;
     final C3PhysicalInput.GuiPresses guiPresses = new C3PhysicalInput.GuiPresses();
     private GuardPlan plan = GuardPlan.SAFE;
     private boolean safetyRestored;
@@ -80,15 +80,22 @@ public final class FabricWorldPort implements GuardPort {
     private Runnable onGuardReleased = () -> { };
 
     public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
-        this(client, baritone, pause, new C4ExecutionSettings(false, false));
+        this(client, baritone, pause, () -> AiCoreConfig.defaults().withBackgroundAutonomy(false).withOpenScreenAutonomy(false));
     }
 
     FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause,
                     C4ExecutionSettings executionSettings) {
+        this(client, baritone, pause, () -> AiCoreConfig.defaults()
+                .withBackgroundAutonomy(executionSettings.backgroundAutonomy())
+                .withOpenScreenAutonomy(executionSettings.openScreenAutonomy()));
+    }
+
+    FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause,
+                    java.util.function.Supplier<AiCoreConfig> configSupplier) {
         this.client = client;
         this.baritone = baritone;
         this.pause = pause;
-        this.executionSettings = executionSettings;
+        this.configSupplier = configSupplier != null ? configSupplier : AiCoreConfig::defaults;
     }
 
     void onNativeNavLifecycle(Runnable preemptNativeNav, Runnable guardReleased) {
@@ -205,6 +212,11 @@ public final class FabricWorldPort implements GuardPort {
     public int seekAirAttempts() { return seekAirEpisode.attempts(); }
     public boolean isGuardRouteIssued() { return guardRouteIssued; }
     public java.util.List<String> recentTrace(int maxCount) { return diagnosticTrace.recent(maxCount); }
+    BlockPos recordedHome() { return home; }
+    boolean hasVerifiedHome() { return home != null && isSafeAnchor(home, null); }
+    boolean isAtVerifiedHomeNow() { return isAtVerifiedHome(); }
+    boolean isReturnHomeRequested() { return returnRequested; }
+    GuardPlan currentGuardPlan() { return plan; }
 
     /** Records a bounded diagnostic snapshot for offline replay (no unbounded per-tick logging). */
     public String recordDiagnosticSnapshot(long controlEpoch, GuardPlan currentPlan) {
@@ -301,7 +313,8 @@ public final class FabricWorldPort implements GuardPort {
         } else {
             loggedNegativeAir = false;
         }
-        if (eatTimedOut && (rawFood > 12 || rawFood != lastFoodAtEatTimeout)) {
+        int eatThreshold = configSupplier.get().autoEatFoodThreshold();
+        if (eatTimedOut && (rawFood > eatThreshold || rawFood != lastFoodAtEatTimeout)) {
             eatTimedOut = false;
         }
         boolean hasFood = !eatTimedOut && FabricAdapterPolicy.hasHotbarFood(hotbarFoodMask(player.getInventory()));
@@ -839,7 +852,7 @@ public final class FabricWorldPort implements GuardPort {
             return;
         }
         eatTicks++;
-        if (FabricAdapterPolicy.shouldAbortEat(eatTicks)) {
+        if (eatTicks >= configSupplier.get().eatTimeoutTicks()) {
             int timedOutTicks = eatTicks;
             releaseFoodUseKey();
             eatTimedOut = true;
@@ -894,7 +907,7 @@ public final class FabricWorldPort implements GuardPort {
 
     boolean isAutonomousScreen() {
         return client.gui != null && client.gui.overlay() == null
-                && executionSettings.allowsOpenScreen(client.gui.screen());
+                && configSupplier.get().executionSettings().allowsOpenScreen(client.gui.screen());
     }
 
     static boolean isManualInputActive(boolean windowActive, boolean guiOpen, boolean physicalInputDown) {

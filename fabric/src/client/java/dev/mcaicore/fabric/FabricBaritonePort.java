@@ -93,6 +93,21 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         }
     }
 
+    void applyUserSprintSettings(BaritoneSettingsScope.SprintSettings sprintSettings) {
+        if (!isClientThread()) {
+            throw new IllegalStateException("Baritone sprint settings mutation must run on the client thread");
+        }
+        scope().applyUserSprintSettings(sprintSettings);
+    }
+
+    BaritoneSettingsScope.Owner settingsScopeOwner() {
+        return settingsScope == null ? BaritoneSettingsScope.Owner.NONE : settingsScope.owner();
+    }
+
+    boolean liveAllowSprint() {
+        return settingsScope != null ? settingsScope.liveAllowSprint() : BaritoneAPI.getSettings().allowSprint.value;
+    }
+
     @Override public boolean isClientThread() { return clientThreadCheck.getAsBoolean(); }
 
     @Override public boolean acquireNativeSettings() {

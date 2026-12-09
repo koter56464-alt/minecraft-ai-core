@@ -8,6 +8,17 @@ public final class SurvivalGuard {
     public static final int MAX_SEEK_AIR_TICKS = 100;
     private static final int RECOVERY_TICKS = 2;
 
+    public record Policy(boolean enabled, boolean autoEatEnabled, int autoEatFoodThreshold,
+                         int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool) {
+        public static final Policy DEFAULT = new Policy(true, true, 12, 6, 120, true);
+
+        public Policy {
+            autoEatFoodThreshold = Math.clamp(autoEatFoodThreshold, 2, 19);
+            lowHealthRetreatThreshold = Math.clamp(lowHealthRetreatThreshold, 2, 16);
+            lowAirThreshold = Math.clamp(lowAirThreshold, 30, 240);
+        }
+    }
+
     public record Reading(SafetyReading safety, boolean burning, boolean submerged,
                           float health, boolean criticalMiningTool) { }
 
@@ -17,6 +28,7 @@ public final class SurvivalGuard {
     private final ControlManager control;
     private final GuardPort world;
     private final Supplier<Reading> read;
+    private final Supplier<Policy> policySupplier;
     private GuardPlan appliedPlan = GuardPlan.SAFE;
     private boolean seekAirLatch;
     private int airRecoveryTicks;
@@ -24,9 +36,15 @@ public final class SurvivalGuard {
     private int safeTicks;
 
     public SurvivalGuard(ControlManager control, GuardPort world, Supplier<Reading> read) {
+        this(control, world, read, () -> Policy.DEFAULT);
+    }
+
+    public SurvivalGuard(ControlManager control, GuardPort world, Supplier<Reading> read,
+                         Supplier<Policy> policySupplier) {
         this.control = Objects.requireNonNull(control);
         this.world = Objects.requireNonNull(world);
         this.read = Objects.requireNonNull(read);
+        this.policySupplier = Objects.requireNonNull(policySupplier);
     }
 
     public TickResult tick(Runnable tickTask, boolean humanMovement) {
@@ -40,8 +58,10 @@ public final class SurvivalGuard {
         }
         Reading reading = read.get();
         if (!reading.safety().connected()) return new TickResult(GuardPlan.SAFE, false, transition);
-        updateAirLatch(reading);
-        GuardPlan plan = evaluate(reading);
+        Policy policy = policySupplier.get();
+        if (policy == null) policy = Policy.DEFAULT;
+        updateAirLatch(reading, policy);
+        GuardPlan plan = evaluate(reading, policy);
         boolean threatPresent = plan.action() != GuardPlan.Action.NONE;
         var owner = control.owner();
         if (owner == ControlManager.Authority.HUMAN) {
@@ -59,6 +79,12 @@ public final class SurvivalGuard {
                 appliedPlan = GuardPlan.SAFE;
             }
         } else if (owner == ControlManager.Authority.GUARD) {
+            if (!policy.enabled()) {
+                safeTicks = 0;
+                transition = control.releaseSurvivalGuard("GUARD_DISABLED");
+                appliedPlan = GuardPlan.SAFE;
+                return new TickResult(plan, false, transition);
+            }
             safeTicks++;
             if (safeTicks >= RECOVERY_TICKS) {
                 transition = control.releaseSurvivalGuard("SAFETY_RESTORED");
@@ -100,10 +126,16 @@ public final class SurvivalGuard {
 
     public boolean isSeekAirLatchActive() { return seekAirLatch; }
 
-    private void updateAirLatch(Reading reading) {
+    private void updateAirLatch(Reading reading, Policy policy) {
+        if (!policy.enabled()) {
+            seekAirLatch = false;
+            airRecoveryTicks = 0;
+            seekAirTicks = 0;
+            return;
+        }
         SafetyReading safety = reading.safety();
         if (reading.submerged() && safety.maximumAir() > 0
-                && safety.air() <= Math.min(120, safety.maximumAir() / 2)) {
+                && safety.air() <= Math.min(policy.lowAirThreshold(), safety.maximumAir() / 2)) {
             seekAirLatch = true;
             airRecoveryTicks = 0;
         } else if (seekAirLatch) {
@@ -118,22 +150,26 @@ public final class SurvivalGuard {
         }
     }
 
-    private GuardPlan evaluate(Reading reading) {
+    private GuardPlan evaluate(Reading reading, Policy policy) {
         SafetyReading safety = reading.safety();
-        if (safety.inLava() || reading.burning()) {
-            return active(safety.safeAnchorKnown() ? GuardPlan.Action.ESCAPE_LAVA
-                    : GuardPlan.Action.HALT_AND_ALERT, "LAVA_OR_FIRE");
-        }
-        if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
-        if (reading.health() <= 6 || (safety.food() <= 6 && !safety.hasFood())) {
-            return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
-                    : GuardPlan.Action.HALT_AND_ALERT, reading.health() <= 6 ? "LOW_HEALTH" : "STARVING");
-        }
-        if (safety.food() <= 12 && safety.hasFood()) {
-            return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
-        }
-        if (reading.criticalMiningTool()) {
-            return active(GuardPlan.Action.PROTECT_TOOL, "CRITICAL_TOOL_DURABILITY");
+        if (policy.enabled()) {
+            if (safety.inLava() || reading.burning()) {
+                return active(safety.safeAnchorKnown() ? GuardPlan.Action.ESCAPE_LAVA
+                        : GuardPlan.Action.HALT_AND_ALERT, "LAVA_OR_FIRE");
+            }
+            if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
+            if (reading.health() <= policy.lowHealthRetreatThreshold()
+                    || (safety.food() <= 6 && !safety.hasFood())) {
+                return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
+                        : GuardPlan.Action.HALT_AND_ALERT,
+                        reading.health() <= policy.lowHealthRetreatThreshold() ? "LOW_HEALTH" : "STARVING");
+            }
+            if (policy.autoEatEnabled() && safety.food() <= policy.autoEatFoodThreshold() && safety.hasFood()) {
+                return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
+            }
+            if (policy.protectCriticalTool() && reading.criticalMiningTool()) {
+                return active(GuardPlan.Action.PROTECT_TOOL, "CRITICAL_TOOL_DURABILITY");
+            }
         }
         if (safety.returnHomeRequested() && !safety.atHome()) {
             return active(safety.homeKnown() ? GuardPlan.Action.RETURN_HOME
