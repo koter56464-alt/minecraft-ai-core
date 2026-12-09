@@ -43,6 +43,8 @@ public record AiCoreConfig(
         int lowHealthRetreatThreshold,
         int lowAirThreshold,
         boolean protectCriticalTool,
+        boolean hostileThreatRetreat,
+        boolean protectStructures,
         int eatTimeoutTicks,
         boolean hudEnabled,
         HudPosition hudPosition,
@@ -165,6 +167,8 @@ public record AiCoreConfig(
                 DEFAULT_LOW_HEALTH_THRESHOLD,
                 DEFAULT_LOW_AIR_THRESHOLD,
                 true,
+                true,
+                true,
                 DEFAULT_EAT_TIMEOUT_TICKS,
                 true,
                 HudPosition.TOP_LEFT,
@@ -183,7 +187,8 @@ public record AiCoreConfig(
                 autoEatFoodThreshold,
                 lowHealthRetreatThreshold,
                 lowAirThreshold,
-                protectCriticalTool);
+                protectCriticalTool,
+                hostileThreatRetreat);
     }
 
     BaritoneSettingsScope.SprintSettings baritoneSprintSettings() {
@@ -198,7 +203,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, next, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -206,7 +211,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, next, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -214,7 +219,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, next, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -222,7 +227,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, next,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -230,7 +235,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 next, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -238,7 +243,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, next, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -246,7 +251,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, next, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -254,7 +259,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, next,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -262,7 +267,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 next, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -270,7 +275,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, next, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -278,7 +283,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, next, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -286,7 +291,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, next,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -294,7 +299,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                next, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                next, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -302,7 +307,23 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, next, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, next, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
+                hudDetailed, hudBackgroundOpacity);
+    }
+
+    public AiCoreConfig withHostileThreatRetreat(boolean next) {
+        return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
+                baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
+                survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
+                lowAirThreshold, protectCriticalTool, next, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
+                hudDetailed, hudBackgroundOpacity);
+    }
+
+    public AiCoreConfig withProtectStructures(boolean next) {
+        return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
+                baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
+                survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, next, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -310,7 +331,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, next, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, next, hudEnabled, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -318,7 +339,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, next, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, next, hudPosition,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -326,7 +347,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, next,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, next,
                 hudDetailed, hudBackgroundOpacity);
     }
 
@@ -334,7 +355,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 next, hudBackgroundOpacity);
     }
 
@@ -342,7 +363,7 @@ public record AiCoreConfig(
         return new AiCoreConfig(configVersion, uiMode, autonomyEnabled, backgroundAutonomy, openScreenAutonomy,
                 baritoneAllowSprint, baritoneSprintAscends, baritoneSprintInWater, baritoneSprintJumping,
                 survivalGuardEnabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                lowAirThreshold, protectCriticalTool, eatTimeoutTicks, hudEnabled, hudPosition,
+                lowAirThreshold, protectCriticalTool, hostileThreatRetreat, protectStructures, eatTimeoutTicks, hudEnabled, hudPosition,
                 hudDetailed, next);
     }
 
@@ -408,6 +429,10 @@ public record AiCoreConfig(
                 d.lowAirThreshold(), MIN_LOW_AIR_THRESHOLD, MAX_LOW_AIR_THRESHOLD, recovered);
         boolean protectCriticalTool = parseBoolean(properties, "survivalGuard.protectCriticalTool",
                 d.protectCriticalTool(), recovered);
+        boolean hostileThreatRetreat = parseBoolean(properties, "survivalGuard.hostileThreatRetreat",
+                d.hostileThreatRetreat(), recovered);
+        boolean protectStructures = parseBoolean(properties, "protection.enabled",
+                d.protectStructures(), recovered);
         int eatTimeoutTicks = parseIntRange(properties, "survivalGuard.eatTimeoutTicks",
                 d.eatTimeoutTicks(), MIN_EAT_TIMEOUT_TICKS, MAX_EAT_TIMEOUT_TICKS, recovered);
 
@@ -433,6 +458,8 @@ public record AiCoreConfig(
                 lowHealthThreshold,
                 lowAirThreshold,
                 protectCriticalTool,
+                hostileThreatRetreat,
+                protectStructures,
                 eatTimeoutTicks,
                 hudEnabled,
                 hudPosition,
@@ -527,6 +554,8 @@ public record AiCoreConfig(
         map.put("survivalGuard.lowHealthRetreatThreshold", Integer.toString(lowHealthRetreatThreshold));
         map.put("survivalGuard.lowAirThreshold", Integer.toString(lowAirThreshold));
         map.put("survivalGuard.protectCriticalTool", Boolean.toString(protectCriticalTool));
+        map.put("survivalGuard.hostileThreatRetreat", Boolean.toString(hostileThreatRetreat));
+        map.put("protection.enabled", Boolean.toString(protectStructures));
         map.put("survivalGuard.eatTimeoutTicks", Integer.toString(eatTimeoutTicks));
         map.put("hud.enabled", Boolean.toString(hudEnabled));
         map.put("hud.position", hudPosition.name());

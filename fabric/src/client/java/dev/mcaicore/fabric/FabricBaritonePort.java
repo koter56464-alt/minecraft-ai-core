@@ -48,8 +48,8 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     private Goal retiredGoal;
     private IPathExecutor checkedPath;
     private IPathExecutor checkedNext;
-    private Runnable stopPrototype = () -> { };
-    private Consumer<PathEvent> pathEventListener = event -> { };
+    private final java.util.List<Runnable> prototypeStops = new java.util.ArrayList<>();
+    private final java.util.List<Consumer<PathEvent>> pathEventListeners = new java.util.ArrayList<>();
 
     FabricBaritonePort(Minecraft client, IBaritone baritone) {
         this(client, baritone, null, () -> client == null || client.isSameThread());
@@ -64,11 +64,17 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
                 : () -> client == null || client.isSameThread();
     }
 
-    void onPrototypeCancel(Runnable stop) { stopPrototype = stop != null ? stop : () -> { }; }
-    void onNativePathEvent(Consumer<PathEvent> listener) {
-        pathEventListener = listener != null ? listener : event -> { };
+    void onPrototypeCancel(Runnable stop) {
+        if (stop != null) prototypeStops.add(stop);
     }
-    void dispatchPathEvent(PathEvent event) { pathEventListener.accept(event); }
+    void onNativePathEvent(Consumer<PathEvent> listener) {
+        if (listener != null) pathEventListeners.add(listener);
+    }
+    void dispatchPathEvent(PathEvent event) {
+        for (Consumer<PathEvent> listener : pathEventListeners) {
+            listener.accept(event);
+        }
+    }
 
     private BaritoneSettingsScope scope() {
         if (settingsScope == null) {
@@ -184,7 +190,7 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         issued = false;
         nativeIssued = false;
         try {
-            stopPrototype.run();
+            for (Runnable stop : prototypeStops) stop.run();
             baritone.getMineProcess().cancel();
             baritone.getCustomGoalProcess().onLostControl();
             if (!pathing.cancelEverything()) pathing.forceCancel();

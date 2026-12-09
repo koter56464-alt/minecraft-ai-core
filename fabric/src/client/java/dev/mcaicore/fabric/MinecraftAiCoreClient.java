@@ -12,7 +12,12 @@ import dev.mcaicore.StatusSnapshot;
 import dev.mcaicore.TaskOutcome;
 import dev.mcaicore.InventoryProvenanceGate;
 import dev.mcaicore.ProvenanceProofBatch;
+import dev.mcaicore.autonomy.ResourceDependencyPlanner;
+import dev.mcaicore.autonomy.UniversalGoalMission;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.BlockHitResult;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -144,6 +149,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             message -> sendClientChat(Minecraft.getInstance(), message));
     private final dev.mcaicore.C4SessionCredit c4Credit = new dev.mcaicore.C4SessionCredit();
     private dev.mcaicore.C4OakMission oakMission;
+    private WorldKnowledgeStore worldKnowledge;
+    private ClientWorldProtection worldProtection;
+    private UniversalGoalExecution universalGoalExec;
+    private UniversalGoalMission universalGoal;
+    private record PendingGoal(String itemId, int count, int radius, String sessionId, long epoch,
+                               FabricClientCommandSource source) { }
+    private PendingGoal pendingGoal;
     private final DevNavHarnessBridge devNavHarness = loadDevNavHarness();
 
     private static DevNavHarnessBridge loadDevNavHarness() {
@@ -176,6 +188,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("mcaicore", "status_hud"),
                 hudOverlay::extractRenderState);
         commands.setOpenGuiAction(() -> pendingOpenGui = true);
+        commands.setAutonomyHandlers(
+                this::handleGoalCommand,
+                this::handlePlanCommand,
+                this::handleProtectCommand,
+                this::handleKnowledgeCommand);
         c4Commands.configureGuiHooks(() -> config.autonomyEnabled(), () -> pendingOpenGui = true);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             joining = true;
@@ -219,7 +236,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
                     return InteractionResult.FAIL;
                 }
-                if (task.targetBlockId() != null && !oakMission.owns(task) && navigation.blocksAttack(pos, task)) {
+                if (task.targetBlockId() != null && !oakMission.owns(task)
+                        && (universalGoal == null || !universalGoal.owns(task))
+                        && navigation.blocksAttack(pos, task)) {
                     return InteractionResult.FAIL;
                 }
             }
@@ -256,7 +275,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     public static boolean keepGuiBindingsSeparate() {
         if (instance == null || instance.world == null || !instance.world.isGuiOpen()) return false;
-        return instance.oakMission.owns(instance.engine.statusSnapshot())
+        var snap = instance.engine.statusSnapshot();
+        return instance.oakMission.owns(snap)
+                || (instance.universalGoal != null && instance.universalGoal.owns(snap))
                 || (instance.control.owner() == ControlManager.Authority.GUARD
                 && instance.world.isAutonomousScreen());
     }
@@ -335,8 +356,19 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         guard = new SurvivalGuard(control, world, world::readSurvival, () -> config.survivalPolicy());
         var c4Game = new C4FabricExecution(client, baritone, navigation, world, () -> onTaskAccepted(client),
                 engine::currentToken, LOG);
+        worldKnowledge = new WorldKnowledgeStore(configDir, resolveWorldKey(client), LOG);
+        worldProtection = new ClientWorldProtection(client, worldKnowledge);
+        c4Game.configureProtection(worldProtection, () -> config);
+        universalGoalExec = new UniversalGoalExecution(client, baritone, navigation, world, worldProtection,
+                worldKnowledge, engine::currentToken, () -> config, LOG);
+        universalGoal = new UniversalGoalMission(engine, universalGoalExec, notice -> {
+            LOG.warn("MCAICORE goal_notice {}", notice);
+            sendClientChat(client, "MCAICORE goal: " + notice);
+        });
+        pendingGoal = null;
         world.onNativeNavLifecycle(() -> {
             c4Game.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
+            universalGoalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             navigation.preemptNativeForGuard();
         }, navigation::releaseGuardSettingsOwnership);
         oakMission = new dev.mcaicore.C4OakMission(engine, c4Game, rejection -> {
@@ -345,23 +377,30 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             sendClientChat(client, "MCAICORE C4 start rejected: " + rejection);
         });
         c4Commands.attach(new dev.mcaicore.C4Sequence(engine, oakMission, c4Credit,
-                () -> client.gameMode != null && !c4Game.keepingBreak() && !client.gameMode.isDestroying(),
+                () -> client.gameMode != null && !c4Game.keepingBreak() && !universalGoalExec.keepingBreak()
+                        && !client.gameMode.isDestroying(),
                 dev.mcaicore.C4Sequence.ProofSource.integrated(() -> client.getSingleplayerServer() != null,
                         () -> dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)),
                 world::isManualInputDown));
         navigation.onPrototypeCancel(c4Game::stop);
-        c4OwnedBreak = () -> shouldRetainC4Break(
-                c4Game.keepingBreak(),
-                client.level == lastLevel && client.player == receiptPlayer,
-                client.isWindowActive(),
-                config.autonomyEnabled(),
-                config.backgroundAutonomy(),
-                c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null),
-                client.isPaused(),
-                world.isGuiOpen() && !world.isAutonomousScreen(),
-                world.isManualInputDown(),
-                emergencyHeld(client),
-                oakMission.owns(engine.statusSnapshot()));
+        navigation.onPrototypeCancel(universalGoalExec::stop);
+        c4OwnedBreak = () -> {
+            var snap = engine.statusSnapshot();
+            boolean ownedBreak = (c4Game.keepingBreak() && oakMission.owns(snap))
+                    || (universalGoalExec.keepingBreak() && universalGoal.owns(snap));
+            return shouldRetainC4Break(
+                    ownedBreak,
+                    client.level == lastLevel && client.player == receiptPlayer,
+                    client.isWindowActive(),
+                    config.autonomyEnabled(),
+                    config.backgroundAutonomy(),
+                    c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null),
+                    client.isPaused(),
+                    world.isGuiOpen() && !world.isAutonomousScreen(),
+                    world.isManualInputDown(),
+                    emergencyHeld(client),
+                    ownedBreak);
+        };
         attribution = new InventoryProvenanceGate(engine, world);
         observedDrops = new ClientDropObserver();
         previousPlan = null;
@@ -436,6 +475,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void onPlayerLifeChanged(Minecraft client, boolean dimensionChanged) {
         c4Commands.invalidate(oakMission, "PLAYER_LIFE_CHANGED");
+        if (universalGoal != null) universalGoal.cancel("PLAYER_LIFE_CHANGED");
+        pendingGoal = null;
         boolean guardOwnedControl = control.owner() == ControlManager.Authority.GUARD;
         boolean revoked = engine.revokeExternalForRespawn();
         if (revoked) {
@@ -472,6 +513,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         control.runLocked(() -> {
             if (devNavHarness != null) devNavHarness.onDisconnect();
             c4Commands.invalidate(oakMission, "DISCONNECTED");
+            if (universalGoal != null) universalGoal.cancel("DISCONNECTED");
+            pendingGoal = null;
+            if (worldKnowledge != null) worldKnowledge.saveIfDirty();
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
             c4Commands.observeSequence();
@@ -502,6 +546,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE -> {
                 commands.invalidatePending(t.epochAfter(), t.kind().name());
                 c4Commands.invalidate(oakMission, t.kind().name());
+                if (universalGoal != null) universalGoal.cancel(t.kind().name());
+                pendingGoal = null;
                 if (devNavHarness != null) devNavHarness.onControlRevoked(t.kind().name());
                 c4Commands.observeSequence();
             }
@@ -671,6 +717,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         try {
             c4Commands.tick(oakMission, c4Snapshot, client.getSingleplayerServer() != null, input);
+            tickUniversalGoal(client, stopPressed, bridgeStopApplied, clearPressed);
             if (devNavHarness != null) {
                 devNavHarness.onTick(engine.statusSnapshot().activeWorldTick(), engine.statusSnapshot(),
                         client.getSingleplayerServer() != null, paused);
@@ -741,6 +788,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void tickExternalTask() {
         var task = engine.statusSnapshot();
         if (task.activeTaskId() == null || task.paused() || oakMission.owns(task)
+                || (universalGoal != null && universalGoal.owns(task))
                 || (devNavHarness != null && devNavHarness.isActive())) return;
         String item = engine.report().targetItem();
         boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
@@ -769,7 +817,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // Guard, timeout and local F8 yield no liveToken: receipts fail closed.
         IntegratedServerProvenance.setActiveTask(liveToken,
                 liveToken == null ? null : client.player.getUUID());
-        if (liveToken != null && (oakMission.owns(task) && oakMission.mining() || baritone.getMineProcess().isActive()
+        if (liveToken != null && ((oakMission.owns(task) && oakMission.mining())
+                || (universalGoal != null && universalGoal.owns(task)
+                        && universalGoalExec != null && universalGoalExec.keepingBreak())
+                || baritone.getMineProcess().isActive()
                 || engine.report().status() == CoreEngine.Status.FINALIZING_DROPS)) {
             IntegratedServerProvenance.arm(liveToken, client.player.getUUID());
         } else {
@@ -971,6 +1022,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (c4Commands.cancelSequenceForGui(reason)) {
             cancelled = true;
         }
+        if (pendingGoal != null) {
+            pendingGoal = null;
+            cancelled = true;
+        }
+        if (universalGoal != null && universalGoal.active()) {
+            universalGoal.cancel(reason);
+            cancelled = true;
+        }
         var snap = engine.statusSnapshot();
         if (snap.activeTaskId() != null) {
             var res = engine.stopExternalTask(snap.sessionId(), snap.controlEpoch(),
@@ -987,6 +1046,173 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         c4Commands.observeSequence();
         return cancelled;
+    }
+
+    private static String resolveWorldKey(Minecraft client) {
+        if (client == null) return "default";
+        if (client.getSingleplayerServer() != null) {
+            return "sp_" + client.getSingleplayerServer().getWorldData().getLevelName();
+        }
+        if (client.getCurrentServer() != null && client.getCurrentServer().ip != null) {
+            return "mp_" + client.getCurrentServer().ip;
+        }
+        return "default";
+    }
+
+    private void tickUniversalGoal(Minecraft client, boolean stopPressed,
+                                   boolean bridgeStopApplied, boolean clearPressed) {
+        if (universalGoal == null) return;
+        if (pendingGoal != null) {
+            var req = pendingGoal;
+            pendingGoal = null;
+            if (!config.autonomyEnabled()) {
+                sendClientChat(client, "MCAICORE goal rejected: AUTONOMY_DISABLED");
+            } else if (!stopPressed && !bridgeStopApplied && !clearPressed) {
+                boolean started = universalGoal.start(req.sessionId(), req.epoch(),
+                        req.itemId(), req.count(), req.radius());
+                if (started) {
+                    var st = universalGoal.state();
+                    if (st.phase() == UniversalGoalMission.Phase.EXECUTING) {
+                        onTaskAccepted(client);
+                        LOG.info("MCAICORE goal_started target={} count={} steps={} radius={}",
+                                st.targetItem(), st.targetCount(), st.totalSteps(), req.radius());
+                        sendClientChat(client, "MCAICORE goal started: " + st.targetItem() + " x" + st.targetCount()
+                                + " (" + st.totalSteps() + " steps, first: " + st.currentStepSummary() + ")");
+                    } else {
+                        sendClientChat(client, "MCAICORE goal already satisfied: " + st.targetItem()
+                                + " (" + st.currentCount() + "/" + st.targetCount() + ")");
+                    }
+                }
+            }
+        }
+        boolean wasActive = universalGoal.active();
+        if (wasActive) {
+            universalGoal.tick();
+            if (!universalGoal.active()) {
+                var st = universalGoal.state();
+                LOG.info("MCAICORE goal_terminal phase={} target={} count={}/{} reason={}",
+                        st.phase(), st.targetItem(), st.currentCount(), st.targetCount(), st.reason());
+                sendClientChat(client, "MCAICORE goal " + st.phase() + ": " + st.targetItem()
+                        + " " + st.currentCount() + "/" + st.targetCount()
+                        + (st.reason() != null ? " (" + st.reason() + ")" : ""));
+                if (worldKnowledge != null) worldKnowledge.saveIfDirty();
+            }
+        } else if (worldKnowledge != null && clientTicks % 200 == 0) {
+            worldKnowledge.saveIfDirty();
+        }
+    }
+
+    String handleGoalCommand(C3DevCommands.GoalRequest req, FabricClientCommandSource source) {
+        if (control == null || engine == null || universalGoal == null) return "ERROR:No active world";
+        if (!config.autonomyEnabled()) return "ERROR:Autonomy is disabled in AI Core settings";
+        return control.tick(() -> {
+            var snap = engine.statusSnapshot();
+            if (!snap.inWorld()) return "ERROR:No active world";
+            if (snap.activeTaskId() != null || universalGoal.active() || pendingGoal != null) {
+                return "ERROR:Another mission or goal is already active";
+            }
+            pendingGoal = new PendingGoal(req.itemId(), req.count(), req.radius(),
+                    snap.sessionId(), snap.controlEpoch(), source);
+            return "goal queued item=" + req.itemId() + " count=" + req.count() + " radius=" + req.radius();
+        });
+    }
+
+    private String handlePlanCommand(String rawArgs) {
+        if (world == null || universalGoalExec == null) return "ERROR:No active world";
+        C3DevCommands.GoalRequest req;
+        try {
+            req = C3DevCommands.parseGoalArgs(rawArgs);
+        } catch (IllegalArgumentException ex) {
+            return "ERROR:Usage: /mcaicore plan <item> [count]";
+        }
+        var plan = new ResourceDependencyPlanner().plan(
+                req.itemId(), req.count(), world.inventorySnapshot(), universalGoalExec.hasNearbyCraftingTable());
+        if (!plan.ok()) return "ERROR:Plan failed: " + plan.failureReason();
+        if (plan.steps().isEmpty()) {
+            return "plan " + plan.targetItem() + " x" + plan.targetCount() + ": already satisfied";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("plan ").append(plan.targetItem()).append(" x").append(plan.targetCount())
+                .append(" (").append(plan.steps().size()).append(" steps): ");
+        for (int i = 0; i < plan.steps().size(); i++) {
+            if (i > 0) sb.append(" -> ");
+            sb.append(i + 1).append('.').append(plan.steps().get(i).summary());
+        }
+        return sb.toString();
+    }
+
+    private String handleProtectCommand(String rawArgs) {
+        Minecraft client = Minecraft.getInstance();
+        if (client == null || client.player == null || client.level == null
+                || worldProtection == null || worldKnowledge == null) {
+            return "ERROR:No active world";
+        }
+        String[] parts = rawArgs == null || rawArgs.isBlank() ? new String[0] : rawArgs.strip().split("\\s+");
+        if (parts.length > 0 && parts[0].equalsIgnoreCase("add")) {
+            int radius = 12;
+            if (parts.length >= 2) {
+                try {
+                    radius = Math.clamp(Integer.parseInt(parts[1]), 2, 64);
+                } catch (NumberFormatException ex) {
+                    return "ERROR:Invalid radius: " + parts[1];
+                }
+            }
+            String label = parts.length >= 3 ? parts[2] : "USER_ZONE";
+            String dim = client.level.dimension().identifier().toString();
+            BlockPos center = client.player.blockPosition().immutable();
+            worldKnowledge.addProtectedZone(new WorldKnowledgeStore.ProtectedZone(dim, center, radius, label));
+            worldKnowledge.saveIfDirty();
+            return "protected zone added center=(" + center.toShortString() + ") radius=" + radius + " label=" + label;
+        }
+        BlockPos inspectPos = client.hitResult instanceof BlockHitResult bhr
+                ? bhr.getBlockPos() : client.player.blockPosition();
+        var verdict = worldProtection.inspectHarvestTarget(inspectPos, config.protectStructures());
+        return "protect (" + inspectPos.toShortString() + ") protected=" + verdict.protectedCell()
+                + " reason=" + verdict.reason() + " score=" + String.format(java.util.Locale.ROOT, "%.1f", verdict.score())
+                + " enabled=" + config.protectStructures();
+    }
+
+    private String handleKnowledgeCommand() {
+        if (worldKnowledge == null) return "ERROR:No active world";
+        var s = worldKnowledge.summary();
+        return "knowledge world=" + s.worldKey() + " tables=" + s.craftingTables()
+                + " furnaces=" + s.furnaces() + " storages=" + s.storages()
+                + " zones=" + s.protectedZones();
+    }
+
+    UniversalGoalMission universalGoal() { return universalGoal; }
+
+    ClientWorldProtection worldProtection() { return worldProtection; }
+
+    WorldKnowledgeStore worldKnowledge() { return worldKnowledge; }
+
+    String submitGoalDirect(String item, int count, int radius) {
+        return handleGoalCommand(new C3DevCommands.GoalRequest(item, count, radius), null);
+    }
+
+    private String formatUniversalGoalSummary(StatusSnapshot snap) {
+        if (universalGoal == null) return null;
+        var st = universalGoal.state();
+        if (st.phase() == UniversalGoalMission.Phase.IDLE) return null;
+        if (universalGoal.active() || (snap.activeTaskId() == null && oakMission != null
+                && oakMission.state().phase() == dev.mcaicore.C4OakMission.Phase.IDLE)) {
+            String item = st.targetItem() == null ? "goal" : st.targetItem().replace("minecraft:", "");
+            if (universalGoal.active()) {
+                return "Goal " + item + " " + st.currentCount() + "/" + st.targetCount()
+                        + " [" + st.stepIndex() + "/" + st.totalSteps()
+                        + (st.currentStepSummary() != null ? " " + st.currentStepSummary() : "") + "]";
+            }
+            return "Goal " + item + " [" + st.phase() + "] " + st.currentCount() + "/" + st.targetCount()
+                    + (st.reason() != null ? " (" + st.reason() + ")" : "");
+        }
+        return null;
+    }
+
+    private String formatKnowledgeSummary() {
+        if (worldKnowledge == null) return null;
+        var s = worldKnowledge.summary();
+        return "Know: T=" + s.craftingTables() + " F=" + s.furnaces()
+                + " S=" + s.storages() + " Z=" + s.protectedZones();
     }
 
     private final class ClientGuiController implements AiCoreGuiController {
@@ -1045,7 +1271,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         || snap.status() == CoreEngine.Status.BLOCKED);
                 boolean cancellable = seqActive || snap.activeTaskId() != null
                         || (oakMission != null && oakMission.active())
+                        || (universalGoal != null && universalGoal.active())
+                        || pendingGoal != null
                         || c4Commands.hasPendingStart() || commands.hasPendingCommands();
+                String goalSummary = formatUniversalGoalSummary(snap);
+                String knowledgeSummary = formatKnowledgeSummary();
                 int progressConfirmed = c4State != null && oakMission != null && oakMission.owns(snap)
                         ? report.confirmedTargetCount()
                         : snap.activeTaskId() != null
@@ -1103,7 +1333,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         world.recentTrace(4),
                         canRelease,
                         !emergencyHold,
-                        !emergencyHold && homeVerified && !atHome);
+                        !emergencyHold && homeVerified && !atHome,
+                        goalSummary,
+                        knowledgeSummary);
             });
             cachedSnapshot = computed;
             cachedSnapshotTick = clientTicks;

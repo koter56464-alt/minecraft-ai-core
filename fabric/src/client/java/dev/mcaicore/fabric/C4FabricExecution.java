@@ -66,6 +66,8 @@ final class C4FabricExecution implements C4OakMission.Game {
     private final Logger log;
     private final NavFlightRecorder navRecorder;
     private final NativeBaritoneNavigator nativeNav;
+    private ClientWorldProtection worldProtection;
+    private Supplier<AiCoreConfig> configSupplier = AiCoreConfig::defaults;
     private final Map<Point, Long> excluded = new HashMap<>();
     private final Set<Point> remaining = new HashSet<>();
     private final Set<Point> unreachableLogs = new HashSet<>();
@@ -131,6 +133,11 @@ final class C4FabricExecution implements C4OakMission.Game {
         } else {
             this.nativeNav = null;
         }
+    }
+
+    void configureProtection(ClientWorldProtection worldProtection, Supplier<AiCoreConfig> configSupplier) {
+        this.worldProtection = worldProtection;
+        this.configSupplier = configSupplier != null ? configSupplier : AiCoreConfig::defaults;
     }
 
     boolean isNativeNavActive() {
@@ -233,6 +240,14 @@ final class C4FabricExecution implements C4OakMission.Game {
             Tree tree = candidates.get(candidateIndex++);
             sawTree = true;
             if (excluded.getOrDefault(tree.anchor(), 0L) > tick || !tree.logs().stream().anyMatch(hasOak)) continue;
+            if (worldProtection != null && configSupplier.get().protectStructures()) {
+                var verdict = worldProtection.inspectHarvestTarget(pos(tree.anchor()), true);
+                if (verdict.protectedCell()) {
+                    log.info("MCAICORE C4 tree_protected_skipped anchor={} reason={} score={}",
+                            tree.anchor(), verdict.reason(), verdict.score());
+                    continue;
+                }
+            }
             fixed = tree;
             treeStarted = false;
             remaining.clear();

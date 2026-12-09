@@ -123,7 +123,8 @@ final class AiCoreHudOverlay {
                     + " | Scope: " + snap.baritoneScopeOwner(), COLOR_MUTED));
             lines.add(new HudLine("BG: " + (config.backgroundAutonomy() ? "ON" : "OFF")
                     + " (Bridge: " + (snap.bridgeEstopAvailable() ? "OK" : "OFF") + ")"
-                    + " | Screen: " + (config.openScreenAutonomy() ? "ON" : "OFF"), COLOR_MUTED));
+                    + " | Screen: " + (config.openScreenAutonomy() ? "ON" : "OFF")
+                    + " | Prot: " + (config.protectStructures() ? "ON" : "OFF"), COLOR_MUTED));
             String homeText = snap.homeCoords() == null
                     ? "Not Set"
                     : snap.homeCoords() + (snap.atHome() ? " (at home)" : snap.homeVerified() ? " (safe)" : " (unsafe)");

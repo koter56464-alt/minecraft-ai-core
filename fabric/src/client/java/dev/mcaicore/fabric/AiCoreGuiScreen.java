@@ -72,6 +72,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
     private IntRangeSlider lowAirSlider;
     private IntRangeSlider eatTimeoutSlider;
     private CycleButton<Boolean> protectToolToggle;
+    private CycleButton<Boolean> hostileThreatToggle;
     private CycleButton<AiCoreConfig.HudPosition> hudPosButton;
     private CycleButton<Boolean> hudDetailButton;
     private IntRangeSlider hudOpacitySlider;
@@ -205,6 +206,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         lowAirSlider = null;
         eatTimeoutSlider = null;
         protectToolToggle = null;
+        hostileThreatToggle = null;
         hudPosButton = null;
         hudDetailButton = null;
         hudOpacitySlider = null;
@@ -343,6 +345,9 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         addToggle(x, y, colW, "Sprint Jumping", cfg.baritoneSprintJumping(),
                 "Baritone sprintJumping preference. C4 safe-nav legs clamp sprint tricks off until leg completion.",
                 val -> applyConfigUpdate(c -> c.withBaritoneSprintJumping(val)));
+        addToggle(rightX, y, colW, "Protect Structures", cfg.protectStructures(),
+                "Protect villages, player-built houses, chests, workstations, and beehives during autonomous harvesting.",
+                val -> applyConfigUpdate(c -> c.withProtectStructures(val)));
     }
 
     private void initAdvancedSurvivalHudTab(AiCoreConfig cfg, int x, int startY, int w) {
@@ -390,10 +395,15 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
                 val -> applyConfigUpdate(c -> c.withEatTimeoutTicks(val))));
 
         y += step;
-        protectToolToggle = addToggle(x, y, colW, "Protect Critical Tool", cfg.protectCriticalTool(),
+        int triGap = 4;
+        int triW = (w - triGap * 2) / 3;
+        protectToolToggle = addToggle(x, y, triW, "Tool Guard", cfg.protectCriticalTool(),
                 "Stop mining when main-hand tool remaining durability drops to 2 or fewer uses.",
                 val -> applyConfigUpdate(c -> c.withProtectCriticalTool(val)));
-        addToggle(rightX, y, colW, "HUD Overlay", cfg.hudEnabled(),
+        hostileThreatToggle = addToggle(x + triW + triGap, y, triW, "Threat Retreat", cfg.hostileThreatRetreat(),
+                "Retreat when a Creeper is about to explode or a close hostile mob has line-of-sight.",
+                val -> applyConfigUpdate(c -> c.withHostileThreatRetreat(val)));
+        addToggle(x + (triW + triGap) * 2, y, w - (triW + triGap) * 2, "HUD", cfg.hudEnabled(),
                 "Toggle the on-screen AI Core status HUD overlay.",
                 val -> {
                     applyConfigUpdate(c -> c.withHudEnabled(val));
@@ -401,8 +411,6 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
                 });
 
         y += step;
-        int triGap = 4;
-        int triW = (w - triGap * 2) / 3;
         hudPosButton = addRenderableWidget(CycleButton.<AiCoreConfig.HudPosition>builder(
                         pos -> Component.literal(pos.label()), cfg.hudPosition())
                 .withValues(AiCoreConfig.HudPosition.values())
@@ -466,6 +474,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         if (lowAirSlider != null) lowAirSlider.active = guardOn;
         if (eatTimeoutSlider != null) eatTimeoutSlider.active = guardOn && cfg.autoEatEnabled();
         if (protectToolToggle != null) protectToolToggle.active = guardOn;
+        if (hostileThreatToggle != null) hostileThreatToggle.active = guardOn;
 
         boolean hudOn = cfg.hudEnabled();
         if (hudPosButton != null) hudPosButton.active = hudOn;
@@ -594,7 +603,9 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
                 "Nav/Bridge: bridgeEstop=" + snap.bridgeEstopAvailable() + " cap=" + snap.connectionCapability()
                         + " path=" + snap.baritonePathing() + " goal=" + snap.baritoneGoalActive()
                         + " scope=" + snap.baritoneScopeOwner() + " sprint=" + snap.baritoneLiveAllowSprint(),
-                "Config: v" + AiCoreConfig.CURRENT_VERSION + " " + cfgStatus + " | Trace: " + latestTrace
+                "Config: v" + AiCoreConfig.CURRENT_VERSION + " " + cfgStatus
+                        + (snap.knowledgeSummary() == null || snap.knowledgeSummary().isBlank()
+                                ? " | Trace: " + latestTrace : " | " + snap.knowledgeSummary())
         };
 
         int ly = y + 3;

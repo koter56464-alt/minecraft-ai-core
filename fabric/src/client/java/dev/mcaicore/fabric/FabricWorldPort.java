@@ -13,6 +13,8 @@ import dev.mcaicore.GuardRoutePolicy;
 import dev.mcaicore.GuardPort;
 import dev.mcaicore.SafetyReading;
 import dev.mcaicore.SurvivalGuard;
+import dev.mcaicore.autonomy.FoodPolicy;
+import dev.mcaicore.autonomy.HostileThreatPolicy;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -26,15 +28,24 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Consumable;
+import net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -317,7 +328,7 @@ public final class FabricWorldPort implements GuardPort {
         if (eatTimedOut && (rawFood > eatThreshold || rawFood != lastFoodAtEatTimeout)) {
             eatTimedOut = false;
         }
-        boolean hasFood = !eatTimedOut && FabricAdapterPolicy.hasHotbarFood(hotbarFoodMask(player.getInventory()));
+        boolean hasFood = !eatTimedOut && selectBestPlayerFood(player, rawFood).found();
         boolean verifiedHome = home != null && isSafeAnchor(home, null);
         boolean atHome = verifiedHome && home.distSqr(pos) <= 9;
         int air = FabricAdapterPolicy.sanitizeAir(rawAir);
@@ -331,15 +342,33 @@ public final class FabricWorldPort implements GuardPort {
 
     public SurvivalGuard.Reading readSurvival() {
         SafetyReading safety = readSafety();
-        if (!safety.connected()) return new SurvivalGuard.Reading(safety, false, false, 0, false);
+        if (!safety.connected()) return new SurvivalGuard.Reading(safety, false, false, 0, false, false);
         var player = client.player;
         ItemStack tool = player.getMainHandItem();
         boolean mining = baritone.getMineProcess().isActive()
                 || (client.gameMode != null && client.gameMode.isDestroying());
         boolean criticalTool = mining && tool.isDamageableItem()
                 && tool.getMaxDamage() - tool.getDamageValue() <= 2;
+        boolean imminentHostile = assessHostileThreats(player).imminentThreat();
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
-                player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool);
+                player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool, imminentHostile);
+    }
+
+    HostileThreatPolicy.ThreatVerdict assessHostileThreats(LocalPlayer player) {
+        if (client.level == null || player == null) return HostileThreatPolicy.ThreatVerdict.SAFE;
+        AABB area = player.getBoundingBox().inflate(7.0, 4.0, 7.0);
+        List<HostileThreatPolicy.HostileObservation> observations = new ArrayList<>();
+        for (Entity entity : client.level.getEntitiesOfClass(Entity.class, area,
+                e -> e instanceof Enemy && e.isAlive() && e != player)) {
+            double distSq = entity.distanceToSqr(player);
+            boolean isCreeper = entity instanceof Creeper;
+            boolean ignited = isCreeper && (((Creeper) entity).isIgnited() || ((Creeper) entity).getSwellDir() > 0);
+            boolean los = player.hasLineOfSight(entity);
+            observations.add(new HostileThreatPolicy.HostileObservation(
+                    BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(),
+                    distSq, isCreeper, ignited, los));
+        }
+        return HostileThreatPolicy.evaluate(player.getHealth(), observations);
     }
 
     @Override public void setSafetyRestored(boolean restored) { safetyRestored = restored; }
@@ -833,30 +862,76 @@ public final class FabricWorldPort implements GuardPort {
         }, origin.getX(), origin.getY(), origin.getZ(), rejection);
     }
 
-    private static boolean[] hotbarFoodMask(net.minecraft.world.entity.player.Inventory inventory) {
-        int size = inventory.getSelectionSize();
-        boolean[] mask = new boolean[size];
-        for (int slot = 0; slot < size; slot++) {
-            ItemStack stack = inventory.getItem(slot);
-            mask[slot] = !stack.isEmpty() && stack.get(DataComponents.FOOD) != null;
+    private static boolean hasHarmfulConsumeEffect(ItemStack stack) {
+        Consumable consumable = stack.get(DataComponents.CONSUMABLE);
+        if (consumable == null) return false;
+        for (var effect : consumable.onConsumeEffects()) {
+            if (effect instanceof ApplyStatusEffectsConsumeEffect statusEffect) {
+                for (var instance : statusEffect.effects()) {
+                    if (instance.getEffect().value().getCategory() == MobEffectCategory.HARMFUL) {
+                        return true;
+                    }
+                }
+            }
         }
-        return mask;
+        return false;
+    }
+
+    private FoodPolicy.Selection selectBestPlayerFood(LocalPlayer player, int foodLevel) {
+        var inventory = player.getInventory();
+        int hotbarSize = inventory.getSelectionSize();
+        List<FoodPolicy.FoodCandidate> candidates = new ArrayList<>();
+        for (int slot = 0; slot < 36 && slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.isEmpty()) continue;
+            FoodProperties food = stack.get(DataComponents.FOOD);
+            if (food == null) continue;
+            String itemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+            boolean inHotbar = slot < hotbarSize;
+            candidates.add(new FoodPolicy.FoodCandidate(
+                    slot, inHotbar, itemId, food.nutrition(), food.saturation(), hasHarmfulConsumeEffect(stack)));
+        }
+        return FoodPolicy.selectBestFood(candidates, foodLevel);
+    }
+
+    private int chooseFoodHotbarSlot(net.minecraft.world.entity.player.Inventory inv) {
+        for (int s = 0; s < 9; s++) {
+            if (inv.getItem(s).isEmpty()) return s;
+        }
+        for (int s = 8; s >= 0; s--) {
+            if (!inv.getItem(s).isDamageableItem()) return s;
+        }
+        return 8;
     }
 
     private void attemptEatFromHotbar() {
         if (client.player == null) return;
         var inventory = client.player.getInventory();
-        int chosen = FabricAdapterPolicy.selectHotbarFoodSlot(hotbarFoodMask(inventory));
-        if (chosen == -1) {
+        int foodLevel = client.player.getFoodData().getFoodLevel();
+        FoodPolicy.Selection selection = selectBestPlayerFood(client.player, foodLevel);
+        if (!selection.found()) {
             releaseFoodUseKey();
             return;
+        }
+        int chosen = selection.slot();
+        if (!selection.inHotbar()) {
+            // Safely replenish hotbar from main inventory via vanilla SWAP packet (Paper-compatible).
+            if (client.gameMode == null || client.player.containerMenu != client.player.inventoryMenu) {
+                releaseFoodUseKey();
+                return;
+            }
+            int targetHotbar = chooseFoodHotbarSlot(inventory);
+            client.gameMode.handleContainerInput(
+                    InventoryMenu.CONTAINER_ID, selection.slot(), targetHotbar,
+                    ContainerInput.SWAP, client.player);
+            chosen = targetHotbar;
         }
         eatTicks++;
         if (eatTicks >= configSupplier.get().eatTimeoutTicks()) {
             int timedOutTicks = eatTicks;
             releaseFoodUseKey();
             eatTimedOut = true;
-            lastFoodAtEatTimeout = client.player.getFoodData().getFoodLevel();
+            lastFoodAtEatTimeout = foodLevel;
             LOG.warn("MCAICORE eat_timeout ticks={} action=abort_eat", timedOutTicks);
             return;
         }

@@ -8,6 +8,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -23,6 +25,7 @@ final class C3DevCommands {
     private enum StartSource { LOCAL_F6, DEV_CMD }
     private record Request(Action action, String block, int count, int radius, int delay,
                            Long epoch, String taskId, String reason) { }
+    record GoalRequest(String itemId, int count, int radius) { }
     private record Pending(Request request, FabricClientCommandSource source, String sessionId, long due) { }
 
     private final Supplier<StatusSnapshot> snapshots;
@@ -32,6 +35,10 @@ final class C3DevCommands {
     private Pending delayedStart;
     private Pending immediate;
     private Runnable openGuiAction = () -> { };
+    private BiFunction<GoalRequest, FabricClientCommandSource, String> goalHandler;
+    private Function<String, String> planHandler;
+    private Function<String, String> protectHandler;
+    private Supplier<String> knowledgeHandler;
 
     C3DevCommands(Supplier<StatusSnapshot> snapshots, Supplier<C3Diagnostics.Position> positions, Logger log) {
         this.snapshots = snapshots;
@@ -43,6 +50,16 @@ final class C3DevCommands {
         this.openGuiAction = openGuiAction != null ? openGuiAction : () -> { };
     }
 
+    void setAutonomyHandlers(BiFunction<GoalRequest, FabricClientCommandSource, String> goalHandler,
+                             Function<String, String> planHandler,
+                             Function<String, String> protectHandler,
+                             Supplier<String> knowledgeHandler) {
+        this.goalHandler = goalHandler;
+        this.planHandler = planHandler;
+        this.protectHandler = protectHandler;
+        this.knowledgeHandler = knowledgeHandler;
+    }
+
     boolean hasPendingCommands() {
         return immediate != null || delayedStart != null;
     }
@@ -52,6 +69,21 @@ final class C3DevCommands {
             var root = literal("mcaicore");
             root.then(literal("gui").executes(ctx -> {
                 openGuiAction.run();
+                return 1;
+            }));
+            root.then(literal("goal")
+                    .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
+                            submitGoal(StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
+            root.then(literal("plan")
+                    .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
+                            runInfoCommand(planHandler, StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
+            root.then(literal("protect")
+                    .executes(ctx -> runInfoCommand(protectHandler, "", ctx.getSource()))
+                    .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
+                            runInfoCommand(protectHandler, StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
+            root.then(literal("knowledge").executes(ctx -> {
+                String msg = knowledgeHandler == null ? "Knowledge store unavailable" : knowledgeHandler.get();
+                report(ctx.getSource(), msg);
                 return 1;
             }));
             for (Action action : Action.values()) {
@@ -215,6 +247,65 @@ final class C3DevCommands {
 
     private static String positionText(C3Diagnostics.Position position) {
         return position == null ? "position=NOT_VERIFIED" : position.toString();
+    }
+
+    private int submitGoal(String rawArgs, FabricClientCommandSource source) {
+        if (goalHandler == null) {
+            source.sendError(Component.literal("MCAICORE goal handler unavailable"));
+            return 0;
+        }
+        try {
+            GoalRequest req = parseGoalArgs(rawArgs);
+            String result = goalHandler.apply(req, source);
+            if (result != null && !result.isBlank()) {
+                if (result.startsWith("ERROR:")) {
+                    source.sendError(Component.literal("MCAICORE " + result.substring("ERROR:".length()).strip()));
+                    return 0;
+                }
+                report(source, result);
+            }
+            return 1;
+        } catch (IllegalArgumentException ex) {
+            source.sendError(Component.literal("MCAICORE " + ex.getMessage()));
+            return 0;
+        }
+    }
+
+    private int runInfoCommand(Function<String, String> handler, String rawArgs, FabricClientCommandSource source) {
+        if (handler == null) {
+            source.sendError(Component.literal("MCAICORE command unavailable"));
+            return 0;
+        }
+        String result = handler.apply(rawArgs == null ? "" : rawArgs.strip());
+        if (result != null && result.startsWith("ERROR:")) {
+            source.sendError(Component.literal("MCAICORE " + result.substring("ERROR:".length()).strip()));
+            return 0;
+        }
+        report(source, result == null ? "OK" : result);
+        return 1;
+    }
+
+    static GoalRequest parseGoalArgs(String rawArgs) {
+        String[] parts = rawArgs == null || rawArgs.isBlank() ? new String[0] : rawArgs.strip().split("\\s+");
+        if (parts.length < 1 || parts.length > 3) {
+            throw new IllegalArgumentException("Usage: /mcaicore goal <item> [count] [radius]");
+        }
+        String item = parts[0];
+        int count = parts.length >= 2 ? parsePositiveInt(parts[1], "count", 1, 64) : 1;
+        int radius = parts.length >= 3 ? parsePositiveInt(parts[2], "radius", 4, 48) : 24;
+        return new GoalRequest(item, count, radius);
+    }
+
+    private static int parsePositiveInt(String raw, String name, int min, int max) {
+        try {
+            int val = Integer.parseInt(raw);
+            if (val < min || val > max) {
+                throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
+            }
+            return val;
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("Invalid " + name + ": " + raw);
+        }
     }
 
     private void report(FabricClientCommandSource source, String message) {
