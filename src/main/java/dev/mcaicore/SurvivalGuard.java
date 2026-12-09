@@ -9,8 +9,15 @@ public final class SurvivalGuard {
     private static final int RECOVERY_TICKS = 2;
 
     public record Policy(boolean enabled, boolean autoEatEnabled, int autoEatFoodThreshold,
-                         int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool) {
-        public static final Policy DEFAULT = new Policy(true, true, 12, 6, 120, true);
+                         int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool,
+                         boolean hostileThreatRetreat) {
+        public static final Policy DEFAULT = new Policy(true, true, 12, 6, 120, true, true);
+
+        public Policy(boolean enabled, boolean autoEatEnabled, int autoEatFoodThreshold,
+                      int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool) {
+            this(enabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
+                    lowAirThreshold, protectCriticalTool, true);
+        }
 
         public Policy {
             autoEatFoodThreshold = Math.clamp(autoEatFoodThreshold, 2, 19);
@@ -20,7 +27,12 @@ public final class SurvivalGuard {
     }
 
     public record Reading(SafetyReading safety, boolean burning, boolean submerged,
-                          float health, boolean criticalMiningTool) { }
+                          float health, boolean criticalMiningTool, boolean imminentHostileThreat) {
+        public Reading(SafetyReading safety, boolean burning, boolean submerged,
+                       float health, boolean criticalMiningTool) {
+            this(safety, burning, submerged, health, criticalMiningTool, false);
+        }
+    }
 
     public record TickResult(GuardPlan plan, boolean threatPresent,
                              ControlManager.Transition transition) { }
@@ -157,6 +169,10 @@ public final class SurvivalGuard {
                 return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT,
                         reading.health() <= policy.lowHealthRetreatThreshold() ? "LOW_HEALTH" : "STARVING");
+            }
+            if (policy.hostileThreatRetreat() && reading.imminentHostileThreat()) {
+                return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
+                        : GuardPlan.Action.HALT_AND_ALERT, "HOSTILE_THREAT");
             }
             if (policy.autoEatEnabled() && safety.food() <= policy.autoEatFoodThreshold() && safety.hasFood()) {
                 return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
