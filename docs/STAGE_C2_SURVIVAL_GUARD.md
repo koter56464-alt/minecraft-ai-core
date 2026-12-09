@@ -1,5 +1,7 @@
 # Stage C2 · SurvivalGuard
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 SurvivalGuard работает на клиентских тиках с первого тика с игроком и миром. Сенсоры читаются и без задачи агента. Сеть, HTTP и LLM в контуре принятия решений не участвуют. Чтение сенсоров, смена владельца, проверка эпохи и вызовы адаптера проходят под блокировкой `ControlManager`. Счётчик эпохи хранит `CoreEngine`.
 
 ## Утверждённые контракты

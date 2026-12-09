@@ -1,5 +1,7 @@
 # Последовательное выполнение C4
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 Основание — решение Qwen «C3 / J7 / C4 / Next Stage», §§5–12.
 Изолированная ветка C4 использует существующую атомарную операцию «16 дубовых брёвен и возвращение к HOME».
 

@@ -1,5 +1,7 @@
 # C3 — один консолидированный dev-прогон J6
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 J6 — диагностический потомок `ae1699bd04fbe0718738dcc7c70d1e800213c63f`. Использовать J6 в отдельном профиле `Minecraft-AI-Core-C3-Minimal`: Minecraft 26.3, Fabric Loader 0.20.1, Fabric API 0.166.2+26.3, Baritone API Fabric 1.20.0 и mcaicore J6. Установить три JAR из подготовленного локального `.mrpack`. Импортировать как новую сборку. Полный профиль, чужое сохранение, mcpfabric и другие моды в прогоне не использовать.
 
 ## Сбор доказательств

@@ -1,5 +1,7 @@
 # Приёмка Stage C2 и подготовка C3
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 `C2=ACCEPTED` на `HEAD=0e93ee113c4f9187bb942316b651907ca9ed4289` (диапазон `1dcc4ac..0e93ee1`). Эта запись фиксирует решение о приёмке, переданное владельцем.
 
 - `C2_DOC_CARRYOVER_01=CLOSED`

@@ -1,5 +1,7 @@
 # J7 — реестр условий релиза
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 ## December 8 development integration
 
 **Development integration passed. Release acceptance remains open.** The clean local baseline was `f7e410c`. Changes through `e071ca2` correct evidence collection and make the standalone Quit probe reproducible. The production JAR matches the December 3 packaged candidate byte for byte.

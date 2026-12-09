@@ -1,5 +1,7 @@
 # Карта доменного контракта C3
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 База C3-1 — `bcd053bda65036822913599a538bad5ab30809df`. C3-2 подключает Fabric, MineProcess, финализацию дропа и локальные команды. Ручной прогон §7.2 остаётся проверкой собранного JAR.
 
 ## Предварительная сверка Stage B, C1 и C2

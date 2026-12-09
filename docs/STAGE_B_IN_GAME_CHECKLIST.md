@@ -1,5 +1,7 @@
 # Stage B manual integration checklist — disposable Minecraft 26.3 world
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 NOT executed by ChatGPT. Fill the `Observed` column and include `logs/latest.log`
 with any failure report. Environment: Fabric for MC 26.3, Baritone v1.20.0,
 Java 25, this mod built with Loom. Make a backup and use a disposable test world.
