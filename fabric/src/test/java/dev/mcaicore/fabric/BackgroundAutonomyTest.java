@@ -168,6 +168,17 @@ final class BackgroundAutonomyTest {
     }
 
     @Test
+    void profileSettingIsExplicitAndFailsClosedOnMalformedConfig(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws java.io.IOException {
+        assertFalse(C4InputReadiness.backgroundAutonomyEnabled(dir, NOPLogger.NOP_LOGGER));
+        var settings = dir.resolve("mcaicore.properties");
+        java.nio.file.Files.writeString(settings, "backgroundAutonomy=true\n");
+        assertTrue(C4InputReadiness.backgroundAutonomyEnabled(dir, NOPLogger.NOP_LOGGER));
+        java.nio.file.Files.writeString(settings, "backgroundAutonomy=maybe\n");
+        assertFalse(C4InputReadiness.backgroundAutonomyEnabled(dir, NOPLogger.NOP_LOGGER));
+    }
+
+    @Test
     void defaultOffPreservesForegroundOnlyAdmission() {
         assertFalse(C4InputReadiness.isBackgroundAutonomyEnabled());
         var h = new Harness();

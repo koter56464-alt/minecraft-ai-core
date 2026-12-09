@@ -59,6 +59,14 @@ final class BaritoneSettingsScope {
         void allowVines(boolean v);
         boolean allowSprint();
         void allowSprint(boolean v);
+        boolean sprintAscends();
+        void sprintAscends(boolean v);
+        boolean sprintInWater();
+        void sprintInWater(boolean v);
+        boolean sprintJumping();
+        void sprintJumping(boolean v);
+        boolean allowSwimming();
+        void allowSwimming(boolean v);
         boolean assumeWalkOnWater();
         void assumeWalkOnWater(boolean v);
         boolean assumeWalkOnLava();
@@ -127,6 +135,14 @@ final class BaritoneSettingsScope {
         @Override public void allowVines(boolean v) { s.allowVines.value = v; }
         @Override public boolean allowSprint() { return s.allowSprint.value; }
         @Override public void allowSprint(boolean v) { s.allowSprint.value = v; }
+        @Override public boolean sprintAscends() { return s.sprintAscends.value; }
+        @Override public void sprintAscends(boolean v) { s.sprintAscends.value = v; }
+        @Override public boolean sprintInWater() { return s.sprintInWater.value; }
+        @Override public void sprintInWater(boolean v) { s.sprintInWater.value = v; }
+        @Override public boolean sprintJumping() { return s.sprintJumping.value; }
+        @Override public void sprintJumping(boolean v) { s.sprintJumping.value = v; }
+        @Override public boolean allowSwimming() { return s.allowSwimming.value; }
+        @Override public void allowSwimming(boolean v) { s.allowSwimming.value = v; }
         @Override public boolean assumeWalkOnWater() { return s.assumeWalkOnWater.value; }
         @Override public void assumeWalkOnWater(boolean v) { s.assumeWalkOnWater.value = v; }
         @Override public boolean assumeWalkOnLava() { return s.assumeWalkOnLava.value; }
@@ -156,7 +172,8 @@ final class BaritoneSettingsScope {
             boolean disconnectOnArrival, boolean chatControl, boolean chatControlAnyway,
             boolean allowParkour, boolean allowParkourAscend, boolean allowParkourPlace,
             boolean allowWaterBucketFall, boolean allowDownward, boolean allowVines,
-            boolean allowSprint, boolean assumeWalkOnWater, boolean assumeWalkOnLava,
+            boolean allowSprint, boolean sprintAscends, boolean sprintInWater,
+            boolean sprintJumping, boolean allowSwimming, boolean assumeWalkOnWater, boolean assumeWalkOnLava,
             boolean assumeStep, boolean assumeSafeWalk, boolean strictLiquidCheck,
             boolean replantCrops, boolean replantNetherWart, boolean mineScanDroppedItems,
             int maxFallHeightNoWater, int maxFallHeightBucket) {
@@ -169,7 +186,8 @@ final class BaritoneSettingsScope {
                     s.disconnectOnArrival(), s.chatControl(), s.chatControlAnyway(),
                     s.allowParkour(), s.allowParkourAscend(), s.allowParkourPlace(),
                     s.allowWaterBucketFall(), s.allowDownward(), s.allowVines(),
-                    s.allowSprint(), s.assumeWalkOnWater(), s.assumeWalkOnLava(),
+                    s.allowSprint(), s.sprintAscends(), s.sprintInWater(), s.sprintJumping(), s.allowSwimming(),
+                    s.assumeWalkOnWater(), s.assumeWalkOnLava(),
                     s.assumeStep(), s.assumeSafeWalk(), s.strictLiquidCheck(),
                     s.replantCrops(), s.replantNetherWart(), s.mineScanDroppedItems(),
                     s.maxFallHeightNoWater(), s.maxFallHeightBucket());
@@ -195,6 +213,10 @@ final class BaritoneSettingsScope {
             s.allowDownward(allowDownward);
             s.allowVines(allowVines);
             s.allowSprint(allowSprint);
+            s.sprintAscends(sprintAscends);
+            s.sprintInWater(sprintInWater);
+            s.sprintJumping(sprintJumping);
+            s.allowSwimming(allowSwimming);
             s.assumeWalkOnWater(assumeWalkOnWater);
             s.assumeWalkOnLava(assumeWalkOnLava);
             s.assumeStep(assumeStep);
@@ -303,7 +325,13 @@ final class BaritoneSettingsScope {
         settings.allowWaterBucketFall(false);
         settings.allowDownward(false);
         settings.allowVines(false);
-        settings.allowSprint(false);
+        // Preserve the player's native sprint preference. Let Baritone choose
+        // sprinting from the path and hunger, without enabling sprint tricks.
+        settings.allowSprint(base.allowSprint());
+        settings.sprintAscends(false);
+        settings.sprintInWater(false);
+        settings.sprintJumping(false);
+        settings.allowSwimming(false);
         settings.assumeWalkOnWater(false);
         settings.assumeWalkOnLava(false);
         settings.assumeStep(false);
@@ -335,7 +363,11 @@ final class BaritoneSettingsScope {
                 && !settings.allowWaterBucketFall()
                 && !settings.allowDownward()
                 && !settings.allowVines()
-                && !settings.allowSprint()
+                && settings.allowSprint() == base.allowSprint()
+                && !settings.sprintAscends()
+                && !settings.sprintInWater()
+                && !settings.sprintJumping()
+                && !settings.allowSwimming()
                 && !settings.assumeWalkOnWater()
                 && !settings.assumeWalkOnLava()
                 && !settings.assumeStep()

@@ -12,6 +12,12 @@ By default C4 uses its own bounded walk planner with Baritone input overrides. I
 
 HOME is recorded at the exact START position and dimension. If the original cell becomes unsupported or its route fails, the adapter can select safe nearby ground as a fallback settlement target. Settlement requires 10 consecutive active ticks within a 2-block sphere and a 1-block vertical band, with no pending/active Baritone route or active mining. The existing Stage B gate must confirm 16 new oak logs and the inventory must retain an increase of at least 16. SB-RISK-03 remains OPEN_UNPROVEN. A failed or cancelled mission is terminal and needs an explicit new START.
 
+## Background execution and native sprinting
+
+In a dedicated profile, set `backgroundAutonomy=true` in `config/mcaicore.properties` and restart the client. Keep vanilla pause-on-lost-focus disabled. Background C4 requires a running, authenticated MCP Fabric command listener on loopback in an integrated world. The [bridge emergency-stop command](BRIDGE.md) works while Minecraft is unfocused. Refocus Minecraft to use local F8. A GUI screen or overlay continues to block autonomous input.
+
+C4's native route uses Baritone's `allowSprint` preference. Baritone checks the route and food level before sprinting. C4 scopes out sprint ascents, sprint jumping and sprint swimming, and restores prior settings when it releases navigation.
+
 The same oak mission is available through the [C4 sequential execution bridge](C4_SEQUENTIAL_EXECUTION.md).
 The original single-mission commands retain their baseline behavior.
 

@@ -29,6 +29,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -109,6 +110,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private long firstInputTick = -1;
     private long lastKeyEventTick = -1;
     private boolean previousInputReady;
+    private boolean backgroundAutonomy;
     private boolean manualMovementWasDown;
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
@@ -131,6 +133,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         instance = this;
+        backgroundAutonomy = C4InputReadiness.backgroundAutonomyEnabled(
+                FabricLoader.getInstance().getConfigDir(), LOG);
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
         // Only the physical F8 emergency fallback bypasses normal key mappings
         // so an open inventory/screen cannot prevent a local safety stop.
@@ -297,7 +301,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 c4Game.keepingBreak(),
                 client.level == lastLevel && client.player == receiptPlayer,
                 client.isWindowActive(),
-                C4InputReadiness.isBackgroundAutonomyEnabled(),
+                backgroundAutonomy,
                 c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null),
                 client.isPaused(),
                 world.isGuiOpen(),
@@ -511,7 +515,6 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 || (manualMovementDown && !manualMovementWasDown);
         manualMovementWasDown = manualMovementDown;
         boolean bridgeEstopAvailable = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
-        boolean backgroundAutonomy = C4InputReadiness.isBackgroundAutonomyEnabled();
         var input = C4InputReadiness.sample(clientTicks, client.isWindowActive(),
                 backgroundAutonomy, bridgeEstopAvailable, () -> client.gui != null,
                 () -> client.gui.screen() != null, () -> client.gui.overlay() != null);

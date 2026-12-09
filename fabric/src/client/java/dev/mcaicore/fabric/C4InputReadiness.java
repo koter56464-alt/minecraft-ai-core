@@ -1,6 +1,13 @@
 package dev.mcaicore.fabric;
 
 import dev.mcaicore.C4Sequence;
+import org.slf4j.Logger;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Properties;
 import java.util.function.BooleanSupplier;
 
 /** Same tick input sample, separating human-input readiness from opt-in background autonomous readiness. */
@@ -11,6 +18,20 @@ record C4InputReadiness(long clientTick, boolean windowActive, boolean backgroun
 
     static boolean isBackgroundAutonomyEnabled() {
         return Boolean.getBoolean(BACKGROUND_AUTONOMY_PROPERTY);
+    }
+
+    static boolean backgroundAutonomyEnabled(Path configDirectory, Logger log) {
+        if (isBackgroundAutonomyEnabled()) return true;
+        var settings = new Properties();
+        try (var reader = Files.newBufferedReader(configDirectory.resolve("mcaicore.properties"))) {
+            settings.load(reader);
+            return Boolean.parseBoolean(settings.getProperty("backgroundAutonomy", "").strip());
+        } catch (NoSuchFileException absent) {
+            return false;
+        } catch (IOException | IllegalArgumentException invalid) {
+            log.warn("MCAICORE could not read background autonomy setting", invalid);
+            return false;
+        }
     }
 
     static C4InputReadiness sample(long tick, boolean windowActive, BooleanSupplier gui, BooleanSupplier screen,

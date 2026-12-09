@@ -51,7 +51,8 @@ final class NativeBaritoneNavTest {
                 disconnectOnArrival = true, chatControl = true, chatControlAnyway = true,
                 allowParkour = true, allowParkourAscend = true, allowParkourPlace = true,
                 allowWaterBucketFall = true, allowDownward = true, allowVines = true,
-                allowSprint = true, assumeWalkOnWater = true, assumeWalkOnLava = true,
+                allowSprint = true, sprintAscends = true, sprintInWater = true, sprintJumping = true,
+                allowSwimming = true, assumeWalkOnWater = true, assumeWalkOnLava = true,
                 assumeStep = true, assumeSafeWalk = true, strictLiquidCheck = false,
                 replantCrops = true, replantNetherWart = true, mineScanDroppedItems = true;
         int maxFallHeightNoWater = 10;
@@ -95,6 +96,14 @@ final class NativeBaritoneNavTest {
         @Override public void allowVines(boolean v) { allowVines = v; }
         @Override public boolean allowSprint() { return allowSprint; }
         @Override public void allowSprint(boolean v) { allowSprint = v; }
+        @Override public boolean sprintAscends() { return sprintAscends; }
+        @Override public void sprintAscends(boolean v) { sprintAscends = v; }
+        @Override public boolean sprintInWater() { return sprintInWater; }
+        @Override public void sprintInWater(boolean v) { sprintInWater = v; }
+        @Override public boolean sprintJumping() { return sprintJumping; }
+        @Override public void sprintJumping(boolean v) { sprintJumping = v; }
+        @Override public boolean allowSwimming() { return allowSwimming; }
+        @Override public void allowSwimming(boolean v) { allowSwimming = v; }
         @Override public boolean assumeWalkOnWater() { return assumeWalkOnWater; }
         @Override public void assumeWalkOnWater(boolean v) { assumeWalkOnWater = v; }
         @Override public boolean assumeWalkOnLava() { return assumeWalkOnLava; }
@@ -284,6 +293,33 @@ final class NativeBaritoneNavTest {
     }
 
     // --------------------------------------------------------- tests
+
+    @Test
+    void nativeSprintFollowsPreferenceAndRestoresSpecialMovementSettings() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+
+        assertTrue(scope.acquireForC4Native());
+        assertTrue(settings.allowSprint());
+        assertFalse(settings.sprintAscends());
+        assertFalse(settings.sprintInWater());
+        assertFalse(settings.sprintJumping());
+        assertFalse(settings.allowSwimming());
+        assertTrue(scope.verifyApplied());
+
+        scope.preemptForGuard();
+        assertTrue(settings.sprintAscends());
+        assertTrue(settings.sprintInWater());
+        assertTrue(settings.sprintJumping());
+        assertTrue(settings.allowSwimming());
+        scope.releaseGuard();
+
+        settings.allowSprint(false);
+        assertTrue(scope.acquireForC4Native());
+        assertFalse(settings.allowSprint());
+        scope.restoreIfOwnedByC4();
+        assertFalse(settings.allowSprint());
+    }
 
     @Test
     void clientThreadIsEnforced() {
