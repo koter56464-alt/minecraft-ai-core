@@ -2,7 +2,6 @@ package dev.mcaicore.fabric;
 
 import baritone.api.IBaritone;
 import dev.mcaicore.C4SegmentedRoute.Point;
-import dev.mcaicore.C4WalkSearch;
 import dev.mcaicore.C4OakMission.Step;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance.OakDropLink;
 import net.minecraft.core.BlockPos;
@@ -34,11 +33,11 @@ final class C4PickupTest {
     void selectsReachableCellForOffsetDropAndRetriesFromAnotherCell() {
         var pickup = new C4FabricExecution.Pickup(new Point(0, 67, 0), 100);
         assertTrue(pickup.beginAttempt(101));
-        var walkable = Set.of(START, NEAR_SIDE, OTHER_SIDE);
-        assertEquals(List.of(START, NEAR_SIDE), pathToPickup(pickup, OFFSET_DROP, walkable));
+        assertTrue(pickup.cellCanTouch(NEAR_SIDE, PLAYER, PLAYER_FEET, OFFSET_DROP));
         pickup.failedAt(NEAR_SIDE, "NO_PICKUP_AT_CELL");
         assertTrue(pickup.beginAttempt(122));
-        assertEquals(List.of(START, NEAR_SIDE, OTHER_SIDE), pathToPickup(pickup, OFFSET_DROP, walkable));
+        assertFalse(pickup.cellCanTouch(NEAR_SIDE, PLAYER, PLAYER_FEET, OFFSET_DROP));
+        assertTrue(pickup.cellCanTouch(OTHER_SIDE, PLAYER, PLAYER_FEET, OFFSET_DROP));
         pickup.failedAt(OTHER_SIDE, "NO_PICKUP_AT_CELL");
         assertFalse(pickup.beginAttempt(143));
     }
@@ -47,8 +46,8 @@ final class C4PickupTest {
     void standablePickupGeometryDoesNotMakeBlockedOrElevatedDropReachable() {
         var pickup = new C4FabricExecution.Pickup(new Point(0, 67, 0), 0);
         assertTrue(pickup.cellCanTouch(NEAR_SIDE, PLAYER, PLAYER_FEET, OFFSET_DROP));
-        assertEquals(List.of(), pathToPickup(pickup, OFFSET_DROP, Set.of(START)));
-        assertEquals(List.of(), pathToPickup(pickup, OFFSET_DROP.move(0, 3, 0), Set.of(START, NEAR_SIDE, OTHER_SIDE)));
+        assertFalse(pickup.cellCanTouch(START, PLAYER, PLAYER_FEET, OFFSET_DROP));
+        assertFalse(pickup.cellCanTouch(NEAR_SIDE, PLAYER, PLAYER_FEET, OFFSET_DROP.move(0, 3, 0)));
     }
 
     @Test
@@ -138,10 +137,10 @@ final class C4PickupTest {
         var actor = actor(events);
         var link1 = new OakDropLink(UUID.randomUUID(), new BlockPos(10, 68, 10), List.of(UUID.randomUUID()));
         var link2 = new OakDropLink(UUID.randomUUID(), new BlockPos(10, 66, 10), List.of(UUID.randomUUID()));
-        var falling = new C4FabricExecution.PickupView(link1.entities().getFirst(), new Vec3(10.5, 68.5, 10.5),
-                new AABB(10.4, 68.4, 10.4, 10.6, 68.65, 10.6), PLAYER_FEET, PLAYER, true);
+        var falling = new C4FabricExecution.PickupView(link1.entities().getFirst(), new Vec3(.7, 64.5, .6),
+                new AABB(.6, 64.4, .5, .8, 64.65, .7), PLAYER_FEET, PLAYER, true);
 
-        // While airborne and unreachable from standing cell, no retry attempts are burned.
+        // Crossing the pickup volume mid-flight must not consume a routing attempt.
         for (int tick = 100; tick < 110; tick++) {
             assertEquals(MINING, actor.miningStep(tick, link1, ignored -> falling,
                     () -> fail("Mining resumed while waiting for airborne drop"), ignored -> fail()).phase());
@@ -199,10 +198,4 @@ final class C4PickupTest {
         }));
     }
 
-    private static List<Point> pathToPickup(C4FabricExecution.Pickup pickup, AABB drop, Set<Point> walkable) {
-        var search = new C4WalkSearch(START);
-        while (!search.tick(cell -> walkable.contains(cell) && pickup.cellCanTouch(cell, PLAYER, PLAYER_FEET, drop),
-                (from, to) -> walkable.contains(from) && walkable.contains(to))) { }
-        return search.path();
-    }
 }

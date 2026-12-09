@@ -286,9 +286,7 @@ final class NativeBaritoneNavTest {
     // --------------------------------------------------------- tests
 
     @Test
-    void featureFlagIsDisabledByDefaultAndClientThreadIsEnforced() {
-        assertNull(System.getProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY));
-        assertFalse(NativeBaritoneNavigator.isEnabled(), "N2 native navigation must be disabled by default");
+    void clientThreadIsEnforced() {
 
         var settings = new FakeSettings();
         var scope = new BaritoneSettingsScope(settings);
@@ -328,11 +326,6 @@ final class NativeBaritoneNavTest {
         assertFalse(env.inputHandler.isInputForcedDown(Input.MOVE_FORWARD));
         assertEquals(NativeBaritoneNavigator.InputOwner.BARITONE_NATIVE, nav.inputOwner());
 
-        // C4FabricExecution must fail closed if anything tries to inject steering while native nav is active.
-        var c4 = new C4FabricExecution(null, env.baritone, port, null, () -> { }, token::get,
-                NOPLogger.NOP_LOGGER, null, () -> true);
-        // Directly verify C4FabricExecution respects its own nativeNavActive flag when enabled.
-        assertTrue(c4.isNativeNavEnabled());
 
         // Exit transition clears synthetic keys and returns ownership to NONE.
         env.inputHandler.setInputForceState(Input.SPRINT, true);
@@ -699,12 +692,13 @@ final class NativeBaritoneNavTest {
         assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(2));
         assertEquals("STOPPED_WITHOUT_VERIFIED_ARRIVAL", nav.lastFailure());
 
-        // Start a fresh leg and arrive at target cell while airborne + moving fast.
+        // Keep Baritone in control during the airborne portion of the final descent.
         assertTrue(nav.startLeg("HOME", List.of(target), target::equals, 10, 120));
+        env.calls.clear();
         world.player = new NativeBaritoneNavigator.PlayerState(target, 5.5, 64.4, 0.5, 0.15, -0.1, 0.0, false);
         assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(11),
-                "Airborne + fast player at target must enter settle wait, not immediate REACHED");
-        assertTrue(env.calls.contains("cancelEverything"), "Arrival settle must issue safe cancel");
+                "Keep executing the final movement until grounded");
+        assertFalse(env.calls.contains("cancelEverything"), "An airborne target crossing must retain steering");
 
         // Landed, Baritone quiet, but still sliding horizontally > SETTLE_MAX_HORIZONTAL_SPEED.
         world.player = new NativeBaritoneNavigator.PlayerState(target, 5.5, 64.0, 0.5, 0.09, 0.0, 0.0, true);
@@ -719,6 +713,27 @@ final class NativeBaritoneNavTest {
         assertFalse(nav.isActive());
         assertEquals(NativeBaritoneNavigator.InputOwner.NONE, nav.inputOwner());
         assertTrue(settings.allowBreak, "Settings must be restored on verified arrival");
+    }
+
+    @Test
+    void nativeDescentCanCorrectOneGroundedOvershoot() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+        Point target = new Point(5, 64, 0);
+        assertTrue(nav.startLeg("HOME", List.of(target), target::equals, 1, 120));
+        var goal = nav.activeLeg().goal();
+        env.pathing = env.customGoalActive = false;
+        world.player = new NativeBaritoneNavigator.PlayerState(target, 5.95, 64.4, 0.5, 0.15, -0.1, 0, false);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+        world.player = new NativeBaritoneNavigator.PlayerState(new Point(6, 64, 0), 6.1, 64, 0.5, 0, 0, 0, true);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(3));
+        assertSame(goal, env.goal);
+        assertTrue(env.customGoalActive);
+        env.pathing = env.customGoalActive = false;
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(4));
     }
 
     @Test

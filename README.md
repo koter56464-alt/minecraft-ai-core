@@ -2,7 +2,7 @@
 
 **KOTER56464** develops this experimental Fabric mod for single-player Minecraft. Its oak mission finds loaded trees, approaches and mines them, checks pickup evidence against inventory changes, and attempts to return to HOME. The local planner works without an LLM. An optional MCP Fabric bridge accepts bounded planning decisions.
 
-The integrated client binds mining credit to the task that sent the break action and saves the active Baritone cache on disconnect. Physical input and focus transitions still need hands-on verification. [Verification and release gates](docs/C3_J7_RELEASE_GATES.md) · [Architecture and roadmap](docs/ARCHITECTURE.md)
+Baritone executes C4 tree approaches, pickup routes and HOME return. Core selects eligible targets and verifies arrival. The integrated client binds mining credit to the task that sent the break action and saves the active Baritone cache on disconnect. Physical input and focus transitions still need hands-on verification. [Verification and release gates](docs/C3_J7_RELEASE_GATES.md) · [Architecture and roadmap](docs/ARCHITECTURE.md)
 
 ## Build and install
 

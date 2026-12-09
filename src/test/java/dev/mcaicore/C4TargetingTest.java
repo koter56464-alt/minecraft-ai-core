@@ -111,20 +111,6 @@ final class C4TargetingTest {
     }
 
     @Test
-    void findsOnlyExplicitlyAdmissibleEdgesAndCanWalkUpOneBlock() {
-        var start = new Point(0, 64, 0);
-        var stair = new Point(1, 65, 0);
-        var end = new Point(2, 66, 0);
-        var pending = new C4WalkSearch(start);
-        assertTrue(pending.tick(end::equals, (from, to) -> from.equals(start) && to.equals(stair)
-                || from.equals(stair) && to.equals(end)));
-        assertEquals(java.util.List.of(start, stair, end), pending.path());
-        var blocked = new C4WalkSearch(start);
-        assertTrue(blocked.tick(end::equals, (from, to) -> false));
-        assertTrue(blocked.path().isEmpty());
-    }
-
-    @Test
     void requiresTenConsecutiveQuietArrivalTicks() {
         var arrival = new C4HomeArrival();
         for (int i = 0; i < 9; i++) assertFalse(arrival.observe(true, false));

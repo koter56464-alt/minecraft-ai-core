@@ -11,24 +11,20 @@ import dev.mcaicore.CoreEngine;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import org.slf4j.Logger;
 
 /**
- * Isolated N2 prototype delegating complete C4 navigation legs to native Baritone
+ * Delegates complete C4 navigation legs to Baritone
  * via {@link FabricBaritonePort} and public {@code baritone.api} contracts.
- *
- * <p>Disabled by default; opt in with {@code -Dmcaicore.nativeNav=true}.
  *
  * <p>All mutations execute on the Minecraft client thread. Baritone {@link PathEvent}
  * callbacks are treated as strictly advisory; arrival, safety bounds, and task/epoch
  * fencing are verified independently on every client tick.
  */
 final class NativeBaritoneNavigator {
-    static final String NATIVE_NAV_PROPERTY = "mcaicore.nativeNav";
 
     /** Documented bounded settling thresholds for independent arrival verification. */
     static final double SETTLE_MAX_HORIZONTAL_SPEED = 0.05;
@@ -70,9 +66,6 @@ final class NativeBaritoneNavigator {
         IPathExecutor nextPath();
     }
 
-    static boolean isEnabled() {
-        return Boolean.getBoolean(NATIVE_NAV_PROPERTY);
-    }
 
     private final Port port;
     private final WorldAccess world;
@@ -91,6 +84,8 @@ final class NativeBaritoneNavigator {
     private double lastX, lastY, lastZ;
     private boolean hasLastPos;
     private boolean settling;
+    private long landingWaitStart;
+    private boolean landingCorrectionUsed;
     private long settleStartTick;
     private int settledTicks;
     private int planningLimit = C4SegmentedRoute.PLANNING_TIMEOUT;
@@ -224,6 +219,8 @@ final class NativeBaritoneNavigator {
             lastZ = player.z();
             hasLastPos = true;
             settling = false;
+            landingWaitStart = -1;
+            landingCorrectionUsed = false;
             settleStartTick = -1;
             settledTicks = 0;
             planningLimit = Math.max(1, planningLimitTicks);
@@ -288,7 +285,7 @@ final class NativeBaritoneNavigator {
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
         boolean predicateSatisfied = world.isStandable(player.blockPos()) && activeTarget.test(player.blockPos());
-        if (predicateSatisfied) {
+        if (predicateSatisfied && (settling || player.onGround())) {
             if (!settling) {
                 settling = true;
                 settleStartTick = tick;
@@ -335,6 +332,20 @@ final class NativeBaritoneNavigator {
             return failSafe("BARITONE_CANCELED");
         }
         if (!pathing && !calculating && !goalActive) {
+            // A native descent can finish in midair over its endpoint. Wait for the
+            // landing and let Baritone correct a one-cell overshoot once.
+            if (!landingCorrectionUsed && (landingWaitStart >= 0 || (predicateSatisfied && !player.onGround()))) {
+                if (landingWaitStart < 0) landingWaitStart = tick;
+                if (tick - landingWaitStart < SETTLE_TIMEOUT_TICKS) {
+                    if (!player.onGround()) return Result.MOVING;
+                    if (world.isStandable(player.blockPos()) && nearestGoalDistance(player) <= 1.75) {
+                        landingCorrectionUsed = true;
+                        planningStartTick = lastProgressTick = tick;
+                        port.startNativeGoal(activeLeg.goal());
+                        return Result.MOVING;
+                    }
+                }
+            }
             // Baritone stopped (including AT_GOAL) without satisfying our independent predicate.
             return failSafe("STOPPED_WITHOUT_VERIFIED_ARRIVAL");
         }

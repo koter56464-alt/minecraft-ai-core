@@ -354,7 +354,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
         }
         var exec = sessionBindings.execution();
         C4FabricExecution.DevRoute route = exec.createDevRoute(
-                "NAV_TEST_" + scenario.id().name(), p -> p.equals(scenario.target()));
+                "NAV_TEST_" + scenario.id().name(), scenario.target());
         return new RouteDriver() {
             @Override public String tick(long tick) { return route.tick(tick); }
             @Override public String failure() { return route.failure(); }
@@ -368,8 +368,8 @@ public final class NavTestHarness implements DevNavHarnessBridge {
             return;
         }
         if (sessionBindings != null && sessionBindings.client() != null) {
-            // WorldPort / Execution stopMovement already clears MOVE_FORWARD, MOVE_BACK, JUMP.
-            sessionBindings.execution().stopMovement();
+            // Release only the native route owned by this controller.
+            sessionBindings.execution().preemptNativeNavigation("DEV_ROUTE_CANCEL");
         }
     }
 

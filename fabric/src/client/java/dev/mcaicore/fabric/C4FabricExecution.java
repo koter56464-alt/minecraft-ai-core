@@ -12,7 +12,6 @@ import dev.mcaicore.C4SegmentedRoute;
 import dev.mcaicore.C4SegmentedRoute.Point;
 import dev.mcaicore.C4TreeSearch;
 import dev.mcaicore.C4TreeSearch.Tree;
-import dev.mcaicore.C4WalkSearch;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance.OakDropLink;
@@ -48,17 +47,12 @@ import org.slf4j.Logger;
 
 /** C4-only actuator on the client tick. All callers hold the existing ControlManager lock. */
 final class C4FabricExecution implements C4OakMission.Game {
-    private static final C4SegmentedRoute.Policy SEGMENTS = new C4SegmentedRoute.Policy(
-            C4SegmentedRoute.MAX_LENGTH, C4SegmentedRoute.MAX_COUNT, C4SegmentedRoute.MAX_REPLANS);
     private static final int PICKUP_WAIT_TICKS = 20;
     private static final int PICKUP_PLAN_TICKS = 40;
     private static final int DROP_SETTLE_WAIT_TICKS = 30;
     private static final int MAX_INEFFECTIVE_APPROACHES = 3;
     private static final double APPROACH_REACH_MARGIN = 0.35;
     private static final int MAX_TREE_APPROACH_GOALS = 24;
-    private static final double STEP_CENTER_TOLERANCE = .28;
-    private static final double REVERSE_RECOVERY_MAX_OVERSHOOT = 1.0;
-    private static final double REAR_CONE_THRESHOLD_DEGREES = 120.0;
     static final double HOME_HORIZONTAL_TOLERANCE = 2.0;
     static final double HOME_HORIZONTAL_TOLERANCE_SQ = HOME_HORIZONTAL_TOLERANCE * HOME_HORIZONTAL_TOLERANCE;
     static final int HOME_FALLBACK_MIN_DY = -8;
@@ -71,7 +65,6 @@ final class C4FabricExecution implements C4OakMission.Game {
     private final Supplier<CoreEngine.Token> taskToken;
     private final Logger log;
     private final NavFlightRecorder navRecorder;
-    private final BooleanSupplier nativeNavEnabled;
     private final NativeBaritoneNavigator nativeNav;
     private final Map<Point, Long> excluded = new HashMap<>();
     private final Set<Point> remaining = new HashSet<>();
@@ -89,7 +82,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     private int radius, discoveryLimit, initialInventory, candidateIndex, replans, ineffectiveApproaches;
     private long selectionStarted, lastBreakProgress;
     private int breakStage;
-    private boolean moving, breaking, sawTree, returnStanding;
+    private boolean breaking, sawTree, returnStanding;
     private C4TreeSearch search;
     private List<Tree> candidates;
     private Tree fixed;
@@ -102,27 +95,24 @@ final class C4FabricExecution implements C4OakMission.Game {
                       Supplier<CoreEngine.Token> taskToken, Logger log) {
         this(client, baritone, null, world, accepted, taskToken, log,
                 NavFlightRecorder.global(client != null && client.gameDirectory != null
-                        ? client.gameDirectory.toPath() : null),
-                NativeBaritoneNavigator::isEnabled);
+                        ? client.gameDirectory.toPath() : null));
     }
 
     C4FabricExecution(Minecraft client, IBaritone baritone, FabricBaritonePort baritonePort,
                       FabricWorldPort world, Runnable accepted, Supplier<CoreEngine.Token> taskToken, Logger log) {
         this(client, baritone, baritonePort, world, accepted, taskToken, log,
                 NavFlightRecorder.global(client != null && client.gameDirectory != null
-                        ? client.gameDirectory.toPath() : null),
-                NativeBaritoneNavigator::isEnabled);
+                        ? client.gameDirectory.toPath() : null));
     }
 
     C4FabricExecution(Minecraft client, IBaritone baritone, FabricWorldPort world, Runnable accepted,
                       Supplier<CoreEngine.Token> taskToken, Logger log, NavFlightRecorder navRecorder) {
-        this(client, baritone, null, world, accepted, taskToken, log, navRecorder,
-                NativeBaritoneNavigator::isEnabled);
+        this(client, baritone, null, world, accepted, taskToken, log, navRecorder);
     }
 
     C4FabricExecution(Minecraft client, IBaritone baritone, FabricBaritonePort baritonePort,
                       FabricWorldPort world, Runnable accepted, Supplier<CoreEngine.Token> taskToken,
-                      Logger log, NavFlightRecorder navRecorder, BooleanSupplier nativeNavEnabled) {
+                      Logger log, NavFlightRecorder navRecorder) {
         this.client = client;
         this.baritone = baritone;
         this.world = world;
@@ -130,25 +120,17 @@ final class C4FabricExecution implements C4OakMission.Game {
         this.taskToken = taskToken;
         this.log = log;
         this.navRecorder = navRecorder != null ? navRecorder : NavFlightRecorder.global(null);
-        this.nativeNavEnabled = nativeNavEnabled != null ? nativeNavEnabled : NativeBaritoneNavigator::isEnabled;
         if (baritonePort != null) {
             this.nativeNav = new NativeBaritoneNavigator(
                     baritonePort,
                     new NativeWorldAccess(),
                     taskToken,
-                    () -> {
-                        stopMovement();
-                        stopBreaking();
-                    },
+                    this::stopBreaking,
                     log);
             baritonePort.onNativePathEvent(this.nativeNav::onPathEvent);
         } else {
             this.nativeNav = null;
         }
-    }
-
-    boolean isNativeNavEnabled() {
-        return nativeNav != null && nativeNavEnabled.getAsBoolean();
     }
 
     boolean isNativeNavActive() {
@@ -432,9 +414,9 @@ final class C4FabricExecution implements C4OakMission.Game {
         if (!breaking) {
             log.info("MCAICORE C4 fixed_break anchor={} block={}", fixed.anchor(), attacked);
             breaking = true;
-            client.gameMode.startDestroyBlock(pos(attacked), hit.getDirection());
+            baritone.getPlayerContext().playerController().clickBlock(pos(attacked), hit.getDirection());
         } else {
-            client.gameMode.continueDestroyBlock(pos(attacked), hit.getDirection());
+            baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos(attacked), hit.getDirection());
         }
         int progress = client.gameMode.getDestroyStage();
         if (progress > breakStage) {
@@ -540,8 +522,7 @@ final class C4FabricExecution implements C4OakMission.Game {
         var feet = BlockPos.containing(from);
         var standing = new Point(feet.getX(), feet.getY(), feet.getZ());
         boolean canTouchHere = !pickup.tried.contains(standing) && canTouch(player, drop);
-        if (!canTouchHere && item.airborne() && tick < pickup.settleUntil
-                && (client == null || pickupGoals(player, from, drop).isEmpty())) {
+        if (item.airborne() && tick < pickup.settleUntil) {
             // Drop is still falling from an upper log; wait for it to land before burning retry attempts.
             return true;
         }
@@ -560,13 +541,11 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     private void retryPickup(String why) {
-        stopMovement();
         pickup.failedAt(route != null ? route.destination : pickup.reachedCell, why);
         clearRoute("RETRY_PICKUP");
     }
 
     private boolean finishPickup(String skipReason) {
-        stopMovement();
         if (skipReason == null) {
             log.info("MCAICORE C4 pickup_link_closed block={} entity={} pos={}", pickup.block, pickup.entity, pickup.position);
         } else {
@@ -792,10 +771,9 @@ final class C4FabricExecution implements C4OakMission.Game {
                 selectFallbackTarget(standing);
             }
         }
-        if (atTarget) {
+        if (atTarget && !isNativeNavActive()) {
             returnStanding = true;
-            stopMovement();
-            boolean quiet = quietSupplier.getAsBoolean();
+            boolean quiet = onGround.getAsBoolean() && quietSupplier.getAsBoolean();
             boolean within = activeHome.contains(observed);
             if (!within || !safeAnchor.test(activeHomeBlock)) {
                 return homeFailure(within ? "UNSAFE_HOME" : "OUTSIDE_TOLERANCE", observed);
@@ -960,7 +938,6 @@ final class C4FabricExecution implements C4OakMission.Game {
 
     @Override public void pause() {
         try {
-            stopMovement();
             if (nativeNav != null && nativeNav.isActive()) nativeNav.cancelHard("C4_PAUSED");
         } finally {
             stopBreaking();
@@ -993,58 +970,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     private void stopBreaking() {
         if (!breaking) return;
         breaking = false;
-        if (client.gameMode != null) client.gameMode.stopDestroyBlock();
-    }
-
-    void stopMovement() {
-        if (!moving) return;
-        moving = false;
-        var input = baritone.getInputOverrideHandler();
-        input.setInputForceState(Input.MOVE_FORWARD, false);
-        input.setInputForceState(Input.MOVE_BACK, false);
-        input.setInputForceState(Input.JUMP, false);
-    }
-
-    void applySteering(baritone.api.utils.IInputOverrideHandler input, SteeringDecision steering) {
-        if (isNativeNavActive()) {
-            throw new IllegalStateException("C4 must not inject movement inputs while native Baritone owns navigation");
-        }
-        moving = true;
-        input.setInputForceState(Input.MOVE_FORWARD, steering.moveForward());
-        input.setInputForceState(Input.MOVE_BACK, steering.moveBack());
-        input.setInputForceState(Input.JUMP, steering.jump());
-    }
-
-    record SteeringDecision(boolean updateYaw, float targetYaw, boolean moveForward, boolean moveBack, boolean jump) {}
-
-    static SteeringDecision decideSteering(Point from, Point goal,
-                                           double playerX, double playerY, double playerZ,
-                                           boolean onGround) {
-        double dx = goal.x() + .5 - playerX;
-        double dz = goal.z() + .5 - playerZ;
-        double dy = goal.y() - playerY;
-        double horizontalDist = Math.hypot(dx, dz);
-        if (horizontalDist <= .12) {
-            return new SteeringDecision(false, 0f, false, false, false);
-        }
-        double directYaw = Math.toDegrees(Math.atan2(-dx, dz));
-        int edgeDx = goal.x() - from.x();
-        int edgeDz = goal.z() - from.z();
-        boolean descendingCardinalEdge = Math.abs(edgeDx) + Math.abs(edgeDz) == 1 && (goal.y() - from.y()) == -1;
-        if (descendingCardinalEdge) {
-            double signedProgress = NavFlightRecorder.signedHorizontalProgress(
-                    from.x(), from.z(), goal.x(), goal.z(), playerX, playerZ);
-            if (signedProgress > 1.0 && signedProgress <= 1.0 + REVERSE_RECOVERY_MAX_OVERSHOOT) {
-                double edgeHeading = Math.toDegrees(Math.atan2(-edgeDx, edgeDz));
-                double angleOffEdge = Math.abs(NavFlightRecorder.normalizeAngleDegrees(directYaw - edgeHeading));
-                if (angleOffEdge >= REAR_CONE_THRESHOLD_DEGREES) {
-                    float forwardYaw = NavFlightRecorder.normalizeAngleDegrees(directYaw + 180.0);
-                    return new SteeringDecision(true, forwardYaw, false, horizontalDist > .15, false);
-                }
-            }
-        }
-        return new SteeringDecision(true, (float) directYaw, horizontalDist > .15, false,
-                goal.y() > from.y() && dy > .2 && onGround);
+        if (client.gameMode != null) baritone.getPlayerContext().playerController().resetBlockRemoving();
     }
 
     private C4TreeSearch.Block scanBlock(Point point) {
@@ -1083,14 +1009,6 @@ final class C4FabricExecution implements C4OakMission.Game {
         if (!standable(p)) return false;
         var floor = pos(p).below();
         return !client.level.getBlockState(floor).is(BlockTags.LEAVES);
-    }
-
-    private boolean edge(Point from, Point to) {
-        int dy = to.y() - from.y();
-        return Math.abs(to.x() - from.x()) + Math.abs(to.z() - from.z()) == 1 && Math.abs(dy) <= 1
-                && standable(from) && standable(to)
-                && (dy <= 0 || clear(from.offset(0, 2, 0)))
-                && (dy >= 0 || clear(to.offset(0, 2, 0)));
     }
 
     private Point current() {
@@ -1206,22 +1124,8 @@ final class C4FabricExecution implements C4OakMission.Game {
         private final String purpose;
         private final Predicate<Point> target;
         private final Supplier<List<Point>> nativeGoals;
-        private C4WalkSearch finder;
-        private C4SegmentedRoute coordinator;
-        private C4SegmentedRoute.Leg leg;
         private Point destination;
-        private Point searchOrigin;
-        private List<Point> steps;
-        private int next, index, stuckRecoveries;
-        private double best;
-        private long plannedAt = -1;
-        private long progressAt;
-        private long routeTickIndex;
         private String failure;
-
-        Route(String purpose, Predicate<Point> target) {
-            this(purpose, target, null);
-        }
 
         Route(String purpose, Predicate<Point> target, Supplier<List<Point>> nativeGoals) {
             this.purpose = purpose;
@@ -1229,112 +1133,15 @@ final class C4FabricExecution implements C4OakMission.Game {
             this.nativeGoals = nativeGoals;
         }
 
+        private long routeTickIndex;
+
         RouteResult tick(long tick) {
-            if (isNativeNavEnabled() && nativeGoals != null) {
-                return tickNative(tick);
-            }
-            NavFlightRecorder.Snapshot snap = observeBefore(tick);
-            boolean wasMoving = moving;
-            if (leg == null) {
-                RouteResult res = plan(tick);
-                observeAfter(snap, wasMoving, NavFlightRecorder.Decision.PLANNING,
-                        failure != null ? NavFlightRecorder.RecoveryReason.PLAN_PATH_FAILED
-                                : NavFlightRecorder.RecoveryReason.NONE,
-                        res);
-                return res;
-            }
-            Point from = steps.get(next - 1);
-            Point goal = steps.get(next);
-            if (snap != null) populateEdgePre(snap, from, goal);
-            if (!edge(from, goal)) {
-                var why = loaded(from) && loaded(goal) ? C4SegmentedRoute.Outcome.PATH_FAILED
-                        : C4SegmentedRoute.Outcome.CHUNK_UNAVAILABLE;
-                RouteResult res = recover(tick, why);
-                observeAfter(snap, wasMoving,
-                        res == RouteResult.FAILED ? NavFlightRecorder.Decision.FAILED
-                                : NavFlightRecorder.Decision.RECOVER,
-                        why == C4SegmentedRoute.Outcome.PATH_FAILED
-                                ? NavFlightRecorder.RecoveryReason.PATH_FAILED
-                                : NavFlightRecorder.RecoveryReason.CHUNK_UNAVAILABLE,
-                        res);
-                return res;
-            }
-            if (snap != null) snap.edgeValid = true;
-            var player = client.player;
-            double dx = goal.x() + .5 - player.getX(), dz = goal.z() + .5 - player.getZ();
-            double dy = goal.y() - player.getY();
-            double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            boolean hOk = Math.hypot(dx, dz) <= STEP_CENTER_TOLERANCE;
-            boolean vOk = Math.abs(dy) <= .18;
-            boolean gOk = player.onGround();
-            if (snap != null) {
-                snap.dx = dx;
-                snap.dz = dz;
-                snap.horizontalDist = Math.hypot(dx, dz);
-                snap.dy = dy;
-                snap.gateHorizontalOk = hOk;
-                snap.gateVerticalOk = vOk;
-                snap.gateOnGroundOk = gOk;
-            }
-            if (hOk && vOk && gOk) {
-                if (snap != null) snap.waypointAdvanced = true;
-                if (++next < steps.size()) {
-                    stopMovement();
-                    best = Double.POSITIVE_INFINITY;
-                    progressAt = tick;
-                    observeAfter(snap, wasMoving, NavFlightRecorder.Decision.WAYPOINT_ADVANCED,
-                            NavFlightRecorder.RecoveryReason.NONE, RouteResult.MOVING);
-                    return RouteResult.MOVING;
-                }
-                stopMovement();
-                if (distance > C4SegmentedRoute.ENDPOINT_TOLERANCE || Math.abs(dy) > C4SegmentedRoute.MAX_DY
-                        || !coordinator.terminal(leg, C4SegmentedRoute.Outcome.REACHED, current())) {
-                    RouteResult res = recover(tick, C4SegmentedRoute.Outcome.PATH_FAILED);
-                    observeAfter(snap, wasMoving,
-                            res == RouteResult.FAILED ? NavFlightRecorder.Decision.FAILED
-                                    : NavFlightRecorder.Decision.RECOVER,
-                            NavFlightRecorder.RecoveryReason.PATH_FAILED, res);
-                    return res;
-                }
-                log.info("MCAICORE C4 segment_reached purpose={} index={} waypoint={} distance={} dy={}",
-                        purpose, index, leg.waypoint(), distance, dy);
-                leg = null;
-                stuckRecoveries = 0;
-                plannedAt = -1;
-                RouteResult res = switch (coordinator.status()) {
-                    case ROUTE_COMPLETE -> RouteResult.REACHED;
-                    case NEED_PATH -> RouteResult.MOVING;
-                    default -> fail("SEGMENT_INCOMPLETE");
-                };
-                observeAfter(snap, wasMoving,
-                        res == RouteResult.REACHED ? NavFlightRecorder.Decision.ROUTE_REACHED
-                                : (res == RouteResult.FAILED ? NavFlightRecorder.Decision.FAILED
-                                        : NavFlightRecorder.Decision.SEGMENT_REACHED),
-                        NavFlightRecorder.RecoveryReason.NONE, res);
-                return res;
-            }
-            if (distance + .04 < best) {
-                best = distance;
-                progressAt = tick;
-            }
-            if (tick - progressAt >= CoreEngine.STUCK_TIMEOUT) {
-                if (snap != null) snap.stallTriggered = true;
-                RouteResult res = recover(tick, C4SegmentedRoute.Outcome.STALLED);
-                observeAfter(snap, wasMoving,
-                        res == RouteResult.FAILED ? NavFlightRecorder.Decision.FAILED
-                                : NavFlightRecorder.Decision.RECOVER,
-                        NavFlightRecorder.RecoveryReason.STALLED, res);
-                return res;
-            }
-            SteeringDecision steering = decideSteering(from, goal, player.getX(), player.getY(), player.getZ(), player.onGround());
-            if (steering.updateYaw()) {
-                player.setYRot(steering.targetYaw());
-                if (snap != null) snap.desiredYaw = steering.targetYaw();
-            }
-            applySteering(baritone.getInputOverrideHandler(), steering);
-            observeAfter(snap, wasMoving, NavFlightRecorder.Decision.STEER,
-                    NavFlightRecorder.RecoveryReason.NONE, RouteResult.MOVING);
-            return RouteResult.MOVING;
+            var snapshot = observeBefore(tick);
+            var result = advance(tick);
+            observeAfter(snapshot, result == RouteResult.FAILED ? NavFlightRecorder.Decision.FAILED
+                    : result == RouteResult.REACHED ? NavFlightRecorder.Decision.SEGMENT_REACHED
+                    : NavFlightRecorder.Decision.NONE, NavFlightRecorder.RecoveryReason.NONE, result);
+            return result;
         }
 
         private NavFlightRecorder.Snapshot observeBefore(long tick) {
@@ -1349,7 +1156,8 @@ final class C4FabricExecution implements C4OakMission.Game {
                 snap.tickArg = tick;
                 snap.gameTick = client.level != null ? client.level.getGameTime() : -1L;
                 snap.purpose = purpose;
-                snap.segmentId = index;
+                var leg = nativeNav.activeLeg();
+                snap.segmentId = leg == null ? 0 : Math.toIntExact(leg.legId());
                 var player = client.player;
                 if (player != null) {
                     snap.playerX = player.getX();
@@ -1364,17 +1172,35 @@ final class C4FabricExecution implements C4OakMission.Game {
                     snap.verticalCollision = player.verticalCollision;
                     snap.yawBefore = player.getYRot();
                 }
+                var executor = baritone.getPathingBehavior().getCurrent();
+                if (executor != null) {
+                    var path = executor.getPath().positions();
+                    int i = executor.getPosition();
+                    if (i >= 0 && i + 1 < path.size()) {
+                        var from = path.get(i);
+                        var to = path.get(i + 1);
+                        populateEdgePre(snap, new Point(from.getX(), from.getY(), from.getZ()),
+                                new Point(to.getX(), to.getY(), to.getZ()), i, path.size());
+                        if (i + 2 < path.size()) {
+                            var next = path.get(i + 2);
+                            snap.hasNextWaypoint = true;
+                            snap.nextWaypointX = next.getX();
+                            snap.nextWaypointY = next.getY();
+                            snap.nextWaypointZ = next.getZ();
+                        }
+                    }
+                }
                 return snap;
             } catch (Exception ignored) {
                 return null;
             }
         }
 
-        private void populateEdgePre(NavFlightRecorder.Snapshot snap, Point from, Point goal) {
+        private void populateEdgePre(NavFlightRecorder.Snapshot snap, Point from, Point goal, int index, int size) {
             try {
-                snap.edgeIndex = next - 1;
-                snap.waypointIndex = next;
-                snap.stepCount = steps != null ? steps.size() : 0;
+                snap.edgeIndex = index;
+                snap.waypointIndex = index + 1;
+                snap.stepCount = size;
                 snap.hasPrevWaypoint = true;
                 snap.prevWaypointX = from.x();
                 snap.prevWaypointY = from.y();
@@ -1383,13 +1209,6 @@ final class C4FabricExecution implements C4OakMission.Game {
                 snap.targetWaypointX = goal.x();
                 snap.targetWaypointY = goal.y();
                 snap.targetWaypointZ = goal.z();
-                if (steps != null && next + 1 < steps.size()) {
-                    Point nextPt = steps.get(next + 1);
-                    snap.hasNextWaypoint = true;
-                    snap.nextWaypointX = nextPt.x();
-                    snap.nextWaypointY = nextPt.y();
-                    snap.nextWaypointZ = nextPt.z();
-                }
                 snap.hasEdgeMetrics = true;
                 snap.edgeDy = goal.y() - from.y();
                 snap.edgeLength = Math.hypot(goal.x() - from.x(), goal.z() - from.z());
@@ -1403,7 +1222,7 @@ final class C4FabricExecution implements C4OakMission.Game {
             }
         }
 
-        private void observeAfter(NavFlightRecorder.Snapshot snap, boolean wasMoving,
+        private void observeAfter(NavFlightRecorder.Snapshot snap,
                                   NavFlightRecorder.Decision decision,
                                   NavFlightRecorder.RecoveryReason recovery,
                                   RouteResult res) {
@@ -1421,7 +1240,7 @@ final class C4FabricExecution implements C4OakMission.Game {
                     snap.moveRight = input.isInputForcedDown(Input.MOVE_RIGHT);
                     snap.moveBack = input.isInputForcedDown(Input.MOVE_BACK);
                 }
-                snap.movementReleased = wasMoving && !moving;
+                snap.movementReleased = res != RouteResult.MOVING && !isNativeNavActive();
                 snap.decision = decision;
                 snap.recoveryReason = recovery;
                 snap.routeResult = res != null ? res.name() : "NONE";
@@ -1432,63 +1251,8 @@ final class C4FabricExecution implements C4OakMission.Game {
             }
         }
 
-        private RouteResult plan(long tick) {
-            stopMovement();
-            if (plannedAt < 0) plannedAt = tick;
-            int planningLimit = pickup == null ? C4SegmentedRoute.PLANNING_TIMEOUT : PICKUP_PLAN_TICKS;
-            if (tick - plannedAt >= planningLimit) return fail("PLANNING_TIMEOUT");
-            if (!client.player.onGround()) return RouteResult.MOVING;
-            if (finder == null || !searchOrigin.equals(current())) {
-                searchOrigin = current();
-                finder = new C4WalkSearch(searchOrigin);
-            }
-            if (!finder.tick(destination == null ? target : destination::equals, C4FabricExecution.this::edge)) {
-                return RouteResult.MOVING;
-            }
-            var path = finder.path();
-            finder = null;
-            if (path.isEmpty() || !path.getFirst().equals(current())) {
-                log.info("MCAICORE C4 route_unreachable purpose={} from={}", purpose, current());
-                return fail("NO_SAFE_PATH");
-            }
-            if (path.size() == 1) {
-                destination = path.getFirst();
-                return RouteResult.REACHED;
-            }
-            if (coordinator == null) {
-                destination = path.getLast();
-                coordinator = new C4SegmentedRoute(path.getFirst(), destination, SEGMENTS);
-            }
-            leg = coordinator.next(path, C4FabricExecution.this::standable);
-            if (leg == null) return fail("SEGMENT_REJECTED");
-            steps = path.subList(0, path.indexOf(leg.waypoint()) + 1);
-            for (int i = 1; i < steps.size(); i++) {
-                if (!edge(steps.get(i - 1), steps.get(i))) return recover(tick, C4SegmentedRoute.Outcome.PATH_FAILED);
-            }
-            next = 1;
-            best = Double.POSITIVE_INFINITY;
-            progressAt = tick;
-            index++;
-            log.info("MCAICORE C4 segment_validated purpose={} index={} origin={} waypoint={} edges={}",
-                    purpose, index, leg.from(), leg.waypoint(), steps.size() - 1);
-            return RouteResult.MOVING;
-        }
-
-        private RouteResult recover(long tick, C4SegmentedRoute.Outcome why) {
-            stopMovement();
-            if (pickup != null) return fail(why.name());
-            if (why == C4SegmentedRoute.Outcome.STALLED
-                    && stuckRecoveries++ >= C4SegmentedRoute.STUCK_MAX_RECOVERY_ATTEMPTS) return RouteResult.FAILED;
-            if (!reserveReplan() || !coordinator.terminal(leg, why, current())
-                    || coordinator.status() != C4SegmentedRoute.Status.NEED_PATH) return RouteResult.FAILED;
-            log.info("MCAICORE C4 segment_recovery purpose={} reason={} origin={} tick={} taskReplans={}",
-                    purpose, why, current(), tick, replans);
-            leg = null;
-            plannedAt = -1;
-            return RouteResult.MOVING;
-        }
-
-        private RouteResult tickNative(long tick) {
+        private RouteResult advance(long tick) {
+            if (nativeNav == null) return fail("BARITONE_UNAVAILABLE");
             if (!nativeNav.isActive()) {
                 int planningLimit = pickup == null ? C4SegmentedRoute.PLANNING_TIMEOUT : PICKUP_PLAN_TICKS;
                 boolean started = nativeNav.startLeg(purpose, nativeGoals.get(), target, tick, planningLimit);
@@ -1524,8 +1288,8 @@ final class C4FabricExecution implements C4OakMission.Game {
         return navRecorder;
     }
 
-    DevRoute createDevRoute(String purpose, Predicate<Point> target) {
-        Route devRoute = new Route(purpose, target);
+    DevRoute createDevRoute(String purpose, Point target) {
+        Route devRoute = new Route(purpose, target::equals, () -> List.of(target));
         return new DevRoute() {
             @Override public String tick(long tick) {
                 return devRoute.tick(tick).name();
@@ -1535,9 +1299,7 @@ final class C4FabricExecution implements C4OakMission.Game {
                 return devRoute.failure;
             }
 
-            @Override public void cancel() {
-                stopMovement();
-            }
+            @Override public void cancel() { preemptNativeNavigation("DEV_ROUTE_CANCEL"); }
         };
     }
 }

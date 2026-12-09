@@ -21,8 +21,6 @@ public final class NativeNavigationGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
         var core = GameplayTestSupport.core();
         unloadedTarget(context, core);
-        String previous = System.getProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY);
-        System.setProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY, "true");
         try (var world = context.worldBuilder().create()) {
             var origin = GameplayTestSupport.ready(context, world, core);
             var tree = origin.offset(13, 0, 0);
@@ -65,8 +63,6 @@ public final class NativeNavigationGameTest implements FabricClientGameTest {
                 }
             });
         } finally {
-            if (previous == null) System.clearProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY);
-            else System.setProperty(NativeBaritoneNavigator.NATIVE_NAV_PROPERTY, previous);
             context.restoreDefaultGameOptions();
         }
         LoggerFactory.getLogger(NativeNavigationGameTest.class).info("C4 native navigation takeover assertions passed");

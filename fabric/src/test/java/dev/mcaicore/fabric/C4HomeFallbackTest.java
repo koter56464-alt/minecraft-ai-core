@@ -24,6 +24,21 @@ final class C4HomeFallbackTest {
             "minecraft:overworld", -373.4967082611133, 64.0, 431.0173695816031);
 
     @Test
+    void airborneTicksAtExactHomeCannotCountTowardSettlement() {
+        var exec = new C4FabricExecution(null, null, null, () -> { }, () -> null, NOPLogger.NOP_LOGGER, null);
+        exec.seedHomeForTest(L02_EXACT_HOME, L02_HOME_BLOCK);
+        for (int tick = 0; tick < C4HomeArrival.REQUIRED_STABLE_TICKS * 2; tick++) {
+            boolean grounded = tick >= C4HomeArrival.REQUIRED_STABLE_TICKS;
+            var step = exec.returnHomeStep(tick, C4OakMission.REQUIRED, () -> true,
+                    () -> L02_EXACT_HOME, () -> L02_HOME_BLOCK, () -> grounded,
+                    p -> true, p -> true, () -> true,
+                    (t, fallback, goals) -> { throw new AssertionError("Already at HOME"); });
+            assertEquals(tick + 1 == 2 * C4HomeArrival.REQUIRED_STABLE_TICKS
+                    ? Phase.SUCCEEDED : Phase.RETURNING_HOME, step.phase());
+        }
+    }
+
+    @Test
     void homeGroundValidationRejectsMidAirAirAndLeavesAndAcceptsSolidGround() {
         assertEquals("NOT_ON_GROUND",
                 FabricWorldPort.validateHomeGround(false, true, false, true, true, true, false, false));
