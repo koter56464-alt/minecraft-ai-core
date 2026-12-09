@@ -1,5 +1,7 @@
 # C3 — maxRadius, решение Qwen и технический аудит
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 **Решение Qwen — `VARIANT_A_APPROVED / OBSERVED_BOUNDARY_V1`.** Нормативный контракт C3 не требует фильтра отбора целей. `maxRadius` задаёт границу наблюдаемого поведения исполнителя. Технические данные ниже проверены на `07058f4`. Реализация `FabricBaritonePort` на J5 (`ae1699b`) совпадает.
 
 | Параметр | Утверждённое значение |

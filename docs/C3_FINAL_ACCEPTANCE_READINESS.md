@@ -1,5 +1,7 @@
 # C3 — условия финальной приёмки и готовность J5
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 Актуальное решение Qwen: C3_ENGINEERING_STATUS=ACCEPTED, C3_FINAL_STATUS=FINAL_ACCEPTANCE_DENIED.
 Ниже сохранена историческая готовность J5. [Реестр J7 и действующие release-гейты](C4_SEQUENTIAL_EXECUTION.md#реестр-j7-и-статусы).
 

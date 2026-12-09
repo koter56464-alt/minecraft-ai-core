@@ -1,5 +1,7 @@
 # Minecraft AI Core overnight report
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](docs/ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 ## Release-prep continuation, December 3, 2026
 
 **Release acceptance remains open.** The candidate now exits normally after gameplay and vanilla GUI Quit. C4 correctly rejected a known oak in an unloaded client chunk. Two integrated handoffs establish which ordinary and already-tagged pickups earn credit. The remaining release decisions concern late untagged destruction, final-world Baritone cache durability and physical human control.

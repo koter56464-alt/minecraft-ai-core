@@ -1,5 +1,7 @@
 # C3 — кампания J7
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 Использовать один и тот же JAR J7 и чистый HEAD сборки в минимальном профиле `Minecraft-AI-Core-C3-Minimal` во всех сессиях. Начинать каждую сессию с новой директории доказательств вне Git. Подготовка мира, команды наблюдения выхода и игровая последовательность CASE_01–15 описаны в [runbook J6](C3_J6_RUNTIME_RUNBOOK.md). Для J7 применяются поправки ниже.
 
 | Сессия | Кейсы | Параметр `-CaseNumber` для Check и Start |

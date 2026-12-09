@@ -1,5 +1,7 @@
 # Stage C1 · ControlManager
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 Приоритет управления — `HUMAN > GUARD > AGENT > BARITONE`. Агент получает разрешение на работу (`Lease`), привязанное к сессии, `taskId` и `controlEpoch`. Baritone исполняет навигацию без собственного разрешения. `CoreEngine` хранит единственный счётчик эпохи. Он растёт при смене полномочий или завершении разрешённой работы в рамках сессии. Новая игровая сессия получает отдельный идентификатор.
 
 `dispatch` проверяет разрешение и выполняет команду под той же блокировкой, что и переходы управления. После отзыва старый обработчик больше не вызывается. Повторные stop, cancel, revoke и release с теми же условиями не меняют эпоху. Клиент обрабатывает F8 до остальных клавиш и до тика Guard. F9 снимает ручную блокировку, после чего для новой задачи требуется отдельное F6.
