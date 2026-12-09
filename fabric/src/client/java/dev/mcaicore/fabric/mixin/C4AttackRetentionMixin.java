@@ -14,4 +14,11 @@ abstract class C4AttackRetentionMixin {
     private void mcaicore$retainOwnedAttack(boolean playerAttacking, CallbackInfo callback) {
         if (!playerAttacking && MinecraftAiCoreClient.retainC4Break()) callback.cancel();
     }
+
+    // Baritone can bypass vanilla's screen check while pathing. Its movement input and
+    // block controller tick separately from this vanilla gameplay keybinding dispatch.
+    @Inject(method = "handleKeybinds", at = @At("HEAD"), cancellable = true)
+    private void mcaicore$separateGuiBindings(CallbackInfo callback) {
+        if (MinecraftAiCoreClient.keepGuiBindingsSeparate()) callback.cancel();
+    }
 }

@@ -58,11 +58,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     static boolean shouldRetainC4Break(boolean keepingBreak, boolean sameWorldAndPlayer,
                                        boolean windowActive, boolean backgroundAutonomy,
                                        boolean bridgeEstopAvailable, boolean paused,
-                                       boolean guiOpen, boolean manualInput,
+                                       boolean guiBlocksAutonomy, boolean manualInput,
                                        boolean emergencyKeyDown, boolean missionOwnsTask) {
-        boolean executionWindowAllowed = windowActive || (backgroundAutonomy && bridgeEstopAvailable);
+        boolean executionWindowAllowed = C4InputReadiness.windowAllowsAutonomy(
+                windowActive, backgroundAutonomy, bridgeEstopAvailable);
         return keepingBreak && sameWorldAndPlayer && executionWindowAllowed
-                && !paused && !guiOpen && !(windowActive && manualInput)
+                && !paused && !guiBlocksAutonomy && !(windowActive && manualInput)
                 && !emergencyKeyDown && missionOwnsTask;
     }
     private static final Logger LOG = LoggerFactory.getLogger("MinecraftAICore");
@@ -110,7 +111,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private long firstInputTick = -1;
     private long lastKeyEventTick = -1;
     private boolean previousInputReady;
-    private boolean backgroundAutonomy;
+    private C4ExecutionSettings executionSettings;
     private boolean manualMovementWasDown;
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
@@ -133,8 +134,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         instance = this;
-        backgroundAutonomy = C4InputReadiness.backgroundAutonomyEnabled(
-                FabricLoader.getInstance().getConfigDir(), LOG);
+        executionSettings = C4ExecutionSettings.load(FabricLoader.getInstance().getConfigDir(), LOG);
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
         // Only the physical F8 emergency fallback bypasses normal key mappings
         // so an open inventory/screen cannot prevent a local safety stop.
@@ -212,31 +212,47 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     /** Called by vanilla's keyboard and mouse handlers before gameplay consumes the event. */
-    public static void onLocalInput(long window, InputConstants.Key key, int action) {
-        if (instance != null) instance.observeLocalInput(window, key, action);
+    public static boolean onLocalInput(long window, InputConstants.Key key, int action) {
+        return instance != null && instance.observeLocalInput(window, key, action);
     }
 
-    private void observeLocalInput(long window, InputConstants.Key key, int action) {
+    public static void clearRestoredGuiKeys() {
+        if (instance != null && instance.world != null) instance.world.guiPresses.clearRestoredMappings();
+    }
+
+    public static boolean keepGuiBindingsSeparate() {
+        if (instance == null || instance.world == null || !instance.world.isGuiOpen()) return false;
+        return instance.oakMission.owns(instance.engine.statusSnapshot())
+                || (instance.control.owner() == ControlManager.Authority.GUARD
+                && instance.world.isAutonomousScreen());
+    }
+
+    private boolean observeLocalInput(long window, InputConstants.Key key, int action) {
         Minecraft client = Minecraft.getInstance();
         if (control == null || joining || disconnecting || client.player == null || client.level != lastLevel
-                || (window != 0 && window != client.getWindow().handle())) return;
+                || (window != 0 && window != client.getWindow().handle())) return false;
+        boolean guiOpen = world.isGuiOpen();
+        if (world.guiPresses.observe(key, action, guiOpen)) return true;
         boolean fallback = key.getType() == InputConstants.Type.KEYBOARD && key.getValue() == InputConstants.KEY_F8;
         if (fallback) fallbackF8Down = action != InputConstants.RELEASE;
-        if (action != InputConstants.PRESS) return;
-        boolean gameplay = client.isWindowActive() && !world.isGuiOpen();
+        if (action != InputConstants.PRESS) return false;
+        boolean gameplay = client.isWindowActive() && !guiOpen;
         if (fallback || (gameplay && emergencyKey.matches(key))) {
             stopPress = true;
             stopFromClient("LOCAL_F8");
-            return;
+            return false;
         }
-        if (!gameplay) return;
-        if (clearEmergencyKey.matches(key) && !fallbackF8Down && !emergencyKey.isDown() && !emergencyHeld(client)) {
+        boolean guiF9 = client.isWindowActive() && world.isAutonomousScreen()
+                && key.getType() == InputConstants.Type.KEYBOARD && key.getValue() == InputConstants.KEY_F9;
+        if ((gameplay || guiF9) && clearEmergencyKey.matches(key)
+                && !fallbackF8Down && !emergencyKey.isDown() && !emergencyHeld(client)) {
             releasePress = true;
         }
-        if (world.matchesManualBinding(mapping -> mapping.matches(key))) {
+        if (gameplay && world.matchesManualBinding(mapping -> mapping.matches(key))) {
             manualPress = true;
             logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
         }
+        return false;
     }
 
     private boolean emergencyHeld(Minecraft client) {
@@ -274,7 +290,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 }
             });
         }
-        world = new FabricWorldPort(client, baritone, pauseProcess);
+        world = new FabricWorldPort(client, baritone, pauseProcess, executionSettings);
         navigation = new FabricBaritonePort(client, baritone);
         engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client),
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
@@ -301,10 +317,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 c4Game.keepingBreak(),
                 client.level == lastLevel && client.player == receiptPlayer,
                 client.isWindowActive(),
-                backgroundAutonomy,
+                executionSettings.backgroundAutonomy(),
                 c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null),
                 client.isPaused(),
-                world.isGuiOpen(),
+                world.isGuiOpen() && !world.isAutonomousScreen(),
                 world.isManualInputDown(),
                 emergencyHeld(client),
                 oakMission.owns(engine.statusSnapshot()));
@@ -504,10 +520,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // preserves F8 even when a screen consumes regular KeyMapping clicks.
         boolean stopPressed = consumeAll(emergencyKey) || stopPress || emergencyHeld(client);
         // A key repeat from an F9 press suppressed by F8 or a bridge stop cannot clear the hold.
-        boolean clearPressed = consumeAll(clearEmergencyKey) && releasePress;
-        boolean setHomePressed = consumeAll(homeKey);
-        boolean returnPressed = consumeAll(returnHomeKey);
-        boolean startPressed = consumeAll(startKey);
+        consumeAll(clearEmergencyKey);
+        boolean clearPressed = releasePress;
+        boolean gameplay = !world.isGuiOpen();
+        boolean setHomePressed = consumeAll(homeKey) && gameplay;
+        boolean returnPressed = consumeAll(returnHomeKey) && gameplay;
+        boolean startPressed = consumeAll(startKey) && gameplay;
         boolean manualMovementDown = manualPress || world.isManualInputDown();
         stopPress = releasePress = manualPress = false;
         fallbackF8Down = InputConstants.isKeyDown(InputConstants.KEY_F8);
@@ -516,8 +534,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         manualMovementWasDown = manualMovementDown;
         boolean bridgeEstopAvailable = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
         var input = C4InputReadiness.sample(clientTicks, client.isWindowActive(),
-                backgroundAutonomy, bridgeEstopAvailable, () -> client.gui != null,
-                () -> client.gui.screen() != null, () -> client.gui.overlay() != null);
+                executionSettings.backgroundAutonomy(), bridgeEstopAvailable, () -> client.gui != null,
+                () -> client.gui.screen() != null, () -> client.gui.overlay() != null, world::isAutonomousScreen);
         boolean inputReady = input.autonomousReady();
         boolean paused = client.isPaused();
         boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();

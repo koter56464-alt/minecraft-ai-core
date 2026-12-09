@@ -15,14 +15,18 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.phys.Vec3;
+import org.lwjgl.sdl.SDLEvents;
 import org.lwjgl.sdl.SDLProperties;
 import org.lwjgl.sdl.SDLVideo;
+import org.lwjgl.sdl.SDL_Event;
+import org.lwjgl.system.MemoryStack;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +39,7 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
     }
 
     private final boolean verifyBridgeStop = Boolean.getBoolean("c4.probe.bridgeStop");
+    private final boolean verifyOpenInventory = !verifyBridgeStop && Boolean.getBoolean("c4.probe.openInventory");
     private MinecraftAiCoreClient core;
     private HWND backgroundWindow;
     private HWND expectedBackground;
@@ -45,6 +50,7 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
     private int phase, age, sprintTicks, stableFocusTicks;
     private Vec3 lastPosition, backgroundStart;
     private double maxSprintBlocksPerTick;
+    private boolean sentInitialFocusLoss;
     private final AtomicBoolean verifiedServerTreeClear = new AtomicBoolean();
     private final AtomicBoolean verifiedServerSprint = new AtomicBoolean();
 
@@ -55,17 +61,35 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
     private void tick(Minecraft c) {
         if (phase < 0 || c.player == null || c.level == null || c.getSingleplayerServer() == null) return;
         try {
-            if (++age > (phase == 3 ? 1800 : 1200)) throw new AssertionError("Fixture timed out at phase " + phase);
+            age++;
             var main = new HWND(new Pointer(SDLProperties.SDL_GetPointerProperty(
                     SDLVideo.SDL_GetWindowProperties(c.getWindow().handle()), SDLVideo.SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0)));
             var focus = User32.INSTANCE.GetForegroundWindow();
             boolean foreground = main.equals(focus) && c.isWindowActive();
             boolean background = focus != null && !main.equals(focus) && !c.isWindowActive();
             var server = c.getSingleplayerServer();
+            if (age > (phase == 3 ? 1800 : verifyOpenInventory && phase == 0 ? 120 : 1200)) {
+                throw new AssertionError("Fixture timed out at phase " + phase + ", sameForegroundWindow="
+                        + main.equals(focus) + ", foregroundWindowPresent=" + (focus != null)
+                        + ", windowActive=" + c.isWindowActive()
+                        + ", onGround=" + c.player.onGround() + ", status=" + (core == null ? null : core.taskSnapshot()));
+            }
 
             switch (phase) {
                 case 0 -> {
-                    if (!foreground || !c.player.onGround()) return;
+                    if (verifyOpenInventory && !sentInitialFocusLoss && focus != null
+                            && !main.equals(focus) && c.isWindowActive()) {
+                        // A client launched behind another window can start with SDL focus initialized to true.
+                        // Deliver the normal SDL event once after witnessing the external foreground HWND.
+                        try (var stack = MemoryStack.stackPush()) {
+                            var event = SDL_Event.calloc(stack).window(window -> window
+                                    .type(SDLEvents.SDL_EVENT_WINDOW_FOCUS_LOST)
+                                    .windowID(SDLVideo.SDL_GetWindowID(c.getWindow().handle())));
+                            if (!SDLEvents.SDL_PushEvent(event)) throw new AssertionError("SDL focus event was rejected");
+                        }
+                        sentInitialFocusLoss = true;
+                    }
+                    if (!(verifyOpenInventory ? background : foreground) || !c.player.onGround()) return;
                     core = GameplayTestSupport.core();
                     if (core.taskSnapshot() == null || !core.taskSnapshot().inputReady()
                             || core.taskSnapshot().activeWorldTick() < CoreEngine.BOOTSTRAP_MIN_TICKS) return;
@@ -87,6 +111,7 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
                 case 1 -> {
                     if (!c.player.getMainHandItem().is(Items.DIAMOND_AXE) || !trees.stream().allMatch(base ->
                             c.level.getBlockState(base.above(5)).is(Blocks.OAK_LEAVES))) return;
+                    if (verifyOpenInventory) c.gui.setScreen(new InventoryScreen(c.player));
                     int result = ClientCommands.getActiveDispatcher().execute("mcaicore-c4 oak 16",
                             (FabricClientCommandSource)c.getConnection().getSuggestionsProvider());
                     if (result != 1) throw new AssertionError("C4 command rejected");
@@ -94,9 +119,15 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
                 }
                 case 2 -> {
                     var status = core.taskSnapshot();
-                    if (!status.baritone().pathing() || status.activeTaskId() == null || !foreground) return;
+                    if (!status.baritone().pathing() || status.activeTaskId() == null
+                            || !(verifyOpenInventory ? background : foreground)) return;
                     task = status.activeTaskId();
                     epoch = status.controlEpoch();
+                    if (verifyOpenInventory) {
+                        expectedBackground = focus;
+                        advance();
+                        return;
+                    }
                     expectedBackground = User32.INSTANCE.FindWindow(null, System.getProperty("c4.probe.focusWindow"));
                     if (expectedBackground == null) throw new AssertionError("Independent focus fixture unavailable");
                     var observerProcess = new IntByReference();
@@ -112,10 +143,14 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
                         return;
                     }
                     var status = core.taskSnapshot();
+                    if (verifyOpenInventory && !(c.gui.screen() instanceof InventoryScreen)) {
+                        throw new AssertionError("Inventory closed during background mission");
+                    }
                     if (backgroundStart == null) {
                         backgroundStart = c.player.position();
                         backgroundWindow = focus;
-                        System.out.println("C4_NATIVE_FOCUS_LOST minecraftActive=false hwndFocus=observer readiness=" + status.inputReady());
+                        System.out.println((verifyOpenInventory ? "C4_NATIVE_BACKGROUND_INVENTORY_ACTIVE" : "C4_NATIVE_FOCUS_LOST")
+                                + " minecraftActive=false externalForeground=true readiness=" + status.inputReady());
                         if (verifyBridgeStop) {
                             System.out.printf("C4_NATIVE_BRIDGE_STOP_REQUEST=%s %d%n", status.sessionId(), status.controlEpoch());
                         }
@@ -148,7 +183,9 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
                                         !server.overworld().getBlockState(base.above(y)).is(Blocks.OAK_LOG)))));
                         System.out.printf("C4_NATIVE_BACKGROUND_COMPLETE credited=20 sprintTicks=%d maxSprintBlocksPerTick=%.3f serverSprint=true%n",
                                 sprintTicks, maxSprintBlocksPerTick);
-                        System.out.println("C4_NATIVE_FOCUS_RETURN_HWND=" + Pointer.nativeValue(main.getPointer()));
+                        if (!verifyOpenInventory) {
+                            System.out.println("C4_NATIVE_FOCUS_RETURN_HWND=" + Pointer.nativeValue(main.getPointer()));
+                        }
                         advance();
                         return;
                     }
@@ -167,12 +204,16 @@ public final class BackgroundSprintProbe implements ClientModInitializer {
                     lastPosition = position;
                 }
                 case 4 -> {
-                    if (!foreground) return;
+                    if (!(verifyOpenInventory ? background && focus.equals(expectedBackground) : foreground)) return;
                     var status = core.taskSnapshot();
                     if (status.activeTaskId() != null || status.baritone().pathing() || status.baritone().issued()
                             || InputConstants.isKeyDown(InputConstants.KEY_W)) throw new AssertionError("Unexpected input after focus return");
                     if (++stableFocusTicks < 5 || (!verifyBridgeStop && !verifiedServerTreeClear.get())) return;
-                    System.out.println("C4_NATIVE_FOCUS_SPRINT_PASSED restoredFocusTicks=5 clearedTrees=" + (verifyBridgeStop ? 0 : 4));
+                    if (verifyOpenInventory) {
+                        System.out.println("C4_NATIVE_BACKGROUND_INVENTORY_PASSED credited=20 clearedTrees=4");
+                    } else {
+                        System.out.println("C4_NATIVE_FOCUS_SPRINT_PASSED restoredFocusTicks=5 clearedTrees=" + (verifyBridgeStop ? 0 : 4));
+                    }
                     finish(c);
                 }
                 default -> throw new AssertionError("Unexpected phase " + phase);

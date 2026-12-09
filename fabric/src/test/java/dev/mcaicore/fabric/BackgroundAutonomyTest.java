@@ -170,17 +170,17 @@ final class BackgroundAutonomyTest {
     @Test
     void profileSettingIsExplicitAndFailsClosedOnMalformedConfig(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws java.io.IOException {
-        assertFalse(C4InputReadiness.backgroundAutonomyEnabled(dir, NOPLogger.NOP_LOGGER));
+        assertEquals(new C4ExecutionSettings(false, true), C4ExecutionSettings.load(dir, NOPLogger.NOP_LOGGER));
         var settings = dir.resolve("mcaicore.properties");
-        java.nio.file.Files.writeString(settings, "backgroundAutonomy=true\n");
-        assertTrue(C4InputReadiness.backgroundAutonomyEnabled(dir, NOPLogger.NOP_LOGGER));
+        java.nio.file.Files.writeString(settings, "backgroundAutonomy=true\nopenScreenAutonomy=false\n");
+        assertEquals(new C4ExecutionSettings(true, false), C4ExecutionSettings.load(dir, NOPLogger.NOP_LOGGER));
         java.nio.file.Files.writeString(settings, "backgroundAutonomy=maybe\n");
-        assertFalse(C4InputReadiness.backgroundAutonomyEnabled(dir, NOPLogger.NOP_LOGGER));
+        assertFalse(C4ExecutionSettings.load(dir, NOPLogger.NOP_LOGGER).backgroundAutonomy());
     }
 
     @Test
     void defaultOffPreservesForegroundOnlyAdmission() {
-        assertFalse(C4InputReadiness.isBackgroundAutonomyEnabled());
+        assertFalse(Boolean.getBoolean(C4ExecutionSettings.BACKGROUND_PROPERTY));
         var h = new Harness();
         h.windowActive.set(false);
         h.tickWorld();
@@ -189,6 +189,22 @@ final class BackgroundAutonomyTest {
         assertFalse(input.humanInputReady());
         assertFalse(input.autonomousReady());
         assertEquals("REJECTED_NOT_READY", h.submitOpen("open-off"));
+    }
+
+    @Test
+    void foregroundScreensAndAuthenticatedBackgroundAreIndependent() {
+        var foreground = C4InputReadiness.sample(1, true, false, false,
+                () -> true, () -> true, () -> false, () -> true);
+        assertTrue(foreground.autonomousReady());
+        assertFalse(foreground.humanInputReady());
+        assertFalse(C4InputReadiness.sample(2, false, true, false,
+                () -> true, () -> true, () -> false, () -> true).autonomousReady());
+        assertFalse(C4InputReadiness.sample(3, false, true, true,
+                () -> true, () -> true, () -> false, () -> false).autonomousReady());
+        assertTrue(C4InputReadiness.sample(4, false, true, true,
+                () -> true, () -> true, () -> false, () -> true).autonomousReady());
+        assertFalse(C4InputReadiness.sample(5, true, true, true,
+                () -> true, () -> true, () -> true, () -> true).autonomousReady());
     }
 
     @Test

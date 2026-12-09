@@ -4,7 +4,7 @@ Use the C4 Fabric JAR in an isolated Minecraft 26.3 single-player profile with F
 
 - `/mcaicore-c4 oak [radius]` starts the local mission. The initial radius is 1–16 and defaults to 8. A local start at radius 8 tries 12 and then 16 when no eligible candidates remain at the current radius. This includes continuing after a tree is harvested or excluded as unreachable, while the existing replan budget permits another target. Other initial radii are fixed. The radius is independent of the 16-log quota.
 - `/mcaicore-c4 oak llm [radius]` optionally waits for one MCP planner decision. The decision cannot extend the requested search radius. Local segment replans issue no model calls. Use `tools/Invoke-C4OakPlanner.ps1` with the existing authenticated loopback MCP Fabric 0.10.0 bridge and local llama.cpp.
-- `/mcaicore-c4 status` displays the current state. Read it through `mcaicore-c4-bridge status` via MCP while walking, since opening chat changes input readiness. Esc freezes active world timers.
+- `/mcaicore-c4 status` displays the current state. MCP can also read it remotely through `mcaicore-c4-bridge status`. The pause menu freezes active world timers.
 
 The cycle is SELECTING_TARGET → ROUTE → MINING → RETURNING_HOME → terminal. C4 scans loaded positions in the requested sphere relative to START, using at most 8192 block probes per tick. A connected oak component contains 3–64 candidate logs and has nearby leaves. The agent logs the anchor and fixed log positions before approach. It can exclude an unreachable component for 1200 active world ticks and select another from the captured scan. A vanilla mining action requires a reachable, still intact fixed log. C4 never starts Baritone MineProcess for target discovery or mining.
 
@@ -14,7 +14,9 @@ HOME is recorded at the exact START position and dimension. If the original cell
 
 ## Background execution and native sprinting
 
-In a dedicated profile, set `backgroundAutonomy=true` in `config/mcaicore.properties` and restart the client. Keep vanilla pause-on-lost-focus disabled. Background C4 requires a running, authenticated MCP Fabric command listener on loopback in an integrated world. The [bridge emergency-stop command](BRIDGE.md) works while Minecraft is unfocused. Refocus Minecraft to use local F8. A GUI screen or overlay continues to block autonomous input.
+Set `backgroundAutonomy=true` in `config/mcaicore.properties` and restart the client to opt into background C4. Keep vanilla pause-on-lost-focus disabled. Background C4 requires a running, authenticated MCP Fabric command listener on loopback in an integrated world. The [bridge emergency-stop command](BRIDGE.md) works while Minecraft is unfocused. Refocus Minecraft to use local F8.
+
+`openScreenAutonomy` defaults to `true` and works independently of `backgroundAutonomy`. With it enabled, C4 keeps running through the survival inventory, chat, and AI Core configuration screens based on `AiCoreConfigScreen`. Set `openScreenAutonomy=false` and restart to restore the previous screen behavior. Pausing screens and overlays continue to block C4. F8 stops the mission from an open screen. With the default F9 binding, F9 releases the hold from an allowed screen once F8 has been released.
 
 C4's native route uses Baritone's `allowSprint` preference. Baritone checks the route and food level before sprinting. C4 scopes out sprint ascents, sprint jumping and sprint swimming, and restores prior settings when it releases navigation.
 

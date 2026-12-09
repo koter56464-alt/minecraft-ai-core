@@ -25,6 +25,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Enemy;
@@ -47,6 +48,8 @@ public final class FabricWorldPort implements GuardPort {
     private final Minecraft client;
     private final IBaritone baritone;
     private final BaritonePauseProcess pause;
+    private final C4ExecutionSettings executionSettings;
+    final C3PhysicalInput.GuiPresses guiPresses = new C3PhysicalInput.GuiPresses();
     private GuardPlan plan = GuardPlan.SAFE;
     private boolean safetyRestored;
     private boolean returnRequested;
@@ -57,6 +60,7 @@ public final class FabricWorldPort implements GuardPort {
     private BlockPos guardRouteDestination;
     private static final int MAX_SEEK_AIR_ATTEMPTS = 3;
     private final C3PhysicalInput.FoodUseOverride foodUse = new C3PhysicalInput.FoodUseOverride();
+    private LocalPlayer guiFoodUser;
     private int eatTicks;
     private boolean eatTimedOut;
     private int lastFoodAtEatTimeout = -1;
@@ -76,9 +80,15 @@ public final class FabricWorldPort implements GuardPort {
     private Runnable onGuardReleased = () -> { };
 
     public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
+        this(client, baritone, pause, new C4ExecutionSettings(false, false));
+    }
+
+    FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause,
+                    C4ExecutionSettings executionSettings) {
         this.client = client;
         this.baritone = baritone;
         this.pause = pause;
+        this.executionSettings = executionSettings;
     }
 
     void onNativeNavLifecycle(Runnable preemptNativeNav, Runnable guardReleased) {
@@ -186,7 +196,7 @@ public final class FabricWorldPort implements GuardPort {
     /** Called once BEFORE GuardV1.readSafety(), never as part of the sensor. */
     public void onConnectedTick() {
         completeLocalReturnIfAtHome();
-        if (isPlayerDeadOrRespawned() || isGuiOpen() || isManualOverridePressed()) {
+        if (isPlayerDeadOrRespawned() || (isGuiOpen() && !isAutonomousScreen()) || isManualInputDown()) {
             releaseSwimUpOverride();
         }
         lastSeenPlayer = client.player;
@@ -551,7 +561,7 @@ public final class FabricWorldPort implements GuardPort {
                         curAir, submerged, moved, distDecreased,
                         guardRouteIssued, baritoneBusy,
                         vertical != null, breathable != null,
-                        isManualOverridePressed(), isGuiOpen(),
+                        isManualInputDown(), isGuiOpen() && !isAutonomousScreen(),
                         isPlayerDeadOrRespawned()));
 
                 // Strict ordering: release swim-up / cancel Baritone BEFORE switching mode.
@@ -838,6 +848,14 @@ public final class FabricWorldPort implements GuardPort {
             return;
         }
         inventory.setSelectedSlot(chosen);
+        if (isAutonomousScreen()) {
+            // Use the food in hand directly while vanilla's gameplay bindings are gated.
+            if (!client.player.isUsingItem() && client.gameMode != null) {
+                client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
+                if (client.player.isUsingItem()) guiFoodUser = client.player;
+            }
+            return;
+        }
         // Work-in-progress: server-side acceptance must be validated in game.
         foodUse.hold(client.options.keyUse::setDown);
     }
@@ -846,7 +864,13 @@ public final class FabricWorldPort implements GuardPort {
         eatTicks = 0;
         var use = client.options.keyUse;
         // Remove the Guard's contribution using the current physical binding.
-        foodUse.release(() -> isPhysicalKeyDown(use), use::setDown);
+        boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);
+        foodUse.release(() -> humanUse, use::setDown);
+        if (guiFoodUser != null && guiFoodUser == client.player && guiFoodUser.isUsingItem()
+                && !humanUse && client.gameMode != null) {
+            client.gameMode.releaseUsingItem(guiFoodUser);
+        }
+        guiFoodUser = null;
     }
 
     private void applySwimUpOverride(boolean active) {
@@ -868,6 +892,11 @@ public final class FabricWorldPort implements GuardPort {
         return client.gui != null && (client.gui.screen() != null || client.gui.overlay() != null);
     }
 
+    boolean isAutonomousScreen() {
+        return client.gui != null && client.gui.overlay() == null
+                && executionSettings.allowsOpenScreen(client.gui.screen());
+    }
+
     static boolean isManualInputActive(boolean windowActive, boolean guiOpen, boolean physicalInputDown) {
         return windowActive && !guiOpen && physicalInputDown;
     }
@@ -878,13 +907,13 @@ public final class FabricWorldPort implements GuardPort {
 
     /** Samples the current bindings directly so Guard and Baritone key overrides cannot trigger takeover. */
     boolean isManualInputDown() {
-        return isManualInputActive(isWindowActive(), isGuiOpen(), isManualOverridePressed());
+        return isWindowActive() && !isGuiOpen() && matchesManualBinding(this::isGameplayKeyDown);
     }
 
     /** Movement-only query retained for callers that sample movement separately from Attack and Use. */
     public boolean isManualMovementTakeover() {
         return isWindowActive() && !isGuiOpen() && client.options != null
-                && matchesMovementBinding(FabricWorldPort::isPhysicalKeyDown);
+                && matchesMovementBinding(this::isGameplayKeyDown);
     }
 
     /** Stage C1: Baritone is actually moving the player (path or task process). Query only. */
@@ -899,10 +928,6 @@ public final class FabricWorldPort implements GuardPort {
                 || !client.player.isAlive()
                 || client.player.isDeadOrDying()
                 || (lastSeenPlayer != null && lastSeenPlayer != client.player);
-    }
-
-    private boolean isManualOverridePressed() {
-        return isWindowActive() && matchesManualBinding(FabricWorldPort::isPhysicalKeyDown);
     }
 
     boolean matchesManualBinding(Predicate<KeyMapping> matches) {
@@ -921,7 +946,15 @@ public final class FabricWorldPort implements GuardPort {
 
     static boolean isPhysicalKeyDown(KeyMapping mapping) {
         if (mapping == null) return false;
+        return isPhysicalKeyDown(KeyMappingHelper.getBoundKeyOf(mapping));
+    }
+
+    private boolean isGameplayKeyDown(KeyMapping mapping) {
         var bound = KeyMappingHelper.getBoundKeyOf(mapping);
+        return !guiPresses.contains(bound) && isPhysicalKeyDown(bound);
+    }
+
+    private static boolean isPhysicalKeyDown(InputConstants.Key bound) {
         if (bound == null || bound.equals(InputConstants.UNKNOWN)) return false;
         return switch (bound.getType()) {
             case KEYBOARD -> InputConstants.isKeyDown(bound.getValue());
