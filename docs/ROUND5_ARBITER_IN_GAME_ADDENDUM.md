@@ -1,5 +1,7 @@
 # Round 5 arbiter: additional in-game gates (ALL NOT RUN)
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 Use only a disposable Minecraft 26.3 test world, Fabric Loader 0.20.1, Baritone v1.20.0. No Codex/MCP. Preserve full `latest.log`, especially any Mixin apply errors. Compilation success alone is not evidence of these runtime interactions.
 
 - [ ] **Build with Java 25**: actually compile `compileJava` + `compileClientJava`, `build`; attach full Gradle log. Verify `mcaicore.mixins.json` accepted and ALL three mixins applied. A mixin with `require=0` can silently miss its target, so absence of error alone is NOT proof.

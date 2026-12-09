@@ -1,5 +1,7 @@
 # Stage B Closure & GATE_C0 Baseline
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 ```text
 STAGE_B=ACCEPTED_WITH_KNOWN_RISK
 SB-RISK-02=UPSTREAM_SUSPECTED_ACCEPTED_RISK

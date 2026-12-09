@@ -1,5 +1,7 @@
 # Stage B — trusted server provenance contract (Round 5)
 
+> **Historical Record:** This document is preserved strictly as archived historical evidence. Qwen arbitration, legacy stage gates, and frozen-contract bans recorded here are **retired** and do not govern active development. See [`AGENTS.md`](../AGENTS.md) for active policies and [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current branch and verification status.
+
 **Status: Paper/remote bridge SPECIFIED but NOT IMPLEMENTED; integrated-server
 prototype WRITTEN but NOT COMPILED/TESTED IN MINECRAFT.** This is an
 integration specification for the existing `DropProvenanceLedger`,

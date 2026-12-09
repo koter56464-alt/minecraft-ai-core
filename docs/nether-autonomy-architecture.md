@@ -1,5 +1,7 @@
 # Nether autonomy architecture
 
+> **Status:** **Planned** (architecture proposal; not yet implemented or runtime-verified).
+
 The proposed first milestone is an out-and-back walk inside an already loaded Nether shelter. A player chooses the destination and authorizes one trip. Resource collection and portal transit have separate acceptance milestones.
 
 ## Contracts to reuse
@@ -7,7 +9,7 @@ The proposed first milestone is an out-and-back walk inside an already loaded Ne
 | Existing component | Responsibility in the proposal |
 |---|---|
 | `CoreEngine` and `ControlManager` | Bind actions, planner replies and path results to the current session, task ID and control epoch. Validate authority again when applying a result. Terminal cleanup invalidates pending work. |
-| `SurvivalGuard`, `GuardPort` and `SurvivalGuard.Reading` | Preserve the control lock and existing tick order. The current reader reports health, burning, lava, air, hunger and tool condition. Collect additional Nether observations in an adapter before proposing changes to any frozen reading. Missing data denies admission. |
+| `SurvivalGuard`, `GuardPort` and `SurvivalGuard.Reading` | Preserve the control lock and existing tick order. The current reader reports health, burning, lava, air, hunger and tool condition (and hostile threats on the experimental autonomy branch). Collect additional Nether observations in an adapter and extend `SurvivalGuard.Reading` cleanly when needed. Missing data denies admission. |
 | `C4OakMission.Game`, `C4SegmentedRoute` and `C4HomeArrival` | Reuse the bounded leg and settlement policies. Oak's item ID, 16-log quota and tree classifier stay specific to oak. A walking survey records observations without claiming mining credit. |
 | `FabricWorldPort`, `NativeBaritoneNavigator`, `FabricBaritonePort` and `BaritoneSettingsScope` | Reuse loaded-cell queries, path validation, scoped settings and cancellation. The native leg tracks task, epoch, goal and leg ID. Verify dimension, arrival and route safety independently. |
 | `IntegratedServerProvenance` and `DropProvenanceLedger` | Future collection needs the server break, spawn, merge and pickup chain plus inventory reconciliation. Bind receipts to the originating token and scope consumption to the dimension. The untagged late-action case remains a release gate. |
@@ -30,7 +32,7 @@ Check HUMAN ownership before any response to a threat. Fire resistance and a shi
 
 Record a shelter only after the player has stood on safe ground. Store session, dimension key, position, support, cover and last verified return corridor. Keep mission HOME distinct from manual F7 HOME. Prefer the current shelter, then the most recent reachable anchor with verified cover. Revalidate floor, fluid, hostile sightlines, protection and reverse path at use time. Discard anchors on disconnect, life change, missing chunks or changed support. If no safe retreat exists, halt and alert.
 
-For the MVP use the bounded walking planner on surveyed cells. Native Baritone is an opt-in comparison using the custom goal process. Inspect both current and next path before movement. A valid goal or path event alone cannot establish entity safety, chunk residency, ownership or arrival. Keep breaking, placing, digging down, water-bucket falls, parkour, automatic portal entry and assumed lava walking disabled. Restore the exact settings acquired for the leg and clear owned input on cancellation, exceptions and lease expiry. [Pinned APIs](https://github.com/cabaletta/baritone/tree/v1.20.0/src/api/java/baritone/api) · [Pinned settings](https://github.com/cabaletta/baritone/blob/v1.20.0/src/api/java/baritone/api/Settings.java)
+Use pinned Baritone (`CustomGoalProcess`) via `NativeBaritoneNavigator` and `BaritoneSettingsScope` as the primary navigation engine on surveyed loaded cells. Inspect both current and next path before movement. A valid goal or path event alone cannot establish entity safety, chunk residency, ownership or arrival. Keep breaking, placing, digging down, water-bucket falls, parkour, automatic portal entry and assumed lava walking disabled. Restore the exact settings acquired for the leg and clear owned input on cancellation, exceptions and lease expiry. [Pinned APIs](https://github.com/cabaletta/baritone/tree/v1.20.0/src/api/java/baritone/api) · [Pinned settings](https://github.com/cabaletta/baritone/blob/v1.20.0/src/api/java/baritone/api/Settings.java)
 
 Compare HOME coordinates only after matching the dimension. Retain the two-block sphere and one-block vertical band, with ten consecutive active world ticks on safe ground, quiet navigation and no mining. Any fallback cell requires the same checks and an explicit record of the resulting anchor.
 
