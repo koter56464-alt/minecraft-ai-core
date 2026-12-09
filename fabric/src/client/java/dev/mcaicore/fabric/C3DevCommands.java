@@ -31,6 +31,7 @@ final class C3DevCommands {
     private final C3Diagnostics diagnostics = new C3Diagnostics();
     private Pending delayedStart;
     private Pending immediate;
+    private Runnable openGuiAction = () -> { };
 
     C3DevCommands(Supplier<StatusSnapshot> snapshots, Supplier<C3Diagnostics.Position> positions, Logger log) {
         this.snapshots = snapshots;
@@ -38,9 +39,21 @@ final class C3DevCommands {
         this.log = log;
     }
 
+    void setOpenGuiAction(Runnable openGuiAction) {
+        this.openGuiAction = openGuiAction != null ? openGuiAction : () -> { };
+    }
+
+    boolean hasPendingCommands() {
+        return immediate != null || delayedStart != null;
+    }
+
     void register() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
             var root = literal("mcaicore");
+            root.then(literal("gui").executes(ctx -> {
+                openGuiAction.run();
+                return 1;
+            }));
             for (Action action : Action.values()) {
                 root.then(literal(action.name().toLowerCase(java.util.Locale.ROOT))
                         .executes(ctx -> submit(action, "", ctx.getSource()))

@@ -3,5 +3,6 @@
   "key.mcaicore.set_home": "AI Core: Record safe home",
   "key.mcaicore.emergency_stop": "AI Core: EMERGENCY STOP",
   "key.mcaicore.clear_emergency": "AI Core: Clear emergency locally",
-  "key.mcaicore.return_home": "AI Core: Return home"
+  "key.mcaicore.return_home": "AI Core: Return home",
+  "key.mcaicore.open_gui": "AI Core: Open Control GUI"
 }

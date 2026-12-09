@@ -13,18 +13,24 @@ import dev.mcaicore.TaskOutcome;
 import dev.mcaicore.InventoryProvenanceGate;
 import dev.mcaicore.ProvenanceProofBatch;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.event.client.player.ClientPlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
@@ -34,6 +40,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,7 +67,18 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                                        boolean bridgeEstopAvailable, boolean paused,
                                        boolean guiBlocksAutonomy, boolean manualInput,
                                        boolean emergencyKeyDown, boolean missionOwnsTask) {
-        boolean executionWindowAllowed = C4InputReadiness.windowAllowsAutonomy(
+        return shouldRetainC4Break(keepingBreak, sameWorldAndPlayer, windowActive, true,
+                backgroundAutonomy, bridgeEstopAvailable, paused, guiBlocksAutonomy,
+                manualInput, emergencyKeyDown, missionOwnsTask);
+    }
+
+    static boolean shouldRetainC4Break(boolean keepingBreak, boolean sameWorldAndPlayer,
+                                       boolean windowActive, boolean autonomyEnabled,
+                                       boolean backgroundAutonomy, boolean bridgeEstopAvailable,
+                                       boolean paused, boolean guiBlocksAutonomy,
+                                       boolean manualInput, boolean emergencyKeyDown,
+                                       boolean missionOwnsTask) {
+        boolean executionWindowAllowed = autonomyEnabled && C4InputReadiness.windowAllowsAutonomy(
                 windowActive, backgroundAutonomy, bridgeEstopAvailable);
         return keepingBreak && sameWorldAndPlayer && executionWindowAllowed
                 && !paused && !guiBlocksAutonomy && !(windowActive && manualInput)
@@ -89,8 +107,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
     private InventoryProvenanceGate attribution;
     private ClientDropObserver observedDrops;
-    private KeyMapping startKey, homeKey, emergencyKey, clearEmergencyKey, returnHomeKey;
+    private KeyMapping startKey, homeKey, emergencyKey, clearEmergencyKey, returnHomeKey, openGuiKey;
     private boolean fallbackF8Down;
+    private boolean pendingOpenGui;
     // Keep short presses through admission on the next client tick.
     private boolean stopPress, releasePress, manualPress;
     private final List<PendingPickup> pendingProofs = new ArrayList<>();
@@ -111,7 +130,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private long firstInputTick = -1;
     private long lastKeyEventTick = -1;
     private boolean previousInputReady;
-    private C4ExecutionSettings executionSettings;
+    private Path configDir;
+    private AiCoreConfig config = AiCoreConfig.defaults();
+    private AiCoreConfig.LoadResult configLoadResult;
+    private C4InputReadiness lastInputReadiness;
+    private AiCoreGuiController guiController;
+    private AiCoreHudOverlay hudOverlay;
     private boolean manualMovementWasDown;
     private CoreEngine.Status previousStatus;
     private long previousEpoch = -1;
@@ -134,7 +158,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         instance = this;
-        executionSettings = C4ExecutionSettings.load(FabricLoader.getInstance().getConfigDir(), LOG);
+        configDir = FabricLoader.getInstance().getConfigDir();
+        configLoadResult = AiCoreConfig.loadAndRecover(configDir, LOG);
+        config = configLoadResult.config();
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
         // Only the physical F8 emergency fallback bypasses normal key mappings
         // so an open inventory/screen cannot prevent a local safety stop.
@@ -143,6 +169,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         emergencyKey = bind("emergency_stop", InputConstants.KEY_F8);
         clearEmergencyKey = bind("clear_emergency", InputConstants.KEY_F9);
         returnHomeKey = bind("return_home", InputConstants.KEY_F10);
+        openGuiKey = bind("open_gui", InputConstants.KEY_K);
+        guiController = new ClientGuiController();
+        hudOverlay = new AiCoreHudOverlay(guiController);
+        HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT,
+                Identifier.fromNamespaceAndPath("mcaicore", "status_hud"),
+                hudOverlay::extractRenderState);
+        commands.setOpenGuiAction(() -> pendingOpenGui = true);
+        c4Commands.configureGuiHooks(() -> config.autonomyEnabled(), () -> pendingOpenGui = true);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             joining = true;
             disconnecting = false;
@@ -242,7 +276,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             stopFromClient("LOCAL_F8");
             return false;
         }
-        boolean guiF9 = client.isWindowActive() && world.isAutonomousScreen()
+        boolean guiF9 = client.isWindowActive()
+                && (world.isAutonomousScreen() || (client.gui != null && client.gui.overlay() == null
+                && client.gui.screen() instanceof AiCoreConfigScreen))
                 && key.getType() == InputConstants.Type.KEYBOARD && key.getValue() == InputConstants.KEY_F9;
         if ((gameplay || guiF9) && clearEmergencyKey.matches(key)
                 && !fallbackF8Down && !emergencyKey.isDown() && !emergencyHeld(client)) {
@@ -290,12 +326,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 }
             });
         }
-        world = new FabricWorldPort(client, baritone, pauseProcess, executionSettings);
+        world = new FabricWorldPort(client, baritone, pauseProcess, () -> config);
         navigation = new FabricBaritonePort(client, baritone);
+        navigation.applyUserSprintSettings(config.baritoneSprintSettings());
         engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client),
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
-        guard = new SurvivalGuard(control, world, world::readSurvival);
+        guard = new SurvivalGuard(control, world, world::readSurvival, () -> config.survivalPolicy());
         var c4Game = new C4FabricExecution(client, baritone, navigation, world, () -> onTaskAccepted(client),
                 engine::currentToken, LOG);
         world.onNativeNavLifecycle(() -> {
@@ -317,7 +354,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 c4Game.keepingBreak(),
                 client.level == lastLevel && client.player == receiptPlayer,
                 client.isWindowActive(),
-                executionSettings.backgroundAutonomy(),
+                config.autonomyEnabled(),
+                config.backgroundAutonomy(),
                 c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null),
                 client.isPaused(),
                 world.isGuiOpen() && !world.isAutonomousScreen(),
@@ -407,7 +445,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             commands.reset();
         }
         world.resetAfterLifeChange(dimensionChanged, guardOwnedControl);
-        guard = new SurvivalGuard(control, world, world::readSurvival);
+        guard = new SurvivalGuard(control, world, world::readSurvival, () -> config.survivalPolicy());
         observedDrops = new ClientDropObserver();
         pendingConsumptions.clear();
         IntegratedServerProvenance.resetSession();
@@ -526,6 +564,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         boolean setHomePressed = consumeAll(homeKey) && gameplay;
         boolean returnPressed = consumeAll(returnHomeKey) && gameplay;
         boolean startPressed = consumeAll(startKey) && gameplay;
+        boolean openGuiPressed = (consumeAll(openGuiKey) && gameplay) || pendingOpenGui;
+        pendingOpenGui = false;
         boolean manualMovementDown = manualPress || world.isManualInputDown();
         stopPress = releasePress = manualPress = false;
         fallbackF8Down = InputConstants.isKeyDown(InputConstants.KEY_F8);
@@ -534,8 +574,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         manualMovementWasDown = manualMovementDown;
         boolean bridgeEstopAvailable = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
         var input = C4InputReadiness.sample(clientTicks, client.isWindowActive(),
-                executionSettings.backgroundAutonomy(), bridgeEstopAvailable, () -> client.gui != null,
-                () -> client.gui.screen() != null, () -> client.gui.overlay() != null, world::isAutonomousScreen);
+                config.autonomyEnabled(), config.backgroundAutonomy(), bridgeEstopAvailable,
+                () -> client.gui != null, () -> client.gui.screen() != null,
+                () -> client.gui.overlay() != null, world::isAutonomousScreen);
+        lastInputReadiness = input;
         boolean inputReady = input.autonomousReady();
         boolean paused = client.isPaused();
         boolean alive = client.player.isAlive() && !client.player.isDeadOrDying();
@@ -601,13 +643,20 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             return;
         }
         if (startPressed) {
-            if (!stopPressed && !bridgeStopApplied && !clearPressed) {
+            if (!config.autonomyEnabled()) {
+                commands.suppressedHotkey(engine.statusSnapshot(), "AUTONOMY_DISABLED");
+                sendClientChat(client, "MCAICORE autonomy is disabled in AI Core settings.");
+            } else if (!stopPressed && !bridgeStopApplied && !clearPressed) {
                 commands.hotkey(engine, () -> onTaskAccepted(client));
             } else {
                 commands.suppressedHotkey(engine.statusSnapshot(),
                         stopPressed ? "LOCAL_F8_PRIORITY"
                                 : bridgeStopApplied ? "BRIDGE_ESTOP_PRIORITY" : "LOCAL_F9_PRIORITY");
             }
+        }
+        if (openGuiPressed && !stopPressed && !bridgeStopApplied
+                && client.gui != null && !(client.gui.screen() instanceof AiCoreGuiScreen)) {
+            client.gui.setScreen(new AiCoreGuiScreen(guiController, openGuiKey));
         }
         commands.tick(engine, () -> onTaskAccepted(client));
         updateProvenance(client);
@@ -898,5 +947,264 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (stack.isEmpty()) return 0;
         String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
         return itemId.equals(id) ? stack.getCount() : 0;
+    }
+
+    AiCoreGuiController guiController() {
+        return guiController;
+    }
+
+    AiCoreConfig currentConfig() {
+        return config;
+    }
+
+    void openGui() {
+        Minecraft client = Minecraft.getInstance();
+        if (client != null && client.gui != null && guiController != null) {
+            client.gui.setScreen(new AiCoreGuiScreen(guiController, openGuiKey));
+        }
+    }
+
+    private boolean cancelActiveMissionLocked(String reason) {
+        boolean cancelled = false;
+        if (c4Commands.cancelSequenceForGui(reason)) {
+            cancelled = true;
+        }
+        var snap = engine.statusSnapshot();
+        if (snap.activeTaskId() != null) {
+            var res = engine.stopExternalTask(snap.sessionId(), snap.controlEpoch(),
+                    UUID.randomUUID().toString(), snap.activeTaskId(), reason);
+            if (res.accepted()) cancelled = true;
+        }
+        if ((oakMission != null && oakMission.active()) || c4Commands.hasPendingStart()) {
+            c4Commands.invalidate(oakMission, reason);
+            cancelled = true;
+        }
+        if (commands.hasPendingCommands()) {
+            commands.invalidatePending(engine.statusSnapshot().controlEpoch(), reason);
+            cancelled = true;
+        }
+        c4Commands.observeSequence();
+        return cancelled;
+    }
+
+    private final class ClientGuiController implements AiCoreGuiController {
+        @Override
+        public AiCoreConfig config() {
+            return config;
+        }
+
+        @Override
+        public AiCoreConfig.LoadResult configLoadResult() {
+            return configLoadResult;
+        }
+
+        @Override
+        public LiveSnapshot snapshot() {
+            Minecraft client = Minecraft.getInstance();
+            if (client == null || client.player == null || client.level == null
+                    || control == null || engine == null || world == null || navigation == null) {
+                return new LiveSnapshot(
+                        false, dev.mcaicore.ControlOwner.NONE, ControlManager.HumanHold.NONE, 0L,
+                        CoreEngine.Status.IDLE, CoreEngine.GuardMode.NONE, GuardPlan.Action.NONE, "NONE",
+                        false, false, false, client != null && client.isWindowActive(),
+                        false, false, false, false, false, capability.name(), false,
+                        false, false, false, config.baritoneAllowSprint(), "NONE",
+                        null, null, 0, 0, dev.mcaicore.C4OakMission.Phase.IDLE, null,
+                        false, null, 0, 0L, false, null, null, c4Commands.lastStartRejection(),
+                        null, false, false, false, List.of(), false, false, false);
+            }
+            return control.tick(() -> {
+                var baritoneStatus = navigation.status(world.isGuardRouteIssued());
+                var snap = engine.statusSnapshot(baritoneStatus);
+                var report = engine.report();
+                var guardPlan = world.currentGuardPlan();
+                var c4State = oakMission != null ? oakMission.state() : c4Commands.latestMissionState();
+                var seqState = c4Commands.latestSequenceState();
+                boolean seqActive = c4Commands.sequenceReserved();
+                var homePos = world.recordedHome();
+                boolean homeVerified = world.hasVerifiedHome();
+                boolean atHome = world.isAtVerifiedHomeNow();
+                boolean emergencyHold = snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP;
+                boolean estopKeyDown = emergencyHeld(client);
+                boolean canRelease = !estopKeyDown && (snap.hold() != ControlManager.HumanHold.NONE
+                        || snap.status() == CoreEngine.Status.AWAITING_EXPLICIT_COMMAND
+                        || snap.status() == CoreEngine.Status.BLOCKED);
+                boolean cancellable = seqActive || snap.activeTaskId() != null
+                        || (oakMission != null && oakMission.active())
+                        || c4Commands.hasPendingStart() || commands.hasPendingCommands();
+                int progressConfirmed = c4State != null && oakMission != null && oakMission.owns(snap)
+                        ? report.confirmedTargetCount()
+                        : snap.activeTaskId() != null
+                                ? (snap.minedCount() != null ? snap.minedCount() : report.confirmedTargetCount())
+                                : c4State != null ? c4State.confirmed() : 0;
+                int progressTarget = snap.targetCount() != null
+                        ? snap.targetCount()
+                        : (c4State != null && c4State.phase() != dev.mcaicore.C4OakMission.Phase.IDLE
+                                ? dev.mcaicore.C4OakMission.REQUIRED : 0);
+                var readiness = lastInputReadiness;
+                boolean bridgeAvail = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
+                return new LiveSnapshot(
+                        snap.inWorld(),
+                        snap.owner(),
+                        snap.hold(),
+                        snap.controlEpoch(),
+                        snap.status(),
+                        report.guardMode(),
+                        guardPlan.action(),
+                        guardPlan.reason(),
+                        guard != null && guard.isSeekAirLatchActive(),
+                        snap.threatPresent(),
+                        snap.paused(),
+                        client.isWindowActive(),
+                        snap.inputReady(),
+                        readiness != null && readiness.humanInputReady(),
+                        readiness != null && readiness.autonomousReady(),
+                        world.isAutonomousScreen(),
+                        bridgeAvail,
+                        capability.name(),
+                        estopKeyDown,
+                        baritoneStatus.goalActive(),
+                        baritoneStatus.pathing(),
+                        baritoneStatus.issued(),
+                        navigation.liveAllowSprint(),
+                        navigation.settingsScopeOwner().name(),
+                        snap.activeTaskId(),
+                        snap.targetBlockId(),
+                        progressConfirmed,
+                        progressTarget,
+                        c4State == null ? dev.mcaicore.C4OakMission.Phase.IDLE : c4State.phase(),
+                        c4State == null ? null : c4State.reason(),
+                        seqActive,
+                        seqState == null ? null : seqState.sequence(),
+                        seqState == null ? 0 : seqState.queued(),
+                        seqState == null ? 0L : seqState.sessionConfirmedTotal(),
+                        cancellable,
+                        snap.lastTaskOutcome() == null ? null : snap.lastTaskOutcome().name(),
+                        snap.lastTaskReason(),
+                        c4Commands.lastStartRejection(),
+                        homePos == null ? null : homePos.toShortString(),
+                        homeVerified,
+                        atHome,
+                        world.isReturnHomeRequested(),
+                        world.recentTrace(4),
+                        canRelease,
+                        !emergencyHold,
+                        !emergencyHold && homeVerified && !atHome);
+            });
+        }
+
+        @Override
+        public ActionResult updateConfig(UnaryOperator<AiCoreConfig> updater) {
+            Objects.requireNonNull(updater, "updater");
+            AiCoreConfig next = Objects.requireNonNull(updater.apply(config), "config");
+            boolean[] cancelledMission = new boolean[1];
+            if (control != null) {
+                control.runLocked(() -> {
+                    boolean wasAutonomy = config.autonomyEnabled();
+                    config = next;
+                    if (navigation != null) {
+                        navigation.applyUserSprintSettings(next.baritoneSprintSettings());
+                    }
+                    if (wasAutonomy && !next.autonomyEnabled()) {
+                        cancelledMission[0] = cancelActiveMissionLocked("AUTONOMY_DISABLED");
+                    }
+                });
+            } else {
+                config = next;
+            }
+            if (configDir != null) {
+                try {
+                    next.save(configDir, LOG);
+                } catch (IOException ex) {
+                    return ActionResult.rejected("Applied live, failed to save config: " + ex.getMessage());
+                }
+            }
+            LOG.info("MCAICORE config_updated autonomy={} bg={} screen={} sprint={} guard={} autoEat={} hud={}",
+                    next.autonomyEnabled(), next.backgroundAutonomy(), next.openScreenAutonomy(),
+                    next.baritoneAllowSprint(), next.survivalGuardEnabled(), next.autoEatEnabled(), next.hudEnabled());
+            return ActionResult.success(cancelledMission[0]
+                    ? "Autonomy disabled; active mission cancelled & settings saved"
+                    : "Settings applied & saved");
+        }
+
+        @Override
+        public ActionResult resetDefaults() {
+            return updateConfig(ignored -> AiCoreConfig.defaults());
+        }
+
+        @Override
+        public ActionResult setHome() {
+            if (control == null || world == null) return ActionResult.rejected("Not in world");
+            return control.tick(() -> {
+                if (control.hold() == ControlManager.HumanHold.EMERGENCY_STOP) {
+                    return ActionResult.rejected("Blocked during Emergency Stop (press F9)");
+                }
+                String[] rejected = new String[1];
+                if (world.setHomeFromLocalUser(reason -> rejected[0] = reason)) {
+                    var pos = world.recordedHome();
+                    LOG.info("MCAICORE local_home_recorded source=GUI pos={}", pos);
+                    return ActionResult.success("HOME saved at (" + (pos == null ? "?" : pos.toShortString()) + ")");
+                }
+                String reason = rejected[0] != null ? rejected[0] : "UNSAFE_HOME";
+                LOG.warn("MCAICORE local_home_rejected source=GUI reason={}", reason);
+                return ActionResult.rejected("HOME rejected: " + reason);
+            });
+        }
+
+        @Override
+        public ActionResult returnHome() {
+            if (control == null || world == null) return ActionResult.rejected("Not in world");
+            return control.tick(() -> {
+                if (control.hold() == ControlManager.HumanHold.EMERGENCY_STOP) {
+                    return ActionResult.rejected("Blocked during Emergency Stop (press F9)");
+                }
+                if (!world.hasVerifiedHome()) {
+                    return ActionResult.rejected("No verified HOME recorded");
+                }
+                if (world.isAtVerifiedHomeNow()) {
+                    return ActionResult.rejected("Already at verified HOME");
+                }
+                world.requestLocalReturnHome();
+                LOG.info("MCAICORE local_return_home_requested source=GUI");
+                return ActionResult.success("Return HOME requested");
+            });
+        }
+
+        @Override
+        public ActionResult cancelMission() {
+            if (control == null || engine == null) return ActionResult.rejected("Not in world");
+            return control.tick(() -> {
+                boolean cancelled = cancelActiveMissionLocked("GUI_MISSION_CANCEL");
+                if (cancelled) {
+                    LOG.info("MCAICORE mission_cancelled source=GUI controlEpoch={}", engine.statusSnapshot().controlEpoch());
+                    return ActionResult.success("Active mission cancelled");
+                }
+                return ActionResult.rejected("No active mission to cancel");
+            });
+        }
+
+        @Override
+        public ActionResult emergencyStop() {
+            if (control == null) return ActionResult.rejected("Not in world");
+            stopFromClient("GUI_EMERGENCY_STOP");
+            return ActionResult.success("EMERGENCY STOP latched (F9 to release)");
+        }
+
+        @Override
+        public ActionResult releaseControl() {
+            Minecraft client = Minecraft.getInstance();
+            if (control == null || client == null) return ActionResult.rejected("Not in world");
+            if (emergencyHeld(client)) {
+                return ActionResult.rejected("Release F8 key before clearing emergency hold");
+            }
+            return control.tick(() -> {
+                var transition = control.humanRelease("GUI_RELEASE");
+                logTransition(transition);
+                if (transition.kind() == ControlManager.TransitionKind.NOOP) {
+                    return ActionResult.rejected("No control hold or block to release");
+                }
+                return ActionResult.success("Control released (epoch " + transition.epochAfter() + ")");
+            });
+        }
     }
 }
