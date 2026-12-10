@@ -114,6 +114,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final Set<ChunkPos> exploredChunks = new HashSet<>();
     private final Set<BlockPos> rejectedHomeCells = new HashSet<>();
     private final Set<BlockPos> unreachableTables = new HashSet<>();
+    private final Set<BlockPos> travelledFloors = new HashSet<>();
+    private final Set<BlockPos> triedPlacementWaypoints = new HashSet<>();
     private final ArrayDeque<BlockPos> homeTrail = new ArrayDeque<>();
     private Point homeDestination;
     private boolean explorationLegActive;
@@ -229,6 +231,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override public void beginMission() {
         homeTrail.clear();
+        travelledFloors.clear();
         unreachableTables.clear();
         exploredChunks.clear();
         explorationAttempts = 0;
@@ -326,9 +329,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private void rememberTravel() {
         BlockPos cell = client.player.blockPosition();
+        if (!client.player.onGround() || !standable(toPoint(cell)) || protection.isProtectedForTravel(cell)) return;
+        travelledFloors.add(cell.below());
         BlockPos previous = homeTrail.peekLast();
-        if (client.player.onGround() && (previous == null || previous.distSqr(cell) >= 12 * 12)
-                && standable(toPoint(cell)) && !protection.isProtectedForTravel(cell)) {
+        if (previous == null || previous.distSqr(cell) >= 12 * 12) {
             if (homeTrail.size() >= 256) homeTrail.removeFirst();
             homeTrail.add(cell.immutable());
         }
@@ -447,6 +451,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.singleTargetRoutes = false;
         this.craftBegun = false;
         this.placeAttempts = 0;
+        this.triedPlacementWaypoints.clear();
         this.pickupWaitUntil = 0;
         log.info("MCAICORE autonomy_step_begin step={} initialCount={} radius={}",
                 step.summary(), stepInitialItemCount, radius);
@@ -488,6 +493,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             smelting.stop();
             targetBlock = null;
             dropOrigin = null;
+            gatherItem = null;
+            gatherSource = null;
             recentGatherBreaks.clear();
             observedGatherDrops.clear();
             pendingGatherPickups.clear();
@@ -593,7 +600,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         // 3. Validate current target block or discover nearest unprotected matching block.
         if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
-                || targetBlock.equals(client.player.blockPosition().below())
+                || travelledFloors.contains(targetBlock)
                 || protection.inspectHarvestTarget(targetBlock, configSupplier.get().protectStructures()).protectedCell())) {
             if (breaking && isLoaded(targetBlock) && client.level.getBlockState(targetBlock).isAir()
                     && isOre(step.gatherSource())) {
@@ -703,6 +710,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
                 if (excavationVisited.contains(landing) || !withinHorizontalRadius(landing, searchRadius + 8)
                         || (home != null && horizontalDistanceSq(landing, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE)
+                        || (isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
                         || world.validateHomeGround(landing, true) != null) continue;
                 var cells = new ArrayList<BlockPos>();
                 for (int y = Math.max(player.getY(), landing.getY()) + 1; y >= landing.getY(); y--) {
@@ -808,6 +816,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean excavationCellSafe(BlockPos pos) {
         if (!isLoaded(pos) || protection.isProtectedForTravel(pos)) return false;
         var block = client.level.getBlockState(pos);
+        if (!clear(toPoint(pos)) && travelledFloors.contains(pos)) return false;
         if (!clear(toPoint(pos)) && !(block.is(Blocks.STONE) || block.is(Blocks.DEEPSLATE)
                 || block.is(Blocks.ANDESITE) || block.is(Blocks.DIORITE) || block.is(Blocks.GRANITE)
                 || block.is(Blocks.DIRT) || block.is(Blocks.GRASS_BLOCK) || block.is(Blocks.TUFF))) return false;
@@ -843,6 +852,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private StepTickResult tickEnsureWorkstation(Block block, String itemId, long tick) {
+        if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
+            return StepTickResult.RUNNING;
+        }
         BlockPos existing = block == Blocks.CRAFTING_TABLE ? findNearbyCraftingTable() : furnacePos;
         if (pendingPlacement != null) {
             if (tick - placementSentTick < 4) return StepTickResult.RUNNING;
@@ -867,6 +879,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (client.player.containerMenu != client.player.inventoryMenu) return StepTickResult.RUNNING;
         BlockPos placePos = findSafePlacementCell();
         if (placePos == null) {
+            originAnchor = null;
+            BlockPos player = client.player.blockPosition();
+            for (BlockPos waypoint : homeTrail.reversed()) {
+                if (triedPlacementWaypoints.size() >= 4) break;
+                if (waypoint.distSqr(player) <= 4 || !triedPlacementWaypoints.add(waypoint)) continue;
+                if (startHomeLeg("GOAL_FIND_WORKSTATION_SITE", waypoint, tick)) return StepTickResult.RUNNING;
+            }
             return StepTickResult.failed("NO_SAFE_PLACEMENT_CELL:" + itemId);
         }
         if (++placeAttempts > 6) {
@@ -974,7 +993,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (dx == 0 && dz == 0) continue;
                     for (int dy = 0; dy >= -1; dy--) {
                         BlockPos cell = origin.offset(dx, dy, dz);
-                        if (excludedBlocks.contains(cell) || !isLoaded(cell) || !isLoaded(cell.below())) continue;
+                        if (excludedBlocks.contains(cell) || travelledFloors.contains(cell.below())
+                                || travelledFloors.contains(cell.below(2))
+                                || !isLoaded(cell) || !isLoaded(cell.below())) continue;
                         if (!client.level.getBlockState(cell).canBeReplaced()) continue;
                         BlockState floor = client.level.getBlockState(cell.below());
                         if (!floor.isFaceSturdy(client.level, cell.below(), Direction.UP)) continue;
@@ -1039,7 +1060,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean selectOrApproachOre(ItemRecipe.GatherSource source, long tick) {
         var player = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
-        oreCandidates.removeIf(pos -> excludedBlocks.contains(pos) || !isLoaded(pos)
+        oreCandidates.removeIf(pos -> excludedBlocks.contains(pos) || travelledFloors.contains(pos) || !isLoaded(pos)
                 || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
         oreCandidates.sort(Comparator.comparingDouble(player::distSqr));
         var goals = new java.util.LinkedHashSet<Point>();
@@ -1103,7 +1124,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 for (int dz = -r; dz <= r; dz++) {
                     if (dx * dx + dz * dz > r * r) continue;
                     BlockPos p = origin.offset(dx, dy, dz);
-                    if (p.equals(origin.below()) || excludedBlocks.contains(p) || !isLoaded(p)) continue;
+                    if (travelledFloors.contains(p) || excludedBlocks.contains(p) || !isLoaded(p)) continue;
                     if (!matchesGatherBlock(p, source)) continue;
                     if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
                     double d = p.distSqr(origin);
@@ -1323,7 +1344,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         @Override
         public boolean isProtected(BlockPos pos) {
-            return protection.isProtectedForTravel(pos);
+            return protection.isProtectedForTravel(pos)
+                    || (gatherSource != null && isOre(gatherSource) && !pos.equals(client.player.blockPosition())
+                        && matchesGatherBlock(pos.below(), gatherSource));
         }
 
         @Override public boolean requiresReversibleTravel() { return true; }
