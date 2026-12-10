@@ -187,7 +187,7 @@
   "gui.mcaicore.close": "Закрыть",
   "gui.mcaicore.mode_tip": "Переключить простой и расширенный режим панели",
   "gui.mcaicore.release": "Снять (F9)",
-  "gui.mcaicore.cancel": "Отмена задачи",
+  "gui.mcaicore.cancel": "Отменить",
   "gui.mcaicore.set_home": "Задать дом",
   "gui.mcaicore.return_home": "Домой",
   "gui.mcaicore.stop_tip": "Немедленно останавливает автономность и движения защиты, сохраняя блокировку управления",
