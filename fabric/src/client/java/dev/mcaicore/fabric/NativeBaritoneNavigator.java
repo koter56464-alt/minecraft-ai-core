@@ -530,7 +530,10 @@ final class NativeBaritoneNavigator {
             // Normalize BetterBlockPos (custom hashCode in Baritone) to standard BlockPos.
             BlockPos pos = new BlockPos(raw.getX(), raw.getY(), raw.getZ());
             if (!world.isChunkLoaded(pos)) return "PATH_CHUNK_UNLOADED";
-            if (!world.isWithinTravelBounds(pos)) return "PATH_OUTSIDE_TRAVEL_BOUNDS";
+            if (!world.isWithinTravelBounds(pos)) {
+                log.info("MCAICORE N2 path_outside_travel_bounds purpose={} pos={}", activeLeg.purpose(), pos);
+                return "PATH_OUTSIDE_TRAVEL_BOUNDS";
+            }
             if (world.isProtected(pos)) return "PATH_IN_PROTECTED_AREA";
         }
         return null;

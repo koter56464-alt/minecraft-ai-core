@@ -92,6 +92,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final List<GatherPickup> pendingGatherPickups = new ArrayList<>();
     private int pickedUp;
     private BlockPos tablePos;
+    private BlockPos verifiedTable;
+    private boolean returningToVerifiedTable;
     private BlockPos furnacePos;
     private CoreEngine.Token stationOwner;
     private BlockPos pendingPlacement;
@@ -240,6 +242,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         homeTrail.clear();
         travelledFloors.clear();
         unreachableTables.clear();
+        verifiedTable = null;
         exploredChunks.clear();
         explorationAttempts = 0;
     }
@@ -436,7 +439,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         var token = tokenSupplier.get();
         if (!Objects.equals(stationOwner, token)) {
             stationOwner = token;
-            tablePos = furnacePos = null;
+            furnacePos = null;
         }
         this.excludedBlocks.clear();
         this.targetBlock = null;
@@ -477,7 +480,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return switch (step.kind()) {
             case GATHER_BLOCK -> tickGather(step, tick);
             case CRAFT_2X2 -> tickCraft2x2(step, tick);
-            case ENSURE_CRAFTING_TABLE -> tickEnsureWorkstation(Blocks.CRAFTING_TABLE, RecipeCatalog.CRAFTING_TABLE, tick);
+            case ENSURE_CRAFTING_TABLE -> ensureCraftingTable(tick);
             case CRAFT_3X3 -> tickCraft3x3(step, tick);
             case ENSURE_FURNACE -> tickEnsureWorkstation(Blocks.FURNACE, RecipeCatalog.FURNACE, tick);
             case SMELT -> tickSmelt(step, tick);
@@ -502,6 +505,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         } finally {
             crafting.stop();
             smelting.stop();
+            tablePos = null;
+            returningToVerifiedTable = false;
             targetBlock = null;
             dropOrigin = null;
             gatherItem = null;
@@ -965,11 +970,49 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return crafting.tickCraft(tick);
     }
 
+    private StepTickResult ensureCraftingTable(long tick) {
+        if (pendingPlacement != null || (nativeNav.isActive()
+                && "GOAL_FIND_WORKSTATION_SITE".equals(nativeNav.activeLeg().purpose()))) {
+            return tickEnsureWorkstation(Blocks.CRAFTING_TABLE, RecipeCatalog.CRAFTING_TABLE, tick);
+        }
+        if (!isWorkstation(tablePos, Blocks.CRAFTING_TABLE)) {
+            if (nativeNav.isActive()) nativeNav.cancelSafe("CRAFTING_TABLE_GONE");
+            returningToVerifiedTable = false;
+            tablePos = findNearbyCraftingTable();
+            if (tablePos == null && isWorkstation(verifiedTable, Blocks.CRAFTING_TABLE)
+                    && !unreachableTables.contains(verifiedTable)) tablePos = verifiedTable;
+        }
+        if (tablePos == null) {
+            return tickEnsureWorkstation(Blocks.CRAFTING_TABLE, RecipeCatalog.CRAFTING_TABLE, tick);
+        }
+        if (!nativeNav.isActive() && liveHit(tablePos, 0.25) != null) {
+            verifiedTable = tablePos;
+            returningToVerifiedTable = false;
+            return StepTickResult.COMPLETED;
+        }
+        var approach = approachWorkstation(tablePos, tick);
+        if (approach.outcome() != UniversalGoalMission.StepOutcome.FAILED) return approach;
+
+        log.info("MCAICORE crafting_table_unreachable pos={} stepOrigin={} home={} homeScope={} reason={}",
+                tablePos, originAnchor, world.recordedHome(), returningToVerifiedTable, nativeNav.lastFailure());
+        // A return to a confirmed table may retrace beyond the current resource search area.
+        // Use the same HOME leash as other return legs, with all native path checks active.
+        if (!returningToVerifiedTable && tablePos.equals(verifiedTable) && world.recordedHome() != null
+                && "PATH_OUTSIDE_TRAVEL_BOUNDS".equals(nativeNav.lastFailure())) {
+            returningToVerifiedTable = true;
+            return StepTickResult.RUNNING;
+        }
+        returningToVerifiedTable = false;
+        unreachableTables.add(tablePos);
+        tablePos = null;
+        return StepTickResult.RUNNING;
+    }
+
     private StepTickResult tickEnsureWorkstation(Block block, String itemId, long tick) {
         if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
             return StepTickResult.RUNNING;
         }
-        BlockPos existing = block == Blocks.CRAFTING_TABLE ? findNearbyCraftingTable() : furnacePos;
+        BlockPos existing = block == Blocks.CRAFTING_TABLE ? null : furnacePos;
         if (pendingPlacement != null) {
             if (tick - placementSentTick < 4) return StepTickResult.RUNNING;
             if (isWorkstation(pendingPlacement, block)) existing = pendingPlacement;
@@ -1012,20 +1055,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private StepTickResult tickCraft3x3(PlanStep step, long tick) {
-        if (!isWorkstation(tablePos, Blocks.CRAFTING_TABLE) || unreachableTables.contains(tablePos)) {
-            tablePos = findNearbyCraftingTable();
-            if (tablePos == null) return StepTickResult.replan("CRAFTING_TABLE_NOT_FOUND");
-        }
         if (!craftBegun) {
+            var ready = ensureCraftingTable(tick);
+            if (ready.outcome() != UniversalGoalMission.StepOutcome.STEP_COMPLETED) return ready;
             var hit = liveHit(tablePos, 0.25);
-            if (nativeNav.isActive() || hit == null) {
-                StepTickResult approach = approachWorkstation(tablePos, tick);
-                if (approach.outcome() == UniversalGoalMission.StepOutcome.FAILED) {
-                    unreachableTables.add(tablePos);
-                    return StepTickResult.replan(approach.detail());
-                }
-                return approach;
-            }
+            if (hit == null) return StepTickResult.RUNNING;
             if (client.gui.screen() != null || client.player.containerMenu != client.player.inventoryMenu) {
                 return StepTickResult.RUNNING;
             }
@@ -1073,7 +1107,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (knowledge != null) {
             BlockPos known = knowledge.findNearestValidCraftingTable(dim, origin, TABLE_SCAN_RADIUS,
                     this::isLoaded, pos -> client.level.getBlockState(pos).is(Blocks.CRAFTING_TABLE));
-            if (known != null && !unreachableTables.contains(known)) return known;
+            if (known != null && !unreachableTables.contains(known) && liveHit(known, 0.25) != null) return known;
         }
         BlockPos best = null;
         double bestDist = Double.POSITIVE_INFINITY;
@@ -1083,6 +1117,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     BlockPos p = origin.offset(dx, dy, dz);
                     if (!isLoaded(p) || unreachableTables.contains(p)) continue;
                     if (client.level.getBlockState(p).is(Blocks.CRAFTING_TABLE)) {
+                        if (liveHit(p, 0.25) != null) return p.immutable();
                         double d = p.distSqr(origin);
                         if (d < bestDist) {
                             bestDist = d;
@@ -1452,7 +1487,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         public boolean isWithinTravelBounds(BlockPos pos) {
             BlockPos home = world.recordedHome();
             if (home != null && horizontalDistanceSq(pos, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE) return false;
-            if (originAnchor == null) return true;
+            if (originAnchor == null || returningToVerifiedTable) return true;
             return withinHorizontalRadius(pos, searchRadius + 8);
         }
 
