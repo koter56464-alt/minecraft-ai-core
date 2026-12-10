@@ -180,13 +180,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
                 } else {
                     Point dropCell = toPoint(drop.blockPosition());
-                    if (client.player.position().distanceToSqr(drop.position()) > 2.25) {
-                        List<Point> goals = standableNeighborsAround(dropCell, 2);
+                    if (client.player.position().distanceToSqr(drop.position()) > 1.44) {
+                        List<Point> goals = standable(dropCell)
+                                ? List.of(dropCell)
+                                : standableNeighborsAround(dropCell, 1);
                         if (!goals.isEmpty()) {
-                            nativeNav.startLeg("GOAL_PICKUP", goals,
-                                    p -> p.x() == dropCell.x() && p.z() == dropCell.z()
-                                            || goals.contains(p), tick, 40);
-                            return StepTickResult.RUNNING;
+                            Point playerCell = toPoint(client.player.blockPosition());
+                            boolean alreadyAtGoal = goals.contains(playerCell);
+                            if (!alreadyAtGoal) {
+                                nativeNav.startLeg("GOAL_PICKUP", goals,
+                                        p -> goals.contains(p), tick, 40);
+                                return StepTickResult.RUNNING;
+                            }
                         }
                     }
                 }
@@ -242,8 +247,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
 
-        // 5. Select appropriate tool (respecting required pickaxe tier) and mine.
+        // 5. Select appropriate tool (respecting required pickaxe tier), face block, and mine.
         selectToolFor(step.gatherSource());
+        lookAt(hit.getLocation());
         if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
             stopBreaking();
             excludedBlocks.add(targetBlock);
@@ -325,7 +331,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
                 return StepTickResult.RUNNING;
             }
-            List<Point> goals = standableNeighborsAround(toPoint(tablePos), 3);
+            List<Point> goals = standableNeighborsAround(toPoint(tablePos), 2).stream()
+                    .filter(c -> eyeAt(c).distanceToSqr(Vec3.atCenterOf(tablePos)) <= reach * reach)
+                    .toList();
             if (goals.isEmpty()) return StepTickResult.replan("NO_TABLE_APPROACH_CELL");
             if (!nativeNav.startLeg("GOAL_CRAFTING_TABLE", goals,
                     c -> eyeAt(c).distanceToSqr(Vec3.atCenterOf(tablePos)) <= reach * reach,
@@ -526,6 +534,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (eye.distanceToSqr(center) > reach * reach) return null;
         var hit = client.level.clip(new ClipContext(eye, center, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos) ? hit : null;
+    }
+
+    private void lookAt(Vec3 target) {
+        if (client.player == null || target == null) return;
+        Vec3 eye = client.player.getEyePosition();
+        double dx = target.x - eye.x;
+        double dy = target.y - eye.y;
+        double dz = target.z - eye.z;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        client.player.setYRot(yaw);
+        client.player.setXRot(Math.clamp(pitch, -90.0f, 90.0f));
     }
 
     private Vec3 eyeAt(Point feet) {

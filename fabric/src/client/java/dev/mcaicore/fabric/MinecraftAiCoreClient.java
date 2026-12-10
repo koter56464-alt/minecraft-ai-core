@@ -1051,7 +1051,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private static String resolveWorldKey(Minecraft client) {
         if (client == null) return "default";
         if (client.getSingleplayerServer() != null) {
-            return "sp_" + client.getSingleplayerServer().getWorldData().getLevelName();
+            var server = client.getSingleplayerServer();
+            String levelName = server.getWorldData().getLevelName();
+            long seed = server.overworld() != null ? server.overworld().getSeed() : 0L;
+            return "sp_" + levelName + "_" + Long.toHexString(seed);
         }
         if (client.getCurrentServer() != null && client.getCurrentServer().ip != null) {
             return "mp_" + client.getCurrentServer().ip;
@@ -1148,6 +1151,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             return "ERROR:No active world";
         }
         String[] parts = rawArgs == null || rawArgs.isBlank() ? new String[0] : rawArgs.strip().split("\\s+");
+        if (parts.length > 0 && parts[0].equalsIgnoreCase("clear")) {
+            worldKnowledge.clearProtectedZones();
+            return "protected zones cleared";
+        }
         if (parts.length > 0 && parts[0].equalsIgnoreCase("add")) {
             int radius = 12;
             if (parts.length >= 2) {

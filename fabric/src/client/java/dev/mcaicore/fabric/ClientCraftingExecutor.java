@@ -27,7 +27,8 @@ import org.slf4j.Logger;
  * inventory counts, and cleans up crafting grids cleanly on completion or interruption.
  */
 final class ClientCraftingExecutor {
-    private static final int STEP_TIMEOUT_TICKS = 160;
+    private static final int STEP_TIMEOUT_TICKS = 220;
+    private static final int CLICK_COOLDOWN_TICKS = 2;
 
     private enum CraftPhase {
         OPEN_TABLE,
@@ -53,6 +54,7 @@ final class ClientCraftingExecutor {
     private int sourceMenuSlot = -1;
     private int ticksInPhase;
     private long startTick;
+    private long lastClickTick = -100;
 
     ClientCraftingExecutor(Minecraft client, Logger log) {
         this.client = Objects.requireNonNull(client, "client");
@@ -69,6 +71,7 @@ final class ClientCraftingExecutor {
         this.sourceMenuSlot = -1;
         this.ticksInPhase = 0;
         this.startTick = tick;
+        this.lastClickTick = -100;
     }
 
     void stop() {
@@ -123,6 +126,7 @@ final class ClientCraftingExecutor {
                 }
                 if (ticksInPhase == 1 || ticksInPhase % 10 == 0) {
                     Vec3 hitPos = Vec3.atCenterOf(tablePos);
+                    lookAt(hitPos);
                     var hit = new BlockHitResult(hitPos, Direction.UP, tablePos, false);
                     client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
                 }
@@ -141,6 +145,9 @@ final class ClientCraftingExecutor {
         AbstractContainerMenu menu = activeRecipe.requiresCraftingTable()
                 ? client.player.containerMenu
                 : client.player.inventoryMenu;
+        if (tick - lastClickTick < CLICK_COOLDOWN_TICKS) {
+            return StepTickResult.RUNNING;
+        }
         int craftStart = activeRecipe.requiresCraftingTable() ? 1 : InventoryMenu.CRAFT_SLOT_START;
         int craftCount = activeRecipe.requiresCraftingTable() ? 9 : InventoryMenu.CRAFT_SLOT_COUNT;
         int invStart = activeRecipe.requiresCraftingTable() ? 10 : InventoryMenu.INV_SLOT_START;
@@ -152,7 +159,7 @@ final class ClientCraftingExecutor {
                 if (!menu.getCarried().isEmpty()) {
                     int free = findFreeStorageSlot(menu, invStart, invEnd);
                     if (free < 0) return StepTickResult.failed("INVENTORY_FULL_FOR_CRAFT");
-                    click(menu, free, 0, ContainerInput.PICKUP);
+                    click(menu, free, 0, ContainerInput.PICKUP, tick);
                     return StepTickResult.RUNNING;
                 }
                 phase = CraftPhase.CLEAR_GRID;
@@ -162,7 +169,7 @@ final class ClientCraftingExecutor {
             case CLEAR_GRID -> {
                 for (int i = 0; i < craftCount; i++) {
                     if (!menu.getSlot(craftStart + i).getItem().isEmpty()) {
-                        click(menu, craftStart + i, 0, ContainerInput.QUICK_MOVE);
+                        click(menu, craftStart + i, 0, ContainerInput.QUICK_MOVE, tick);
                         return StepTickResult.RUNNING;
                     }
                 }
@@ -176,18 +183,46 @@ final class ClientCraftingExecutor {
                     gridCursor++;
                 }
                 if (gridCursor >= craftCount) {
+                    if (!menu.getCarried().isEmpty()) {
+                        int returnSlot = (sourceMenuSlot >= 0 && menu.getSlot(sourceMenuSlot).getItem().isEmpty())
+                                ? sourceMenuSlot : findFreeStorageSlot(menu, invStart, invEnd);
+                        if (returnSlot < 0) return StepTickResult.failed("INVENTORY_FULL_FOR_CRAFT");
+                        click(menu, returnSlot, 0, ContainerInput.PICKUP, tick);
+                        sourceMenuSlot = -1;
+                        return StepTickResult.RUNNING;
+                    }
                     phase = CraftPhase.WAIT_RESULT;
                     ticksInPhase = 0;
                     return StepTickResult.RUNNING;
                 }
                 String neededItem = activeRecipe.slots().get(gridCursor);
+                if (!menu.getCarried().isEmpty()) {
+                    if (neededItem.equals(itemIdOf(menu.getCarried()))) {
+                        // Reuse carried stack across identical recipe slots without redundant drop/pickup packets.
+                        click(menu, craftStart + gridCursor, 1, ContainerInput.PICKUP, tick);
+                        gridCursor++;
+                        ticksInPhase = 0;
+                        return StepTickResult.RUNNING;
+                    }
+                    int returnSlot = (sourceMenuSlot >= 0 && menu.getSlot(sourceMenuSlot).getItem().isEmpty())
+                            ? sourceMenuSlot : findFreeStorageSlot(menu, invStart, invEnd);
+                    if (returnSlot < 0) return StepTickResult.failed("INVENTORY_FULL_FOR_CRAFT");
+                    click(menu, returnSlot, 0, ContainerInput.PICKUP, tick);
+                    sourceMenuSlot = -1;
+                    return StepTickResult.RUNNING;
+                }
                 int slot = findItemSlot(menu, invStart, invEnd, neededItem);
                 if (slot < 0) {
+                    log.warn("MCAICORE craft_replan reason=MISSING_INGREDIENT item={} cursor={} carried={} g1={} g2={} g3={} g4={} res={}",
+                            neededItem, gridCursor, menu.getCarried(),
+                            menu.getSlot(craftStart).getItem(), menu.getSlot(craftStart + 1).getItem(),
+                            menu.getSlot(craftStart + 2).getItem(), menu.getSlot(craftStart + 3).getItem(),
+                            menu.getSlot(resultSlot).getItem());
                     stop();
                     return StepTickResult.replan("MISSING_INGREDIENT:" + neededItem);
                 }
                 sourceMenuSlot = slot;
-                click(menu, slot, 0, ContainerInput.PICKUP);
+                click(menu, slot, 0, ContainerInput.PICKUP, tick);
                 phase = CraftPhase.PLACE_ONE_IN_GRID;
                 ticksInPhase = 0;
                 return StepTickResult.RUNNING;
@@ -198,19 +233,13 @@ final class ClientCraftingExecutor {
                     return StepTickResult.RUNNING;
                 }
                 // Right-click places exactly 1 item from carried stack into the target crafting slot.
-                click(menu, craftStart + gridCursor, 1, ContainerInput.PICKUP);
-                phase = CraftPhase.RETURN_REMAINDER;
+                click(menu, craftStart + gridCursor, 1, ContainerInput.PICKUP, tick);
+                gridCursor++;
+                phase = CraftPhase.PICK_INGREDIENT;
                 ticksInPhase = 0;
                 return StepTickResult.RUNNING;
             }
             case RETURN_REMAINDER -> {
-                if (!menu.getCarried().isEmpty()) {
-                    int returnSlot = sourceMenuSlot >= 0 ? sourceMenuSlot : findFreeStorageSlot(menu, invStart, invEnd);
-                    if (returnSlot < 0) return StepTickResult.failed("INVENTORY_FULL_FOR_CRAFT");
-                    click(menu, returnSlot, 0, ContainerInput.PICKUP);
-                }
-                sourceMenuSlot = -1;
-                gridCursor++;
                 phase = CraftPhase.PICK_INGREDIENT;
                 ticksInPhase = 0;
                 return StepTickResult.RUNNING;
@@ -222,7 +251,12 @@ final class ClientCraftingExecutor {
                     ticksInPhase = 0;
                     return StepTickResult.RUNNING;
                 }
-                if (ticksInPhase > 15) {
+                if (ticksInPhase > 20) {
+                    log.warn("MCAICORE craft_replan reason=CRAFT_RESULT_NOT_READY target={} carried={} g1={} g2={} g3={} g4={} res={}",
+                            activeRecipe.outputItem(), menu.getCarried(),
+                            menu.getSlot(craftStart).getItem(), menu.getSlot(craftStart + 1).getItem(),
+                            menu.getSlot(craftStart + 2).getItem(), menu.getSlot(craftStart + 3).getItem(),
+                            menu.getSlot(resultSlot).getItem());
                     stop();
                     return StepTickResult.replan("CRAFT_RESULT_NOT_READY");
                 }
@@ -231,7 +265,7 @@ final class ClientCraftingExecutor {
             case TAKE_RESULT -> {
                 ItemStack res = menu.getSlot(resultSlot).getItem();
                 if (!res.isEmpty()) {
-                    click(menu, resultSlot, 0, ContainerInput.QUICK_MOVE);
+                    click(menu, resultSlot, 0, ContainerInput.QUICK_MOVE, tick);
                     craftsRemaining--;
                 }
                 phase = CraftPhase.CLEANUP_AND_VERIFY;
@@ -242,16 +276,26 @@ final class ClientCraftingExecutor {
                 // Verify grid is empty before either starting the next craft or finishing.
                 for (int i = 0; i < craftCount; i++) {
                     if (!menu.getSlot(craftStart + i).getItem().isEmpty()) {
-                        click(menu, craftStart + i, 0, ContainerInput.QUICK_MOVE);
+                        click(menu, craftStart + i, 0, ContainerInput.QUICK_MOVE, tick);
                         return StepTickResult.RUNNING;
                     }
                 }
                 int observed = countItemInInventory(activeRecipe.outputItem());
-                if (craftsRemaining <= 0 || observed >= expectedMinOutput) {
+                if (observed >= expectedMinOutput) {
                     log.info("MCAICORE autonomy_craft_complete item={} observedCount={} expectedMin={}",
                             activeRecipe.outputItem(), observed, expectedMinOutput);
                     stop();
                     return StepTickResult.COMPLETED;
+                }
+                if (craftsRemaining <= 0) {
+                    if (ticksInPhase <= 10) {
+                        return StepTickResult.RUNNING;
+                    }
+                    log.warn("MCAICORE craft_replan reason=CRAFT_OUTPUT_UNCONFIRMED target={} observed={} expectedMin={} carried={} res={}",
+                            activeRecipe.outputItem(), observed, expectedMinOutput, menu.getCarried(),
+                            menu.getSlot(resultSlot).getItem());
+                    stop();
+                    return StepTickResult.replan("CRAFT_OUTPUT_UNCONFIRMED");
                 }
                 gridCursor = 0;
                 phase = CraftPhase.PICK_INGREDIENT;
@@ -297,9 +341,23 @@ final class ClientCraftingExecutor {
         if (slot < 0) return false;
         BlockPos floor = placePos.below();
         Vec3 hitVec = new Vec3(floor.getX() + 0.5, floor.getY() + 1.0, floor.getZ() + 0.5);
+        lookAt(hitVec);
         var hit = new BlockHitResult(hitVec, Direction.UP, floor, false);
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
         return client.level.getBlockState(placePos).is(Blocks.CRAFTING_TABLE);
+    }
+
+    private void lookAt(Vec3 target) {
+        if (client.player == null || target == null) return;
+        Vec3 eye = client.player.getEyePosition();
+        double dx = target.x - eye.x;
+        double dy = target.y - eye.y;
+        double dz = target.z - eye.z;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        client.player.setYRot(yaw);
+        client.player.setXRot(Math.clamp(pitch, -90.0f, 90.0f));
     }
 
     private int chooseNonEssentialHotbarSlot(int preferred) {
@@ -315,7 +373,8 @@ final class ClientCraftingExecutor {
         return clamped;
     }
 
-    private void click(AbstractContainerMenu menu, int slot, int button, ContainerInput input) {
+    private void click(AbstractContainerMenu menu, int slot, int button, ContainerInput input, long tick) {
+        lastClickTick = tick;
         client.gameMode.handleContainerInput(menu.containerId, slot, button, input, client.player);
     }
 

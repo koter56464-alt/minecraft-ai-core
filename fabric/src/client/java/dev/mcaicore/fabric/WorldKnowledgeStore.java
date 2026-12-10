@@ -167,6 +167,27 @@ public final class WorldKnowledgeStore {
         return new Summary(craftingTables.size(), furnaces.size(), storages.size(), protectedZones.size(), worldKey);
     }
 
+    public void clearAll() {
+        craftingTables.clear();
+        furnaces.clear();
+        storages.clear();
+        protectedZones.clear();
+        dirty = false;
+        if (filePath != null) {
+            try {
+                Files.deleteIfExists(filePath);
+            } catch (IOException ignored) { }
+        }
+    }
+
+    public void clearProtectedZones() {
+        if (!protectedZones.isEmpty()) {
+            protectedZones.clear();
+            dirty = true;
+            saveIfDirty();
+        }
+    }
+
     public void saveIfDirty() {
         if (!dirty || filePath == null) return;
         save();
