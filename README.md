@@ -1,85 +1,113 @@
 # Minecraft AI Core
 
-**KOTER56464** develops Minecraft AI Core, a client-side Fabric autonomy mod for Minecraft Java Edition **26.3** designed around deterministic safety, human control priority, Baritone navigation, and event-driven execution without per-tick LLM calls.
+<p align="left">
+  <img src="https://img.shields.io/badge/status-early%20development%20prototype-orange" alt="Status: Early Development Prototype" />
+  <img src="https://img.shields.io/badge/Minecraft-26.3-52a535" alt="Minecraft 26.3" />
+  <img src="https://img.shields.io/badge/Fabric-0.20.1-dbd0b4" alt="Fabric 0.20.1" />
+  <img src="https://img.shields.io/badge/Java-21%20%7C%2025-ed8b00" alt="Java 21 and 25" />
+  <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
+</p>
 
-Current development focuses on **adaptive mod integration**, **capability discovery**, **reusable skills**, **universal task planning**, and **event-driven autonomy with minimal LLM consumption**.
+> [!WARNING]
+> **EARLY DEVELOPMENT PROTOTYPE**
+>
+> Minecraft AI Core is an **experimental, actively developed prototype**. Many capabilities are incomplete, exist only on local development branches, or have not yet been tested on live multiplayer servers or with physical human-in-the-loop acceptance runs. **It is not yet intended for reliable everyday gameplay.** Always test in disposable worlds first and keep `F8` (emergency stop) in mind.
 
-- [Engineering Mandate & Agent Policy](AGENTS.md)
-- [Architecture & Roadmap](docs/ARCHITECTURE.md)
-- [Acceptance & Branch Status](docs/ACCEPTANCE_STATUS.md)
-- [Known Issues & Open Risks](KNOWN_ISSUES.md)
-- [Local MCP Sequence Bridge](docs/BRIDGE.md)
-- [Third-Party Notices](THIRD_PARTY.md)
+**Minecraft AI Core** is a client-side Fabric mod for **Minecraft Java Edition 26.3** that builds a deterministic, safety-first autonomy foundation for controlling a real Minecraft player. Instead of driving every tick with slow or unreliable LLM calls, it separates **hard-enforced player safety and deterministic execution** from **optional, event-driven high-level planning**.
 
-## Capability Status Summary
+---
 
-Status reflects the actual local repository branches and verified artifacts as of **2026-12-10**. Pending physical acceptance is explicitly tracked and never counted as complete.
+## Why This Architecture Is Interesting
 
-| Capability | Status | Branch / Scope | Notes |
+Most Minecraft bot prototypes either wrap a brittle scripting loop around an LLM or depend on server-side cheats and privileged APIs. Minecraft AI Core takes a different approach:
+
+- **Human Priority First (`HUMAN > GUARD > AGENT > BARITONE`):** Any manual movement, Attack, Use, Sneak, or Baritone stop command immediately revokes autonomous control. Physical `F8` is an unconditional emergency stop (even while screens are open), and `F9` explicitly releases the hold without auto-resuming cancelled work.
+- **Deterministic Survival Without LLM Latency:** `SurvivalGuard` runs directly on client ticks to escape lava/fire, surface when drowning, retreat at low health, eat safe food, protect critically damaged tools, and return `HOME` — with zero dependency on any LLM or network connection.
+- **Real Client-Side Execution:** Navigation is delegated to pinned **Baritone** (`CustomGoalProcess` / `MineProcess`) under scoped safety settings. Newer autonomous capabilities (crafting, structure protection, world knowledge, inventory swaps) are designed around vanilla client packets and loaded-chunk inspection so they can work on standard servers, including Paper, without privileged server APIs.
+- **Event-Driven Autonomy, Minimal LLM Usage:** Routine navigation, resource dependency planning, crafting, and hazard response execute deterministically in Java. Optional local LLM integration (via an authenticated loopback MCP bridge) is reserved for high-level planning decisions — never per-tick control.
+
+```mermaid
+flowchart TB
+    Human["Human Player (WASD / Attack / Use / F8 / F9)"] -->|Highest Priority| Control["Control Authority & Monotonic Epoch"]
+    Control --> Guard["SurvivalGuard (Tick-Driven Safety, No LLM)"]
+    Control --> Planner["Task Planner & Autonomous Skills"]
+    LLM["Optional Event-Driven LLM (MCP Loopback Bridge)"] -.->|Bounded Decisions Only| Planner
+    Guard --> Nav["Baritone Navigation (Scoped Settings)"]
+    Planner --> Nav
+    Planner --> Client["Vanilla Client Actions (Break / Craft / Swap)"]
+    World["Loaded Client World & WorldKnowledgeStore"] --> Guard
+    World --> Planner
+```
+
+---
+
+## Current Status & Capabilities
+
+The table below reflects the **actual verified repository state** as of December 2026. Published features, verified local development branches, experimental functionality, and future plans are strictly separated.
+
+| Area | Status | Where | What Actually Works Today |
 | --- | --- | --- | --- |
-| ControlManager (`HUMAN > GUARD > AGENT > BARITONE`), monotonic `controlEpoch`, F8/F9 | **Implemented & Automated-Verified** | `main`, `fix/c4-survival-regressions` | Simulated GameTests pass; physical keyboard/mouse & OS focus acceptance remains pending. |
-| Tick-driven `SurvivalGuard` (lava/fire, drowning, low health, hunger, tool durability, Return HOME) | **Implemented & Automated-Verified** | `main`, `fix/c4-survival-regressions` | Fully independent of LLM/network. |
-| Baritone-backed C3 mining & C4 oak mission (`NativeBaritoneNavigator`, scoped sprint, HOME settlement, sequential MCP bridge) | **Implemented & Automated-Verified** | `fix/c4-survival-regressions` (`9659bb0`) | Includes open-screen autonomy, authenticated background autonomy, and integrated-server provenance reconciliation. |
-| Clean client shutdown & disconnect Baritone cache save | **Implemented & Automated-Verified** | `fix/c4-survival-regressions` (`9659bb0`) | Verified with pinned Baritone `1.20.0-3-g5bb372ef`; large-cache save latency unmeasured. |
-| Native In-Game GUI (Simple/Advanced), live HUD overlay, validated `AiCoreConfig` with migration/recovery | **Verified (Pending Physical Acceptance & Merge)** | `feat/gui-neon` (`bb39dfe`) | Accepted with conditions (`ACCEPTED_WITH_CONDITIONS`); installed in local Modrinth profile for owner physical check. |
-| Universal Goal planner (`ResourceDependencyPlanner`, `UniversalGoalMission`), Paper-safe 2×2/3×3 crafting, client-side village/structure protection, `WorldKnowledgeStore`, smart food swap, hostile-threat retreat | **Experimental (Automated-Verified, Pending Merge)** | `feat/autonomous-capabilities` (`d489197`) | Clean build, 115 unit tests, and 10/10 live Client GameTests passed; pending live Paper run, physical check & merge approval. |
-| Adaptive mod integration, runtime capability discovery, reusable skill library, smelting/storage skills | **Planned** | Roadmap | See [Architecture & Roadmap](docs/ARCHITECTURE.md). |
-| Dedicated Paper server live runtime verification & autonomous Nether missions | **Planned / Unverified** | Roadmap | Paper-safe client contracts are designed into new code; live multiplayer & Nether runs not yet executed. |
-| Physical human-in-the-loop input & OS focus/Alt-Tab acceptance | **Blocked (Pending Owner Physical Run)** | Release gate | Cannot be satisfied by simulated GameTests alone. |
+| **Human Priority & Safety Control** | **Published** *(physical checks open)* | `main`, `fix/c4-survival-regressions` | Exclusive ownership (`HUMAN > GUARD > AGENT > BARITONE`), monotonic control epochs, `F8` emergency stop, `F9` explicit release, and automated takeover/shield GameTests. Physical-device & OS focus acceptance remain open. |
+| **SurvivalGuard** | **Published** | `main`, `fix/c4-survival-regressions` | Tick-level lava/fire escape, drowning air-seek, low-health retreat, auto-eat, critical tool protection, and Return `HOME`. Life-critical responses remain active independently of optional toggles. |
+| **Baritone Navigation & Bounded Gathering** | **Published** | `main`, `fix/c4-survival-regressions` | Scoped Baritone pathing (`CustomGoalProcess` & `MineProcess`), bounded oak harvesting with `HOME` return, drop provenance reconciliation in single-player, open-screen autonomy, authenticated background autonomy, and clean disconnect cache save. |
+| **Native In-Game GUI, HUD & Validated Config** | **Verified Local Dev** *(pending physical acceptance & merge)* | `feat/gui-neon` | Non-pausing native GUI (`K` / `/mcaicore gui`) with Simple & Advanced modes, live HUD overlay, safe mid-mission Baritone sprint & Guard tuning, independent background/open-screen toggles, and versioned `mcaicore.properties` migration/recovery. |
+| **Universal Goal Planning, Crafting, Protection & World Knowledge** | **Experimental (Automated-Verified Local Dev)** | `feat/autonomous-capabilities` | Recursive dependency planner (e.g., empty inventory → `stone_pickaxe`), Paper-safe paced 2×2 & 3×3 vanilla crafting, client-side village/structure/beehive protection, persistent per-world `WorldKnowledgeStore`, smart food main-inventory swap, and hostile-threat retreat. Passes 115 unit tests and 10/10 live Client GameTests; live Paper multiplayer testing is still pending. |
+| **Reusable Skill Library (Smelting, Storage, Tools)** | **Planned** | Roadmap | Modular composable skills for furnace smelting, chest indexing/offloading, and expanded survival progression. |
+| **Adaptive Mod Integration & Capability Discovery** | **Planned** | Roadmap | Runtime discovery of installed mods, server/client environment capabilities, and optional bridges so skills adapt dynamically without hardcoded single-profile assumptions. |
+| **Nether & Multi-Dimension Autonomy** | **Planned** | [`docs/nether-autonomy-architecture.md`](docs/nether-autonomy-architecture.md) | Architecture designed for sheltered Nether routing, lava/ghast/piglin admission checks, and paired-portal handoffs; not yet implemented. |
 
-## Build and Install
+---
 
-Target environment:
-- **Minecraft Java Edition**: `26.3`
-- **Fabric Loader**: `0.20.1`
-- **Fabric API**: `0.166.2+26.3`
-- **Baritone API Fabric**: `1.20.0-3-g5bb372ef` (pinned commit `5bb372eff0cf0da68f7c29f3917ed8d4828e5288`)
-- **MCP Fabric (optional)**: `0.10.0+26.3`
-- **Toolchains**: JDK 21 (domain build), JDK 25 (Fabric build), Gradle `9.8.1`, Fabric Loom `1.19.x` (resolved `1.19.7`)
+## Quick Start
 
-1. Install JDK 21 and JDK 25. Point `JAVA_HOME` to JDK 21 for the root domain build and JDK 25 for the `fabric/` build.
-2. Place the pinned Fabric dependency JARs in `fabric/libs/` and verify their SHA-256 checksums. See [`fabric/libs/README.txt`](fabric/libs/README.txt).
-3. Run the builds from the repository root (on Windows PowerShell use `.\fabric\gradlew.bat`):
-   ```sh
-   ./fabric/gradlew -p . clean build
-   ./fabric/gradlew -p fabric clean build gametestClasses
-   ```
-4. To execute the live Minecraft 26.3 Fabric Client GameTest suite (JDK 25):
-   ```sh
-   ./fabric/gradlew -p fabric runClientGameTest
-   ```
-5. Install `fabric/build/libs/mcaicore-*.jar` (not `-sources.jar`) alongside Fabric API, pinned Baritone, and optional MCP Fabric into a Minecraft 26.3 Fabric 0.20.1 profile.
+### For Players (Installing & Trying the Prototype)
 
-## Controls & Commands
+> Requires **Minecraft Java Edition 26.3**, **Fabric Loader 0.20.1**, **Fabric API 0.166.2+26.3**, and the pinned **Baritone API Fabric `1.20.0-3-g5bb372ef`** build.
 
-### Baseline (`fix/c4-survival-regressions`)
+1. Create a dedicated Minecraft **26.3** Fabric **0.20.1** profile (for example, in Modrinth App) so your main worlds stay untouched.
+2. Place `mcaicore-*.jar` (not `-sources.jar`), Fabric API, and the pinned Baritone JAR into the profile's `mods/` folder. Optionally add **MCP Fabric `0.10.0+26.3`** if you want the loopback command/LLM bridge.
+3. Launch into a disposable single-player world, stand on safe ground, and use `F7` (set HOME), `F8` (emergency stop), `F9` (release hold), `F10` (return HOME), or `/mcaicore-c4 oak` to test.
 
-| Input / Command | Action |
-| --- | --- |
-| `F6` | Request a bounded C3 test mining task (`minecraft:stone`, count 1, radius 8) |
-| `F7` | Validate and record a safe manual HOME anchor |
-| `F8` | Unconditional emergency stop (halts autonomy & Guard, latches HUMAN hold; works even when screens are open) |
-| `F9` | Explicitly release a human hold or awaiting-command state (never auto-resumes cancelled work) |
-| `F10` | Request safe navigation back to the verified HOME anchor |
-| `/mcaicore-c4 oak [radius]` | Start a 16-log oak mission (`radius` 1–16; default 8 auto-expands to 12 and 16) |
-| `/mcaicore-c4 status` | Show current C4 mission state |
-| `/mcaicore-c4 oak llm [radius]` | Request one bounded planning decision via the optional local MCP Fabric bridge |
-| `/mcaicore status` | Show core engine, control ownership, epoch, and Baritone status |
+See the full player guide for controls, configuration, and troubleshooting: **[Install & Play Guide](docs/INSTALL_AND_PLAY.md)**.
 
-### Feature Branches (Pending Merge)
+### For Developers (Building & Testing from Source)
 
-| Input / Command | Branch | Action |
+> Requires **JDK 21** (core domain build) and **JDK 25** (Fabric 26.3 build). The Gradle wrapper selects **Gradle 9.8.1** and **Fabric Loom 1.19.x**.
+
+```sh
+# 1. Place pinned Fabric dependency JARs in fabric/libs/ (see fabric/libs/README.txt)
+
+# 2. Build and test the pure Java 21 domain module (JAVA_HOME = JDK 21)
+./fabric/gradlew -p . clean build
+
+# 3. Build the Fabric mod, run unit tests, and compile Client GameTests (JAVA_HOME = JDK 25)
+./fabric/gradlew -p fabric clean build gametestClasses
+
+# 4. Run the live Minecraft 26.3 Fabric Client GameTest suite (JAVA_HOME = JDK 25)
+./fabric/gradlew -p fabric runClientGameTest
+```
+
+On Windows PowerShell, use `.\fabric\gradlew.bat`. See **[Developer Guide](docs/DEVELOPMENT.md)** for full setup details, module layout, and testing workflows.
+
+---
+
+## Documentation Map
+
+| Document | Audience | Purpose |
 | --- | --- | --- |
-| `K` or `/mcaicore gui` | `feat/gui-neon` | Open the non-pausing native AI Core GUI (Simple & Advanced modes, HUD settings, live Guard/Baritone/Autonomy controls, diagnostics) |
-| `/mcaicore goal <item> [count] [radius]` | `feat/autonomous-capabilities` *(experimental)* | Plan and execute a multi-step autonomous item/tool goal (e.g., `stone_pickaxe`) |
-| `/mcaicore plan <item> [count]` | `feat/autonomous-capabilities` *(experimental)* | Preview the recursive dependency plan without starting execution |
-| `/mcaicore protect [add <radius> [label] \| clear]` | `feat/autonomous-capabilities` *(experimental)* | Inspect client-side structure protection or manage persistent user protected zones |
-| `/mcaicore knowledge` | `feat/autonomous-capabilities` *(experimental)* | Inspect persisted per-world workstation, storage, and protected-zone knowledge |
+| **[Install & Play Guide](docs/INSTALL_AND_PLAY.md)** | Players & Testers | Profile setup, dependencies, controls, GUI overview, configuration, and safety tips. |
+| **[Architecture & Roadmap](docs/ARCHITECTURE.md)** | Contributors & Curious Readers | System boundaries, control hierarchy, Baritone boundary, Paper-safe design, and long-term roadmap. |
+| **[Developer Guide](docs/DEVELOPMENT.md)** | Developers | Toolchains, Gradle builds, JUnit & live Client GameTests, and contribution workflow. |
+| **[Acceptance & Branch Status](docs/ACCEPTANCE_STATUS.md)** | Maintainers & Testers | Factual ledger of local branches, built JAR SHA-256 digests, automated test results, and open physical checks. |
+| **[Known Issues](KNOWN_ISSUES.md)** | Everyone | Active limitations, unverified environments, and open release risks. |
+| **[MCP Bridge Guide](docs/BRIDGE.md)** | Advanced Users | Optional loopback command mailbox and local LLM planning bridge. |
+| **[Nether Autonomy Design](docs/nether-autonomy-architecture.md)** | Developers | Planned architecture for hazard-aware Nether navigation and portal transitions. |
+| **[Engineering & Agent Policy](AGENTS.md)** | Human & AI Contributors | Active governance, reuse-first rules, safety invariants, and risk-based review triggers. |
+| **[Historical Archive](docs/archive/README.md)** | Reference Only | Preserved early development logs, runbooks, and retired stage records. |
 
-During gameplay, pressing movement, Attack, Use, or Sneak bindings immediately revokes autonomous control (`HUMAN_OVERRIDE`). Releasing `F8` and pressing `F9` clears the hold; starting a new task always requires an explicit request.
-
-For optional local LLM-assisted C4 planning, configure MCP Fabric on authenticated loopback and run `tools/Invoke-C4OakPlanner.ps1` with `-BridgeConfig`, `-LlamaCompletion`, and `-Model` pointing to local files outside Git. See [`docs/BRIDGE.md`](docs/BRIDGE.md).
+---
 
 ## License
 
-Original project code is © 2026 KOTER56464 under the [MIT License](LICENSE). See [THIRD_PARTY.md](THIRD_PARTY.md) for upstream dependency notices.
+Original project code is © 2026 KOTER56464 and licensed under the **[MIT License](LICENSE)**.  
+Third-party runtime dependencies (Minecraft, Fabric Loader/API, Baritone, optional MCP Fabric) remain under their respective licenses — see **[THIRD_PARTY.md](THIRD_PARTY.md)**.

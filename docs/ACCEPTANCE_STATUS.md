@@ -3,7 +3,7 @@
 **Snapshot Date:** 2026-12-10  
 **Source of Truth:** Verified local Git commits, build outputs, test reports, Fabric Client GameTest logs, and Modrinth profile artifacts.
 
-This ledger replaces legacy Stage B / J7 Qwen arbitration status tables for active development. Historical J6/J7 records remain preserved in [`docs/C3_J7_RELEASE_GATES.md`](C3_J7_RELEASE_GATES.md) and [`OVERNIGHT_REPORT.md`](../OVERNIGHT_REPORT.md).
+This ledger tracks current local branches, verified artifacts, automated test results, and open physical acceptance items. Historical early-prototype records are preserved in [`docs/archive/`](archive/README.md) (including [`docs/archive/C3_J7_RELEASE_GATES.md`](archive/C3_J7_RELEASE_GATES.md) and [`docs/archive/OVERNIGHT_REPORT.md`](archive/OVERNIGHT_REPORT.md)).
 
 ## 1. Local Branch & Artifact Matrix
 
