@@ -37,7 +37,7 @@ Minecraft AI Core controls a real client-side player, including on Paper multipl
 
 ### Phase 1 — Stabilize & Integrate Active Branches *(Near-Term)*
 1. Complete owner physical acceptance and merge decision for **`feat/gui-neon`** (`bb39dfe`).
-2. Complete full-suite regression verification and final checkpoint commit on **`feat/autonomous-capabilities`**, then prepare for review/merge.
+2. Complete live Paper validation, physical check, and merge decision for **`feat/autonomous-capabilities`** (`d489197`, 115 unit tests + 10/10 Client GameTests passing).
 3. Validate core client behavior against a live Paper 26.3 server (latency, container sync, anti-cheat pacing, client-only attribution mode without integrated-server mixins).
 
 ### Phase 2 — Reusable Skills & Composable Execution *(Next)*
