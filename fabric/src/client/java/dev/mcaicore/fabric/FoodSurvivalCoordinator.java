@@ -115,9 +115,19 @@ final class FoodSurvivalCoordinator {
         int score = port.cleanFoodScore();
         int target = targetReserve();
         if (phase == Phase.SUSPENDED) {
-            return "Food [SUSPENDED] " + score + "/" + target;
+            return HudText.text("food_suspended", score, target);
         }
-        return "Food [" + port.activityLabel() + "] " + port.targetLabel() + " " + score + "/" + target;
+        String activity = port.activityLabel();
+        String targetId = port.targetLabel();
+        String label = switch (targetId) {
+            case "food", "drops" -> HudText.text("food_target." + targetId);
+            default -> HudText.name(switch (activity) {
+                case "Hunting" -> "entity";
+                case "Harvesting" -> "block";
+                default -> "item";
+            }, targetId);
+        };
+        return HudText.text("food", HudText.state(activity), label, score, target);
     }
 
     boolean owns(StatusSnapshot snapshot) {

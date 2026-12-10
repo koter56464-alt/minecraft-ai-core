@@ -251,6 +251,10 @@ final class FoodSurvivalTest {
 
     @Test
     void hudSummaryReflectsFoodActivityTargetAndProgress() {
+        HudTestLanguage.withEnglish(this::assertFoodHudSummary);
+    }
+
+    private void assertFoodHudSummary() {
         var configRef = new AtomicReference<>(AiCoreConfig.defaults());
         var food = new AtomicInteger(8);
         var cleanScore = new AtomicInteger(0);
@@ -293,7 +297,7 @@ final class FoodSurvivalTest {
         }
         assertTrue(coordinator.active());
         cleanScore.set(2);
-        assertEquals("Food [Hunting] cow 2/16", coordinator.hudSummary());
+        assertEquals("Food [Hunting] Cow 2/16", coordinator.hudSummary());
         assertFalse(coordinator.hudSummary().contains("oak_log"));
 
         var snap = engine.statusSnapshot();

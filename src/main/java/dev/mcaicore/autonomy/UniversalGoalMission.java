@@ -133,10 +133,14 @@ public final class UniversalGoalMission {
             var inv = actuator.inventorySnapshot();
             if (inv != null) currentCount = inv.getOrDefault(targetItem, 0);
         }
-        String stepSummary = (active() && stepIndex >= 0 && stepIndex < steps.size())
-                ? steps.get(stepIndex).summary() : null;
+        PlanStep step = currentStep();
+        String stepSummary = step == null ? null : step.summary();
         return new State(phase, targetItem, targetCount, currentCount,
                 Math.min(stepIndex + (active() ? 1 : 0), steps.size()), steps.size(), stepSummary, reason);
+    }
+
+    public PlanStep currentStep() {
+        return active() && stepIndex >= 0 && stepIndex < steps.size() ? steps.get(stepIndex) : null;
     }
 
     public boolean start(String requestedSession, long requestedEpoch,

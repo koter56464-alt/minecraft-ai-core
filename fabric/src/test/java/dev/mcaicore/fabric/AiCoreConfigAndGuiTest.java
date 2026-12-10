@@ -439,6 +439,21 @@ final class AiCoreConfigAndGuiTest {
 
     @Test
     void hudLinesReflectCompactDetailedHoldAndMissionProgress() {
+        HudTestLanguage.withEnglish(this::assertHudLines);
+    }
+
+    @Test
+    void hudUsesSelectedLanguageForProgressAndWarnings() {
+        HudTestLanguage.withLanguage("ru_ru", () -> {
+            assertEquals("AI Core [ВКЛ]  Управление: Игрок",
+                    HudText.text("header", HudText.toggle(true), HudText.state(ControlOwner.HUMAN)));
+            assertEquals(" (Мало воздуха)", HudText.reasonSuffix("LOW_AIR"));
+            assertEquals("Еда [Охота] еда 2/16",
+                    HudText.text("food", HudText.state("Hunting"), HudText.text("food_target.food"), 2, 16));
+        });
+    }
+
+    private void assertHudLines() {
         var snap = new AiCoreGuiController.LiveSnapshot(
                 true, ControlOwner.AGENT, ControlManager.HumanHold.NONE, 7L,
                 CoreEngine.Status.RUNNING, CoreEngine.GuardMode.NONE, GuardPlan.Action.NONE, "NONE",

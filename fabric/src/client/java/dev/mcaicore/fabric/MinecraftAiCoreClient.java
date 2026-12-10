@@ -1355,14 +1355,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (st.phase() == UniversalGoalMission.Phase.IDLE) return null;
         if (universalGoal.active() || (snap.activeTaskId() == null && oakMission != null
                 && oakMission.state().phase() == dev.mcaicore.C4OakMission.Phase.IDLE)) {
-            String item = st.targetItem() == null ? "goal" : st.targetItem().replace("minecraft:", "");
-            if (universalGoal.active()) {
-                return "Goal " + item + " " + st.currentCount() + "/" + st.targetCount()
-                        + " [" + st.stepIndex() + "/" + st.totalSteps()
-                        + (st.currentStepSummary() != null ? " " + st.currentStepSummary() : "") + "]";
-            }
-            return "Goal " + item + " [" + st.phase() + "] " + st.currentCount() + "/" + st.targetCount()
-                    + (st.reason() != null ? " (" + st.reason() + ")" : "");
+            String item = HudText.name("item", st.targetItem());
+            String summary = HudText.text("goal", item, HudText.state(st.phase()),
+                    st.currentCount(), st.targetCount(), HudText.reasonSuffix(st.reason()));
+            var step = universalGoal.currentStep();
+            if (step == null) return summary;
+            String action = HudText.text("step." + step.kind().name().toLowerCase(java.util.Locale.ROOT),
+                    step.targetAmount(), HudText.name("item", step.outputItem()));
+            return HudText.text("goal_step", summary, st.stepIndex(), st.totalSteps(), action);
         }
         return null;
     }

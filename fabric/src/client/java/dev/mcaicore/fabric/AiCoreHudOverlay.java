@@ -10,6 +10,8 @@ import java.util.Objects;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
@@ -46,18 +48,35 @@ final class AiCoreHudOverlay {
         if (!config.hudEnabled()) return;
 
         AiCoreGuiController.LiveSnapshot snap = controller.snapshot();
-        List<HudLine> lines = buildLines(config, snap);
-        if (lines.isEmpty()) return;
-
         Font font = client.font;
-        int maxWidth = 0;
-        for (HudLine line : lines) {
-            maxWidth = Math.max(maxWidth, font.width(line.text()));
-        }
-        int boxWidth = maxWidth + PADDING * 2;
-        int boxHeight = lines.size() * LINE_HEIGHT + PADDING * 2 - 2;
         int screenW = graphics.guiWidth();
         int screenH = graphics.guiHeight();
+        int contentWidth = screenW - 2 * (MARGIN + PADDING);
+        int maxRows = (screenH - 2 * (MARGIN + PADDING) - 44) / LINE_HEIGHT;
+        if (contentWidth < 1 || maxRows < 1) return;
+        record Row(FormattedCharSequence text, int color) {}
+        List<Row> rows = new ArrayList<>();
+        int maxWidth = 0;
+        for (HudLine line : buildLines(config, snap)) {
+            var wrapped = font.split(Component.literal(line.text()), contentWidth);
+            if (rows.size() + wrapped.size() > maxRows) {
+                if (rows.size() < maxRows) {
+                    var more = Component.literal(HudText.text("more")).getVisualOrderText();
+                    if (font.width(more) <= contentWidth) {
+                        rows.add(new Row(more, COLOR_MUTED));
+                        maxWidth = Math.max(maxWidth, font.width(more));
+                    }
+                }
+                break;
+            }
+            for (var row : wrapped) {
+                rows.add(new Row(row, line.color()));
+                maxWidth = Math.max(maxWidth, font.width(row));
+            }
+        }
+        if (rows.isEmpty()) return;
+        int boxWidth = maxWidth + PADDING * 2;
+        int boxHeight = rows.size() * LINE_HEIGHT + PADDING * 2 - 2;
 
         int x = switch (config.hudPosition()) {
             case TOP_LEFT, BOTTOM_LEFT -> MARGIN;
@@ -77,7 +96,7 @@ final class AiCoreHudOverlay {
         }
 
         int lineY = y + PADDING;
-        for (HudLine line : lines) {
+        for (Row line : rows) {
             graphics.text(font, line.text(), x + PADDING, lineY, line.color());
             lineY += LINE_HEIGHT;
         }
@@ -85,52 +104,76 @@ final class AiCoreHudOverlay {
 
     static List<HudLine> buildLines(AiCoreConfig config, AiCoreGuiController.LiveSnapshot snap) {
         List<HudLine> lines = new ArrayList<>();
-        String autoTag = config.autonomyEnabled() ? "ON" : "OFF";
         int headerColor = snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP
-                ? COLOR_DANGER
-                : !config.autonomyEnabled() ? COLOR_WARN : COLOR_TITLE;
-        lines.add(new HudLine("AI Core [" + autoTag + "]  Owner: " + snap.owner(), headerColor));
+                ? COLOR_DANGER : !config.autonomyEnabled() ? COLOR_WARN : COLOR_TITLE;
+        lines.add(new HudLine(HudText.text("header", HudText.toggle(config.autonomyEnabled()),
+                HudText.state(snap.owner())), headerColor));
 
         if (snap.hold() != ControlManager.HumanHold.NONE) {
-            lines.add(new HudLine("Hold: " + snap.hold() + " (F9 to release)", COLOR_DANGER));
+            lines.add(new HudLine(HudText.text("hold", HudText.state(snap.hold())), COLOR_DANGER));
         } else if (snap.engineStatus() == CoreEngine.Status.AWAITING_EXPLICIT_COMMAND
                 || snap.engineStatus() == CoreEngine.Status.BLOCKED) {
-            lines.add(new HudLine("Status: " + snap.engineStatus() + " (F9 to clear)", COLOR_WARN));
+            lines.add(new HudLine(HudText.text("status", HudText.state(snap.engineStatus())), COLOR_WARN));
         }
 
         int missionColor = snap.activeTaskId() != null || snap.c4SequenceActive() ? COLOR_OK : COLOR_TEXT;
-        lines.add(new HudLine("Mission: " + snap.missionSummary(), missionColor));
+        lines.add(new HudLine(HudText.text("mission", mission(snap)), missionColor));
 
         if (snap.guardMode() != CoreEngine.GuardMode.NONE || snap.guardAction() != GuardPlan.Action.NONE
                 || snap.threatPresent() || !config.survivalGuardEnabled()) {
-            String guardText = !config.survivalGuardEnabled() && snap.guardMode() == CoreEngine.GuardMode.NONE
-                    && snap.guardAction() == GuardPlan.Action.NONE && !snap.threatPresent()
-                    ? "Guard: CRITICAL ONLY"
-                    : "Guard: " + snap.guardMode() + " / " + snap.guardAction()
-                            + ("NONE".equals(snap.guardReason()) ? "" : " (" + snap.guardReason() + ")")
-                            + (!config.survivalGuardEnabled() ? " [CRITICAL ONLY]" : "");
+            String guardText = HudText.text("guard_details", HudText.state(snap.guardMode()),
+                    HudText.state(snap.guardAction()), HudText.reasonSuffix(snap.guardReason()));
+            if (!config.survivalGuardEnabled()) {
+                guardText = snap.guardMode() == CoreEngine.GuardMode.NONE && snap.guardAction() == GuardPlan.Action.NONE
+                        && !snap.threatPresent() ? HudText.text("critical")
+                        : HudText.text("guard_critical", guardText);
+            }
             int guardColor = snap.threatPresent() || snap.guardMode() != CoreEngine.GuardMode.NONE
                     ? COLOR_WARN : COLOR_MUTED;
-            lines.add(new HudLine(guardText, guardColor));
+            lines.add(new HudLine(HudText.text("guard", guardText), guardColor));
         }
 
         if (config.hudDetailed()) {
-            lines.add(new HudLine("Epoch: " + snap.controlEpoch()
-                    + " | Engine: " + snap.engineStatus()
-                    + " | Ready: " + (snap.autonomousReady() ? "YES" : "NO"), COLOR_MUTED));
-            lines.add(new HudLine("Nav: " + (snap.baritonePathing() ? "PATHING" : snap.baritoneGoalActive() ? "GOAL" : "IDLE")
-                    + " | Sprint: " + (snap.baritoneLiveAllowSprint() ? "ON" : "OFF")
-                    + " | Scope: " + snap.baritoneScopeOwner(), COLOR_MUTED));
-            lines.add(new HudLine("BG: " + (config.backgroundAutonomy() ? "ON" : "OFF")
-                    + " (Bridge: " + (snap.bridgeEstopAvailable() ? "OK" : "OFF") + ")"
-                    + " | Screen: " + (config.openScreenAutonomy() ? "ON" : "OFF")
-                    + " | Prot: " + (config.protectStructures() ? "ON" : "OFF"), COLOR_MUTED));
-            String homeText = snap.homeCoords() == null
-                    ? "Not Set"
-                    : snap.homeCoords() + (snap.atHome() ? " (at home)" : snap.homeVerified() ? " (safe)" : " (unsafe)");
-            lines.add(new HudLine("Home: " + homeText, COLOR_MUTED));
+            lines.add(new HudLine(HudText.text("engine", snap.controlEpoch(), HudText.state(snap.engineStatus()),
+                    HudText.text(snap.autonomousReady() ? "yes" : "no")), COLOR_MUTED));
+            lines.add(new HudLine(HudText.text("navigation",
+                    HudText.state(snap.baritonePathing() ? "PATHING" : snap.baritoneGoalActive() ? "GOAL" : "IDLE"),
+                    HudText.toggle(snap.baritoneLiveAllowSprint()), HudText.state(snap.baritoneScopeOwner())), COLOR_MUTED));
+            lines.add(new HudLine(HudText.text("settings", HudText.toggle(config.backgroundAutonomy()),
+                    HudText.toggle(snap.bridgeEstopAvailable()), HudText.toggle(config.openScreenAutonomy()),
+                    HudText.toggle(config.protectStructures())), COLOR_MUTED));
+            String home = snap.homeCoords() == null ? HudText.text("home_unset")
+                    : HudText.text("home_position", snap.homeCoords(), HudText.text(snap.atHome()
+                            ? "home_here" : snap.homeVerified() ? "home_safe" : "home_unsafe"));
+            lines.add(new HudLine(HudText.text("home", home), COLOR_MUTED));
         }
         return lines;
+    }
+
+    private static String mission(AiCoreGuiController.LiveSnapshot snap) {
+        if (snap.universalGoalSummary() != null && !snap.universalGoalSummary().isBlank()) {
+            return snap.universalGoalSummary();
+        }
+        if (snap.c4SequenceActive()) {
+            return HudText.text("sequence", snap.c4SequenceId() == null ? "" : snap.c4SequenceId(),
+                    HudText.state(snap.c4Phase()), snap.progressConfirmed(),
+                    Math.max(snap.progressTarget(), dev.mcaicore.C4OakMission.REQUIRED), snap.c4SequenceQueued());
+        }
+        var phase = snap.c4Phase();
+        if (phase != dev.mcaicore.C4OakMission.Phase.IDLE && (snap.activeTaskId() != null
+                || switch (phase) { case SUCCEEDED, FAILED, CANCELLED -> true; default -> false; })) {
+            int target = snap.progressTarget() > 0 ? snap.progressTarget() : dev.mcaicore.C4OakMission.REQUIRED;
+            return HudText.text("oak", HudText.state(phase), snap.progressConfirmed(), target,
+                    HudText.reasonSuffix(snap.c4Reason()));
+        }
+        if (snap.activeTaskId() != null) {
+            return HudText.text("mining", HudText.name("block", snap.targetBlockId()), snap.progressConfirmed(),
+                    snap.progressTarget());
+        }
+        if (snap.lastTaskOutcome() != null && !snap.lastTaskOutcome().isBlank()) {
+            return HudText.text("last", HudText.state(snap.lastTaskOutcome()), HudText.reasonSuffix(snap.lastTaskReason()));
+        }
+        return HudText.state("IDLE");
     }
 
     private static int borderRgb(AiCoreGuiController.LiveSnapshot snap) {
