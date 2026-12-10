@@ -36,10 +36,10 @@ stateDiagram-v2
 | Layer | Location | Responsibility |
 | --- | --- | --- |
 | **Pure Java 21 Core Domain** | `src/main/java/dev/mcaicore` | `CoreEngine` (task lifecycle, leases, timeouts, terminal outcomes), `ControlManager` (authority & monotonic epoch), `SurvivalGuard`, oak mission/sequence coordinators, and drop provenance ledger. |
-| **Autonomous Planning & Policies** *(local branch `feat/autonomous-capabilities`)* | `src/main/java/dev/mcaicore/autonomy` | `RecipeCatalog`, `ResourceDependencyPlanner` (recursive item/tool DAG with surplus accounting), `UniversalGoalMission`, `ProtectionPolicy`, `FoodPolicy`, and `HostileThreatPolicy`. |
+| **Autonomous Planning & Policies** *(`develop`)* | `src/main/java/dev/mcaicore/autonomy` | `RecipeCatalog`, `ResourceDependencyPlanner` (recursive item/tool DAG with surplus accounting), `UniversalGoalMission`, `ProtectionPolicy`, `FoodPolicy`, `FoodChainPolicy`, and `HostileThreatPolicy`. |
 | **Fabric Client Runtime** | `fabric/src/client/java/dev/mcaicore/fabric` | Tick orchestration (`MinecraftAiCoreClient`), input/focus/screen/survival sensing (`FabricWorldPort`), Baritone delegation (`FabricBaritonePort`, `NativeBaritoneNavigator`, `BaritoneSettingsScope`), mission executors, and client commands. |
-| **Native GUI, HUD & Config** *(local branch `feat/gui-neon`)* | `fabric/src/client/java/dev/mcaicore/fabric` | Non-pausing native screen (`AiCoreGuiScreen`), live HUD (`AiCoreHudOverlay`), cached controller (`AiCoreGuiController`), and validated versioned persistence (`AiCoreConfig`) with migration & corrupt-file recovery. |
-| **Client-Side Autonomy Adapters** *(local branch `feat/autonomous-capabilities`)* | `fabric/src/client/java/dev/mcaicore/fabric` | Paced vanilla 2×2/3×3 crafting (`ClientCraftingExecutor`), client-side village/structure protection (`ClientWorldProtection`), persistent per-world workstation & zone memory (`WorldKnowledgeStore`), and `UniversalGoalExecution`. |
+| **Native GUI, HUD & Config** *(`develop`)* | `fabric/src/client/java/dev/mcaicore/fabric` | Non-pausing native screen (`AiCoreGuiScreen`), live HUD (`AiCoreHudOverlay`), cached controller (`AiCoreGuiController`), and validated versioned persistence (`AiCoreConfig`) with migration & corrupt-file recovery. |
+| **Client-Side Autonomy & Food Adapters** *(`develop`)* | `fabric/src/client/java/dev/mcaicore/fabric` | Paced vanilla 2×2/3×3 crafting (`ClientCraftingExecutor`), vanilla smelting (`ClientSmeltingExecutor`), client-side village/structure protection (`ClientWorldProtection`), persistent per-world workstation & zone memory (`WorldKnowledgeStore`), `UniversalGoalExecution` (incl. underground excavation/backtracking), and `FoodSurvivalCoordinator` / `FoodSurvivalExecutor` (with AltoClef `GoalFollowEntity` pursuit). |
 | **Optional Integrated-Server Provenance** | `fabric/src/main/java/dev/mcaicore/fabric/server` | Single-player mixins reconciling server block breaks, item spawns, merges, pickups, and consumptions with client inventory. Client-only/multiplayer mode operates without requiring server mixins. |
 | **Optional MCP Loopback Bridge** | `fabric/src/client/...` & `tools/Invoke-C4OakPlanner.ps1` | Authenticated loopback mailbox for bounded external commands, unfocused `backgroundAutonomy` emergency stop, and optional one-shot local LLM planning. |
 
@@ -85,14 +85,13 @@ flowchart LR
 
 ## 6. Development Roadmap
 
-### Near-Term — Stabilization & Integration
-1. Complete physical human-in-the-loop acceptance and merge decision for **`feat/gui-neon`** (native GUI, HUD, validated config).
-2. Complete live Paper 26.3 server testing, physical check, and merge decision for **`feat/autonomous-capabilities`** (recursive goal planner, crafting, structure protection, world knowledge, smart food swap, hostile threat retreat).
+### Near-Term — Stabilization & Verification (`develop`)
+1. Re-verify `develop` (`dc29e3b`) in manual natural-world testing and close end-to-end `diamond_pickaxe` + `HOME` return acceptance.
+2. Complete physical human-in-the-loop acceptance (real input rebinds, shield across `F8`, OS focus, native GUI) and live Paper 26.3 server testing before any merge to `main`.
 
 ### Next — Reusable Skill Library
-3. Refactor gather, craft, workstation placement, and navigation executors into a uniform composable **Skill** interface with explicit preconditions, telemetry, and fail-closed cleanup.
-4. Add **smelting skills** (fuel selection, paced `FurnaceMenu` interaction, ore/food smelting) and **storage skills** (chest indexing in `WorldKnowledgeStore`, inventory-full offloading, material retrieval).
-5. Expand tool, armor, and survival progression (iron/diamond tiers, shields, torches, dynamic recipe discovery).
+3. Refactor gather, craft, smelt, food acquisition, workstation placement, and navigation executors into a uniform composable **Skill** interface with explicit preconditions, telemetry, and fail-closed cleanup.
+4. Add **storage skills** (chest indexing in `WorldKnowledgeStore`, inventory-full offloading, material retrieval) and expand armor/shield/torch progression.
 
 ### Medium-Term — Adaptive Mod Integration & Capability Discovery
 6. Introduce a runtime **Capability Registry** that discovers installed mods, environment type (integrated single-player vs. multiplayer/Paper), available navigation or bridge providers, and active permissions on world join.

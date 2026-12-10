@@ -47,15 +47,16 @@ Human input **always** has top priority over autonomy and `SurvivalGuard`:
 | `/mcaicore-c4 oak llm [radius]` | Requests one bounded planning decision through the optional local MCP Fabric bridge |
 | `/mcaicore status` | Shows core engine state, control owner, control epoch, and Baritone status |
 
-### Local Development Branches (Not Yet Merged into `main`)
+### Experimental [`develop`](https://github.com/koter56464/minecraft-ai-core/tree/develop) Branch (`16d5cc4`, Not Yet Merged into `main`)
 
-| Input / Command | Branch | Behavior |
-| --- | --- | --- |
-| `K` or `/mcaicore gui` | `feat/gui-neon` | Opens the non-pausing native AI Core GUI (Simple & Advanced modes, HUD overlay settings, live Guard/Baritone/Autonomy controls, and diagnostics) |
-| `/mcaicore goal <item> [count] [radius]` | `feat/autonomous-capabilities` | Recursively plans and executes a multi-step item or tool goal (e.g., `/mcaicore goal stone_pickaxe 1`) |
-| `/mcaicore plan <item> [count]` | `feat/autonomous-capabilities` | Previews the dependency plan in chat without starting execution |
-| `/mcaicore protect [add <radius> [label] \| clear]` | `feat/autonomous-capabilities` | Inspects client-side structure protection or manages persistent user-protected zones |
-| `/mcaicore knowledge` | `feat/autonomous-capabilities` | Displays remembered crafting tables, furnaces, storage blocks, and protected zones for the current world |
+| Input / Command | Behavior |
+| --- | --- |
+| `K` or `/mcaicore gui` | Opens the non-pausing native AI Core GUI (Simple & Advanced modes, HUD overlay settings with live food-acquisition activity/target/progress, live Guard/Baritone/Autonomy controls, and diagnostics) |
+| `/mcaicore goal <item> [count] [radius]` | Recursively plans and executes a multi-step item or tool goal (e.g., `/mcaicore goal stone_pickaxe 1`, `diamond_pickaxe 1`), including 2×2/3×3 crafting, furnace smelting, and underground excavation |
+| `/mcaicore plan <item> [count]` | Previews the dependency plan in chat without starting execution |
+| `/mcaicore protect [add <radius> [label] \| clear]` | Inspects client-side structure protection or manages persistent user-protected zones |
+| `/mcaicore knowledge` | Displays remembered crafting tables, furnaces, storage blocks, and protected zones for the current world |
+| *(Automatic)* Food Acquisition | When hunger/reserves drop, `FoodSurvivalCoordinator` acquires, hunts (`GoalFollowEntity`), converts, or cooks food autonomously and reports live progress on the HUD |
 
 ## 5. Configuration (`config/mcaicore.properties`)
 
@@ -63,7 +64,7 @@ AI Core stores settings in `config/mcaicore.properties`:
 
 - `openScreenAutonomy` (default `true`): Allows supported autonomous missions to continue while Inventory, Chat, or non-pausing AI Core screens are open. Pausing screens (such as the Escape menu) always pause execution.
 - `backgroundAutonomy` (default `false`): Independent opt-in toggle allowing autonomy while the Minecraft window is unfocused. Requires an active, authenticated loopback MCP Fabric bridge so emergency stop remains reachable while unfocused.
-- On `feat/gui-neon`, all settings (including Baritone sprinting, `SurvivalGuard` thresholds, Auto-Eat, and HUD layout) can be adjusted live from the in-game GUI (`K`) with automatic validation, migration, and corrupt-file recovery.
+- On [`develop`](https://github.com/koter56464/minecraft-ai-core/tree/develop), all settings (including Baritone sprinting, `SurvivalGuard` thresholds, Auto-Eat, and HUD layout) can be adjusted live from the in-game GUI (`K`) with automatic validation, migration, and corrupt-file recovery.
 
 ## 6. Troubleshooting
 
