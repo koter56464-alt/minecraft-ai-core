@@ -1,61 +1,102 @@
-# Architecture & Development Roadmap
+# Architecture & Roadmap
 
-Minecraft AI Core separates pure deterministic domain logic (Java 21) from Fabric/Minecraft 26.3 client adapters (Java 25), keeping safety, ownership, and planning testable offline while executing against real vanilla client APIs and Baritone.
+Minecraft AI Core separates pure, offline-testable domain logic (**Java 21**) from Minecraft **26.3** Fabric client adapters (**Java 25**). This split keeps control ownership, survival logic, and task planning deterministic while delegating real-world pathfinding and interaction to pinned Baritone and vanilla client APIs.
 
-> **Architectural Evolution Policy:** Internal abstractions are no longer frozen for legacy stage compatibility. Contributors may extend, simplify, or replace obsolete internal components as long as the mandatory safety invariants in [`AGENTS.md`](../AGENTS.md) remain intact and verified.
+> **Architectural Evolution Policy:** Internal abstractions are free to evolve, simplify, or be replaced when justified by new capabilities — provided the mandatory safety invariants in [`AGENTS.md`](../AGENTS.md) remain intact and verified.
 
-## 1. Current System Boundaries
+---
 
-| Layer / Module | Location | Responsibility |
+## 1. Control Authority & Safety Hierarchy
+
+Every autonomous action runs under a single exclusive control lock (`ControlManager`) and a monotonically increasing `controlEpoch`. Stale or asynchronous commands from an older epoch or session fail closed automatically.
+
+```mermaid
+stateDiagram-v2
+    [*] --> NONE: World Join (Safe)
+    NONE --> AGENT: Explicit Start Command
+    AGENT --> NONE: Task Completed / Cancelled
+    NONE --> GUARD: Hazard Detected
+    AGENT --> GUARD: Hazard Preempts Agent (Epoch +1)
+    GUARD --> NONE: Safety Restored (No Auto-Resume)
+    NONE --> HUMAN: F8 Emergency Stop
+    AGENT --> HUMAN: Manual Input / F8 / #stop (Epoch +1)
+    GUARD --> HUMAN: Manual Input / F8 (Epoch +1)
+    HUMAN --> NONE: Explicit F9 Release (No Auto-Resume)
+```
+
+### Mandatory Safety Guarantees
+1. **Unconditional Human Priority:** Physical movement, Attack, Use, Sneak, or Baritone stop commands immediately revoke `AGENT` or `GUARD` control.
+2. **Tick-Driven `SurvivalGuard`:** Evaluates lava/fire, drowning air, low health, starvation, critical tool durability, and (on `feat/autonomous-capabilities`) imminent hostile threats on every client tick with **zero LLM or network dependency**. Life-critical rescues (lava/fire, drowning, explicit Return `HOME`, and `F8`) remain active even if optional Guard interventions are disabled.
+3. **Zero Unmanaged Threads:** Core logic runs on the client tick loop with zero unmanaged background threads, ensuring clean JVM shutdown.
+
+---
+
+## 2. System Module Boundaries
+
+| Layer | Location | Responsibility |
 | --- | --- | --- |
-| **Java 21 Core Domain** | `src/main/java/dev/mcaicore` | `CoreEngine` (task lifecycle, leases, timeouts, terminal outcomes), `ControlManager` (exclusive `HUMAN > GUARD > AGENT > BARITONE` ownership & monotonic `controlEpoch`), `SurvivalGuard` (tick-driven hazard evaluation independent of any LLM), `C4OakMission` / `C4Sequence` / `DropProvenanceLedger`. |
-| **Fabric Client Runtime** | `fabric/src/client/java/dev/mcaicore/fabric` | `MinecraftAiCoreClient` tick orchestration, `FabricWorldPort` (input/focus/screen/survival sensing and Guard actuation), `FabricBaritonePort` & `NativeBaritoneNavigator` (Baritone `CustomGoalProcess`/`MineProcess` delegation + arrival verification), `BaritoneSettingsScope` (scoped safe-navigation settings & user sprint preferences), `C4FabricExecution`, `C3DevCommands` / `C4Commands`. |
-| **Integrated Server Provenance** | `fabric/src/main/java/dev/mcaicore/fabric/server` | Optional single-player mixins tracking block destruction, item spawn, merge, pickup, and consumption proofs reconciled on the client. Client-only/Paper mode degrades cleanly without relying on server mixins. |
-| **In-Game GUI & Config** *(branch `feat/gui-neon`)* | `fabric/src/client/java/dev/mcaicore/fabric` | `AiCoreConfig` (versioned properties persistence, validation, legacy migration, corrupt-file backup/recovery), `AiCoreGuiController` (cached live snapshot & safe live-apply bridge), `AiCoreGuiScreen` (non-pausing Simple/Advanced native screen), `AiCoreHudOverlay`. |
-| **Autonomous Capabilities** *(experimental branch `feat/autonomous-capabilities`)* | `src/main/java/dev/mcaicore/autonomy` & `fabric/src/client/...` | `RecipeCatalog` & `ResourceDependencyPlanner` (recursive item/tool DAG planner with surplus accounting), `UniversalGoalMission`, `ProtectionPolicy` + `ClientWorldProtection`, `FoodPolicy` + main-inventory `ContainerInput.SWAP`, `HostileThreatPolicy`, `ClientCraftingExecutor` (Paper-safe paced 2×2/3×3 vanilla crafting), `WorldKnowledgeStore` (per-world persistent workstations & protected zones). |
-| **Optional MCP Bridge** | `fabric/src/client/...` & `tools/Invoke-C4OakPlanner.ps1` | Authenticated loopback mailbox for external sequence commands, bridge emergency stop (`backgroundAutonomy`), and bounded one-shot local LLM planning tickets. Never runs per-tick. |
+| **Pure Java 21 Core Domain** | `src/main/java/dev/mcaicore` | `CoreEngine` (task lifecycle, leases, timeouts, terminal outcomes), `ControlManager` (authority & monotonic epoch), `SurvivalGuard`, oak mission/sequence coordinators, and drop provenance ledger. |
+| **Autonomous Planning & Policies** *(local branch `feat/autonomous-capabilities`)* | `src/main/java/dev/mcaicore/autonomy` | `RecipeCatalog`, `ResourceDependencyPlanner` (recursive item/tool DAG with surplus accounting), `UniversalGoalMission`, `ProtectionPolicy`, `FoodPolicy`, and `HostileThreatPolicy`. |
+| **Fabric Client Runtime** | `fabric/src/client/java/dev/mcaicore/fabric` | Tick orchestration (`MinecraftAiCoreClient`), input/focus/screen/survival sensing (`FabricWorldPort`), Baritone delegation (`FabricBaritonePort`, `NativeBaritoneNavigator`, `BaritoneSettingsScope`), mission executors, and client commands. |
+| **Native GUI, HUD & Config** *(local branch `feat/gui-neon`)* | `fabric/src/client/java/dev/mcaicore/fabric` | Non-pausing native screen (`AiCoreGuiScreen`), live HUD (`AiCoreHudOverlay`), cached controller (`AiCoreGuiController`), and validated versioned persistence (`AiCoreConfig`) with migration & corrupt-file recovery. |
+| **Client-Side Autonomy Adapters** *(local branch `feat/autonomous-capabilities`)* | `fabric/src/client/java/dev/mcaicore/fabric` | Paced vanilla 2×2/3×3 crafting (`ClientCraftingExecutor`), client-side village/structure protection (`ClientWorldProtection`), persistent per-world workstation & zone memory (`WorldKnowledgeStore`), and `UniversalGoalExecution`. |
+| **Optional Integrated-Server Provenance** | `fabric/src/main/java/dev/mcaicore/fabric/server` | Single-player mixins reconciling server block breaks, item spawns, merges, pickups, and consumptions with client inventory. Client-only/multiplayer mode operates without requiring server mixins. |
+| **Optional MCP Loopback Bridge** | `fabric/src/client/...` & `tools/Invoke-C4OakPlanner.ps1` | Authenticated loopback mailbox for bounded external commands, unfocused `backgroundAutonomy` emergency stop, and optional one-shot local LLM planning. |
 
-## 2. Baritone Execution Boundary
+---
 
-The runtime targets pinned Baritone API Fabric **`1.20.0-3-g5bb372ef`** (commit `5bb372eff0cf0da68f7c29f3917ed8d4828e5288`). The Gradle build verifies the pinned JAR digest. See [`fabric/libs/README.txt`](../fabric/libs/README.txt).
+## 3. Baritone Navigation Boundary
+
+Minecraft AI Core targets pinned Baritone API Fabric **`1.20.0-3-g5bb372ef`** (commit `5bb372eff0cf0da68f7c29f3917ed8d4828e5288`), verified by SHA-256 at build time.
 
 | Operation | Baritone Executes | AI Core Decides & Verifies |
 | --- | --- | --- |
-| **C3 Mining** | `MineProcess` locates matching blocks, paths, and mines. | Admission, max-radius enforcement, physical takeover, drop finalization, and inventory reconciliation. |
-| **C4 & Universal Goal Navigation** | `CustomGoalProcess` paths to `GoalBlock` / `GoalComposite` and drives movement, including terrain steps and descents. | Permitted standable destination cells, loaded chunk residency, protected-cell vetoes, settings scoping (`BaritoneSettingsScope`), ownership/epoch fencing, hard cancellation, and grounded arrival verification. |
-| **Block Gathering & Drops** | `BaritonePlayerController` initiates/continues/resets block breaking on authorized targets. | Protected-structure filtering, tool-tier selection, raycast line-of-sight reach, stuck detection, and confirmed inventory increases. |
-| **SurvivalGuard & Lifecycle** | Goal/input-override/cache APIs execute emergency movement, release owned keys, and save the active world cache on disconnect. | Hazard evaluation, human priority, Guard revocation, and clean shutdown verification. |
+| **Navigation Legs** | `CustomGoalProcess` paths to `GoalBlock` / `GoalComposite` and drives movement, including terrain steps and descents. | Permitted standable cells, loaded chunk residency, protected-cell vetoes, scoped settings (`BaritoneSettingsScope`), epoch fencing, hard cancellation, and grounded arrival verification. |
+| **Block Gathering** | `MineProcess` (bounded C3 mining) or `BaritonePlayerController` (authorized target breaking). | Structure protection, tool-tier selection, raycast line-of-sight reach, stuck detection, and confirmed inventory increases. |
+| **Lifecycle & Shutdown** | Input override clearing and world cache save APIs. | Releasing owned inputs on interruption/disconnect and saving the active world cache cleanly before shutdown. |
 
-## 3. Client-Side & Paper Server Compatibility Principles
+---
 
-Minecraft AI Core controls a real client-side player, including on Paper multiplayer servers:
-- **Vanilla client APIs & packets only**: crafting uses paced `MultiPlayerGameMode.handleContainerInput` and `useItemOn`; hotbar food/tool replenishment uses vanilla `ContainerInput.SWAP`; navigation uses Baritone.
-- **No privileged server APIs**: structure/village protection and threat assessment inspect only loaded client chunks (`LevelChunk.getBlockEntities()`), visible client entities, client-synced Creeper swell/ignition state, and client line-of-sight raycasts.
-- **Confirmed outcomes only**: every gather, craft, placement, and arrival step verifies real observed client inventory or block state before marking completion; stale remembered coordinates in `WorldKnowledgeStore` are revalidated against loaded chunks and evicted if altered.
+## 4. Client-Side & Paper Compatibility Design
 
-## 4. Strategic Direction & Roadmap
+To operate as a real client-side player (including on Paper multiplayer servers), all new autonomous capabilities follow strict client-only constraints:
+- **Vanilla packets only:** 2×2 and 3×3 crafting use paced `MultiPlayerGameMode.handleContainerInput` (2-tick spacing with carried-stack reuse to avoid packet-sync races and anti-cheat bursts); hotbar food and tool swaps use vanilla `ContainerInput.SWAP`.
+- **Loaded client state only:** Structure and village protection inspects loaded `LevelChunk.getBlockEntities()`, visible client entities (villagers, iron golems, armor stands, item frames, paintings, tamed pets), beehives, portals, and man-made block clusters — never server-only structure registries.
+- **Revalidated persistent knowledge:** `WorldKnowledgeStore` persists remembered crafting tables, furnaces, storage blocks, and user-protected zones per world (`config/mcaicore-knowledge/<worldKey>.properties`) and revalidates every coordinate against live loaded chunks before use, evicting stale entries automatically.
 
-### Phase 1 — Stabilize & Integrate Active Branches *(Near-Term)*
-1. Complete owner physical acceptance and merge decision for **`feat/gui-neon`** (`bb39dfe`).
-2. Complete live Paper validation, physical check, and merge decision for **`feat/autonomous-capabilities`** (`d489197`, 115 unit tests + 10/10 Client GameTests passing).
-3. Validate core client behavior against a live Paper 26.3 server (latency, container sync, anti-cheat pacing, client-only attribution mode without integrated-server mixins).
+---
 
-### Phase 2 — Reusable Skills & Composable Execution *(Next)*
-1. Extract gathering, 2×2/3×3 crafting, workstation placement, smelting, storage deposit/withdrawal, and safe navigation into a uniform **Skill** interface with explicit preconditions, progress telemetry, interruption cleanup, and deterministic unit tests.
-2. Add **smelting & furnace skills** (coal/charcoal/wood fuel selection, `FurnaceMenu` packet pacing, iron/gold/food smelting) and **chest/storage management** (indexing nearby owned chests in `WorldKnowledgeStore`, inventory-full offload/retrieval).
-3. Expand `RecipeCatalog` and tool/armor progression (iron/diamond tools, torches, shield, armor crafting, dynamic recipe-book/registry discovery where available).
+## 5. Event-Driven Autonomy & Minimal LLM Consumption
 
-### Phase 3 — Adaptive Mod Integration & Capability Discovery *(Medium-Term)*
-1. Introduce a runtime **Capability Registry** that discovers installed mods, environment mode (integrated single-player vs. multiplayer/Paper), available navigation/bridge providers (Baritone, MCP Fabric, optional future client mods), and active permissions at session start.
-2. Allow skills and planners to adapt automatically to discovered capabilities (e.g., graceful fallback when optional bridges or server provenance hooks are absent) rather than hardcoding single-profile assumptions.
+```mermaid
+flowchart LR
+    Goal["User Goal or Event"] --> Det["Deterministic Planner & Skills (0 LLM tokens)"]
+    Det -->|Success| Done["Confirmed Outcome"]
+    Det -->|Expected World Change| Replan["Bounded Local Replan (0 LLM tokens)"]
+    Replan --> Det
+    Det -->|Ambiguous / High-Level Strategy Only| LLM["Optional LLM Bridge (Event-Driven)"]
+    LLM -->|Validated Through ControlManager & Epoch| Det
+```
 
-### Phase 4 — Event-Driven Autonomy with Minimal LLM Consumption *(Ongoing)*
-1. Keep all tick-level execution, safety (`SurvivalGuard`), local navigation, and deterministic dependency resolution 100% local and zero-token.
-2. Use optional LLM calls strictly at **event boundaries** — high-level goal decomposition, ambiguous failure recovery when deterministic replans exhaust, or natural-language user intent translation — always validated through `ControlManager`, `controlEpoch`, and local safety gates.
+- Tick-level survival, pathfinding, block gathering, crafting, and bounded replanning run **100% locally at zero token cost**.
+- Optional LLM calls are strictly event-driven (e.g., high-level mission choice or ambiguous recovery) and can never bypass safety gates, expand hard bounds, or override human priority.
 
-### Phase 5 — Multi-Dimension & Nether Autonomy *(Planned)*
-1. Implement bounded Nether shelter survey, hazard-aware routing (lava flows, ghast sightlines, piglin gold-armor admission), and paired-portal transitions as outlined in [`docs/nether-autonomy-architecture.md`](nether-autonomy-architecture.md), using Baritone as the primary navigation engine under strict safety scoping.
+---
 
-## 5. Historical Architecture Notes
+## 6. Development Roadmap
 
-Earlier Stage B, C1–C3, and J6/J7 specification documents remain in `docs/` as archived engineering evidence. See [`docs/ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md) for current verification state and [`KNOWN_ISSUES.md`](../KNOWN_ISSUES.md) for active limitations.
+### Near-Term — Stabilization & Integration
+1. Complete physical human-in-the-loop acceptance and merge decision for **`feat/gui-neon`** (native GUI, HUD, validated config).
+2. Complete live Paper 26.3 server testing, physical check, and merge decision for **`feat/autonomous-capabilities`** (recursive goal planner, crafting, structure protection, world knowledge, smart food swap, hostile threat retreat).
+
+### Next — Reusable Skill Library
+3. Refactor gather, craft, workstation placement, and navigation executors into a uniform composable **Skill** interface with explicit preconditions, telemetry, and fail-closed cleanup.
+4. Add **smelting skills** (fuel selection, paced `FurnaceMenu` interaction, ore/food smelting) and **storage skills** (chest indexing in `WorldKnowledgeStore`, inventory-full offloading, material retrieval).
+5. Expand tool, armor, and survival progression (iron/diamond tiers, shields, torches, dynamic recipe discovery).
+
+### Medium-Term — Adaptive Mod Integration & Capability Discovery
+6. Introduce a runtime **Capability Registry** that discovers installed mods, environment type (integrated single-player vs. multiplayer/Paper), available navigation or bridge providers, and active permissions on world join.
+7. Enable skills and planners to adapt cleanly to discovered capabilities instead of assuming a fixed mod profile.
+
+### Long-Term — Multi-Dimension & Nether Autonomy
+8. Implement hazard-aware Nether shelter survey, routing, and paired-portal transitions as outlined in [`docs/nether-autonomy-architecture.md`](nether-autonomy-architecture.md).
