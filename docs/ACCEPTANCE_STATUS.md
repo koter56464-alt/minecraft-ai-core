@@ -5,22 +5,20 @@
 
 This ledger tracks current local branches, verified artifacts, automated test results, and open physical acceptance items. Historical early-prototype records are preserved in [`docs/archive/`](archive/README.md) (including [`docs/archive/C3_J7_RELEASE_GATES.md`](archive/C3_J7_RELEASE_GATES.md) and [`docs/archive/OVERNIGHT_REPORT.md`](archive/OVERNIGHT_REPORT.md)).
 
-## 1. Local Branch & Artifact Matrix
+## 1. Branch & Artifact Matrix
 
-| Branch | HEAD | Built JAR SHA-256 (`mcaicore-0.4.0-dev.jar`) | Automated Verification | Overall Status |
+| Branch | HEAD | Built JAR SHA-256 (`mcaicore-0.4.0-dev.jar`) | Verification Scope | Overall Status |
 | --- | --- | --- | --- | --- |
-| `main` | `2c2eb12` | `e76aee22e195a0c712cf1ca0b390253ff27b9397ed10ffa62779d1cdef2f2b69` *(Dec 9 build)* | Domain + Fabric unit tests & 7 GameTests passed on Dec 9. | **VERIFIED_BASELINE** *(superseded locally by `fix/c4-survival-regressions`)* |
-| `fix/c4-survival-regressions` | `9659bb0` | `0226a5d8e7feb16bc62c0250a3995c7dfb93f0ea64fdd2b8d4bedec5138637e3` | Clean build, domain & Fabric tests, C4 background/open-screen/sprint GameTests passed. | **VERIFIED_INTEGRATION_TARGET** *(pending physical acceptance)* |
-| `feat/gui-neon` | `bb39dfe` | `3570e4a818d2bf1fed9d2f5550d07133c8f7ff32af568b55d94b4fcae80f4ae1` | Clean build, 106 Fabric unit tests + domain offline checks, all 9 Client GameTests (incl. `AiCoreGuiGameTest`), clean Modrinth profile startup. | **ACCEPTED_WITH_CONDITIONS** *(pending owner physical acceptance & merge authorization)* |
-| `feat/autonomous-capabilities` | `d489197` | `00a20563c09066f74264bf19264cef02265595a09d1453be774a5e1975feb55e` | Clean build, 115 Fabric unit tests + all 10 Client GameTests passed (`AutonomyCapabilitiesGameTest` + all 9 baseline/GUI GameTests) with clean `Stopping!` exit 0; zero new deps or threads. | **AUTOMATED_VERIFIED_EXPERIMENTAL** *(pending live Paper test, physical acceptance & merge authorization)* |
-| `dev/integrated-local` | `19a1455` | `d1c132eaa989df3c3fc0bdf55e35e828ee8fa667f41a393d8120b0d61bfcba76` | Clean domain (189 tests: 0 failed, 1 skipped) + Fabric (115 tests: 0 failed) + all 10/10 Client GameTests passed with clean `Stopping!` exit 0; unifies C4 survival, native GUI, autonomous capabilities, and overhauled docs. | **AUTOMATED_VERIFIED_LOCAL_INTEGRATION** *(installed in local dev Modrinth profile; `main` unchanged pending acceptance)* |
-| `docs/sync-active-docs` | *(docs-only sync branch)* | *(docs-only, no production code diff)* | Documentation & acceptance ledger synchronized across active branches; historical Stage B doc assertions preserved. | **DOCS_SYNC_INTEGRATED** |
+| `main` | `66888ba` | *(baseline release)* | Domain + Fabric unit tests & baseline GameTests passed. | **VERIFIED_BASELINE** *(unchanged; do not merge unaccepted changes)* |
+| `fix/c4-survival-regressions` | `12d9b8e` | *(C4 survival baseline)* | Clean build, domain & Fabric tests, C4 background/open-screen/sprint GameTests passed. | **VERIFIED_INTEGRATION_TARGET** *(pending physical acceptance)* |
+| `dev/integrated-local` | `21dd256` | `d1c132eaa989df3c3fc0bdf55e35e828ee8fa667f41a393d8120b0d61bfcba76` | Clean domain (189 tests: 0 failed, 1 skipped) + Fabric (115 tests: 0 failed) + all 10/10 Client GameTests passed on Dec 10. | **AUTOMATED_VERIFIED_LOCAL_INTEGRATION** |
+| `develop` (`fix/hydrogen-natural-survival`) | `dc29e3b` *(+ docs sync)* | `d449f7e89f6749dcdb2b0ff9001f2295f3df6253ecbf7dad70d2252ca8dba297` | Fabric `build` + focused Fabric unit tests (`FoodSurvivalTest`, `NativeBaritoneNavTest`, `AutonomyCapabilitiesTest`, `AiCoreConfigAndGuiTest` — 40 tests) passed after `dc29e3b`; earlier controlled GameTests (`UniversalGoalRecoveryGameTest`, `BuriedResourceReturnGameTest`) passed on `4c926d6`. Natural-world `diamond_pickaxe` + `HOME` return remains **unaccepted**. | **EXPERIMENTAL_PUBLIC_DEVELOP** *(published to `origin/develop`; `main` unchanged)* |
 
 ## 2. Installed Modrinth Profile State
 
 - **Profile:** `Minecraft AI Core - C4 Baritone`
 - **Installed Mods:**
-  - `mcaicore-0.4.0-dev.jar` — SHA-256 `d1c132eaa989df3c3fc0bdf55e35e828ee8fa667f41a393d8120b0d61bfcba76` (matches `dev/integrated-local` `19a1455`)
+  - `mcaicore-0.4.0-dev.jar` — SHA-256 `d449f7e89f6749dcdb2b0ff9001f2295f3df6253ecbf7dad70d2252ca8dba297` (built from `dc29e3b` on `fix/hydrogen-natural-survival`)
   - `baritone-api-fabric-1.20.0-3-g5bb372ef.jar`
   - `fabric-api-0.166.2+26.3.jar`
   - `mcpfabric-0.10.0+26.3.jar`
@@ -28,22 +26,19 @@ This ledger tracks current local branches, verified artifacts, automated test re
 
 ## 3. Verification Scope Summary
 
-### Automated Verification Completed
-- **Core & Survival (`fix/c4-survival-regressions`, `feat/gui-neon`)**:
-  - Java 21 domain suite + Java 25 Fabric unit suite (106 tests on `feat/gui-neon`; 115 tests on `feat/autonomous-capabilities` WIP).
-  - Live Minecraft 26.3 Fabric Client GameTests on `feat/gui-neon`: 9/9 passed (`AiCoreGuiGameTest`, `HumanControlGameTest`, `OpenScreenAutonomyGameTest`, `NativeNavigationGameTest`, `ChunkResidencyGameTest`, `MiningPickupGameTest`, `OakReturnGameTest`, `PickupHandoffGameTest`, `DelayedBreakGameTest`) with clean `Stopping!` exit.
-  - Zero unmanaged `mcaicore` threads and zero new external dependencies added across `feat/gui-neon` and `feat/autonomous-capabilities`.
-- **Autonomy Expansion (`feat/autonomous-capabilities` `d489197`)**:
-  - `AutonomyCapabilitiesTest` (9 new JUnit 5 tests, 115 total Fabric unit tests passing): recursive `stone_pickaxe` planning with surplus reuse, inventory pruning, `ProtectionPolicy`, `FoodPolicy` main-inventory swap & starvation fallback, `HostileThreatPolicy` + `SurvivalGuard`, `WorldKnowledgeStore` persistence/eviction/recovery, `UniversalGoalMission` replanning & F8/F9 no-auto-resume.
-  - Full live Minecraft 26.3 Client GameTest suite: **10/10 passed** (`AutonomyCapabilitiesGameTest` end-to-end 12-step `stone_pickaxe` from empty inventory, house/user-zone protection, smart food main-inventory `ContainerInput.SWAP` choosing Cooked Beef over Rotten Flesh, F8/F9 no-auto-resume + all 9 existing GUI/Human/C3/C4 GameTests) with clean `Stopping!` exit 0.
+### Controlled & Automated Verification Completed
+- **Integration Baseline (`dev/integrated-local` `21dd256`):**
+  - Java 21 domain suite (189 tests: 0 failed, 1 skipped) + Java 25 Fabric unit suite (115 tests: 0 failed) + 10/10 Client GameTests (`AutonomyCapabilitiesGameTest`, `AiCoreGuiGameTest`, and all 8 baseline C3/C4/Human GameTests).
+- **Natural-Survival & Food Branch (`4c926d6` → `dc29e3b`):**
+  - On `4c926d6`: `AutonomyCapabilitiesTest` + `NativeBaritoneNavTest` (24 Fabric unit tests), `StageC2SurvivalGuardTest` (8 domain tests), and focused live GameTests (`UniversalGoalRecoveryGameTest`, `BuriedResourceReturnGameTest`) passed.
+  - On `dc29e3b`: Fabric `build` (full Fabric unit test suite) and 40 targeted unit tests (`FoodSurvivalTest`, `NativeBaritoneNavTest`, `AutonomyCapabilitiesTest`, `AiCoreConfigAndGuiTest`) passed, covering food HUD summary, `UniversalGoalMission` suspension/resume persistence, and `HUMAN_MANUAL_INPUT` → explicit goal release without weakening `F8` emergency stop.
 
-### Pending Physical Acceptance (Open — NOT Completed)
-Simulated GameTests and unit tests **do not** close physical-device acceptance. The following checks remain **open** and require hands-on owner verification in Minecraft:
-1. **Physical Human Priority & Rebinds**: physical keyboard/mouse Attack, Use, and Sneak (including rebound keys) revoking active `AGENT` and active `GUARD` control.
-2. **Physical Shield Block Across F8**: holding physical Use to block with a shield across an `F8` emergency stop and verifying a fresh `F9` release after overlapping stop/release inputs.
-3. **Genuine OS Focus / Alt-Tab Transitions**: losing and regaining real OS window focus with movement keys released and held (`backgroundAutonomy` OFF and ON).
-4. **Physical GUI Acceptance (`feat/gui-neon`)**: opening/closing GUI via physical `K` / `/mcaicore gui` during an active mission, real mouse clicks/sliders across Simple & Advanced tabs, verifying zero input leak to character movement/attack, and verifying physical `F8` while GUI is open.
-5. **Live Paper Multiplayer Verification**: testing client-only mode, paced crafting, structure protection, and SurvivalGuard against an actual Paper 26.3 server (not yet executed).
+### Natural-World Observations & Unresolved / Open Items
+1. **Natural-World `diamond_pickaxe` → `HOME` Return (Unaccepted):** One earlier automated natural-world run crafted a `diamond_pickaxe` from empty inventory but failed to exit the final mining pocket (`RETURN_HOME_ROUTE_FAILED:CALC_FAILED`). Later natural-world runs hit exploration exhaustion or `HUMAN_MANUAL_INPUT`. Manual natural-world testing on `dc29e3b` (following fixes for food HUD, `GoalFollowEntity` animal hunting, post-manual-input goal submission, and target/route oscillation) has not yet been re-run.
+2. **Physical Human Priority & Rebinds:** Physical keyboard/mouse Attack, Use, and Sneak (including rebound keys) revoking active `AGENT` and `GUARD` control.
+3. **Physical Shield Block Across F8 & OS Focus / Alt-Tab:** Real-device shield blocking across `F8` and genuine OS window focus transitions.
+4. **Physical GUI Acceptance:** Real mouse/keyboard interaction with `AiCoreGuiScreen` (`K` / `/mcaicore gui`) during an active mission.
+5. **Live Paper Multiplayer Verification:** Testing client-only mode, paced crafting, structure protection, and SurvivalGuard against an actual Paper 26.3 server.
 
 ## 4. Merge & Release Authorization Policy
 
