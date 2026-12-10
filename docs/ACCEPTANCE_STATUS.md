@@ -13,13 +13,14 @@ This ledger tracks current local branches, verified artifacts, automated test re
 | `fix/c4-survival-regressions` | `9659bb0` | `0226a5d8e7feb16bc62c0250a3995c7dfb93f0ea64fdd2b8d4bedec5138637e3` | Clean build, domain & Fabric tests, C4 background/open-screen/sprint GameTests passed. | **VERIFIED_INTEGRATION_TARGET** *(pending physical acceptance)* |
 | `feat/gui-neon` | `bb39dfe` | `3570e4a818d2bf1fed9d2f5550d07133c8f7ff32af568b55d94b4fcae80f4ae1` | Clean build, 106 Fabric unit tests + domain offline checks, all 9 Client GameTests (incl. `AiCoreGuiGameTest`), clean Modrinth profile startup. | **ACCEPTED_WITH_CONDITIONS** *(pending owner physical acceptance & merge authorization)* |
 | `feat/autonomous-capabilities` | `d489197` | `00a20563c09066f74264bf19264cef02265595a09d1453be774a5e1975feb55e` | Clean build, 115 Fabric unit tests + all 10 Client GameTests passed (`AutonomyCapabilitiesGameTest` + all 9 baseline/GUI GameTests) with clean `Stopping!` exit 0; zero new deps or threads. | **AUTOMATED_VERIFIED_EXPERIMENTAL** *(pending live Paper test, physical acceptance & merge authorization)* |
+| `dev/integrated-local` | `19a1455` | `d1c132eaa989df3c3fc0bdf55e35e828ee8fa667f41a393d8120b0d61bfcba76` | Clean domain (189 tests: 0 failed, 1 skipped) + Fabric (115 tests: 0 failed) + all 10/10 Client GameTests passed with clean `Stopping!` exit 0; unifies C4 survival, native GUI, autonomous capabilities, and overhauled docs. | **AUTOMATED_VERIFIED_LOCAL_INTEGRATION** *(installed in local dev Modrinth profile; `main` unchanged pending acceptance)* |
 | `docs/sync-active-docs` | *(docs-only sync branch)* | *(docs-only, no production code diff)* | Documentation & acceptance ledger synchronized across active branches; historical Stage B doc assertions preserved. | **DOCS_SYNC_INTEGRATED** |
 
 ## 2. Installed Modrinth Profile State
 
 - **Profile:** `Minecraft AI Core - C4 Baritone`
 - **Installed Mods:**
-  - `mcaicore-0.4.0-dev.jar` — SHA-256 `3570e4a818d2bf1fed9d2f5550d07133c8f7ff32af568b55d94b4fcae80f4ae1` (matches `feat/gui-neon` `bb39dfe`)
+  - `mcaicore-0.4.0-dev.jar` — SHA-256 `d1c132eaa989df3c3fc0bdf55e35e828ee8fa667f41a393d8120b0d61bfcba76` (matches `dev/integrated-local` `19a1455`)
   - `baritone-api-fabric-1.20.0-3-g5bb372ef.jar`
   - `fabric-api-0.166.2+26.3.jar`
   - `mcpfabric-0.10.0+26.3.jar`
