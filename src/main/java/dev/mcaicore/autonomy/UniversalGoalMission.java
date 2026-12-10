@@ -226,9 +226,6 @@ public final class UniversalGoalMission {
     private void suspendInternal(String revokedTask, String why) {
         if (!active() || suspended() || taskId == null || !taskId.equals(revokedTask)) return;
         taskId = null;
-        steps = List.of();
-        stepIndex = 0;
-        stepStarted = false;
         safetyClearSince = -1;
         suspendedAt = engine.statusSnapshot().activeWorldTick();
         reason = why;
@@ -267,8 +264,12 @@ public final class UniversalGoalMission {
             cancel("RECOVERY_LEASE_REJECTED");
             return;
         }
-        phase = Phase.PLANNING;
-        planningAfterExploration = false;
+        if (!steps.isEmpty() && stepIndex < steps.size()) {
+            phase = Phase.EXECUTING;
+        } else {
+            phase = Phase.PLANNING;
+            planningAfterExploration = false;
+        }
         reason = "SAFETY_RESTORED";
     }
 

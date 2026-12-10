@@ -40,6 +40,8 @@ final class FoodSurvivalCoordinator {
         StepTickResult tick(long tick, int targetFoodUnits);
         void pause();
         void stop();
+        default String activityLabel() { return "Acquiring"; }
+        default String targetLabel() { return "food"; }
     }
 
     private final CoreEngine engine;
@@ -61,6 +63,7 @@ final class FoodSurvivalCoordinator {
     private long clearSince = -1;
     private int minFoodReserveOverride = -1;
     private int targetFoodReserveOverride = -1;
+    private int lastTargetReserve = FoodChainPolicy.DEFAULT_TARGET_FOOD_RESERVE;
 
     FoodSurvivalCoordinator(CoreEngine engine, Port port, Supplier<AiCoreConfig> configSupplier,
                             BooleanSupplier canInterruptActiveMission, Runnable onTaskAccepted, Logger log) {
@@ -97,6 +100,24 @@ final class FoodSurvivalCoordinator {
 
     Phase phase() {
         return phase;
+    }
+
+    int cleanFoodScore() {
+        return port.cleanFoodScore();
+    }
+
+    int targetReserve() {
+        return Math.max(1, lastTargetReserve);
+    }
+
+    String hudSummary() {
+        if (phase == Phase.IDLE) return null;
+        int score = port.cleanFoodScore();
+        int target = targetReserve();
+        if (phase == Phase.SUSPENDED) {
+            return "Food [SUSPENDED] " + score + "/" + target;
+        }
+        return "Food [" + port.activityLabel() + "] " + port.targetLabel() + " " + score + "/" + target;
     }
 
     boolean owns(StatusSnapshot snapshot) {
@@ -159,6 +180,7 @@ final class FoodSurvivalCoordinator {
 
         int minReserve = minFoodReserveOverride >= 0 ? minFoodReserveOverride : minReserveSupplier.getAsInt();
         int targetReserve = targetFoodReserveOverride >= 0 ? targetFoodReserveOverride : targetReserveSupplier.getAsInt();
+        this.lastTargetReserve = Math.max(1, targetReserve);
 
         var decision = policy.evaluate(new FoodChainPolicy.Observation(
                 snapshot.inWorld(),
@@ -345,6 +367,8 @@ final class FoodSurvivalCoordinator {
             }
             @Override public void pause() { exec.pause(); }
             @Override public void stop() { exec.stop(); }
+            @Override public String activityLabel() { return exec.activityLabel(); }
+            @Override public String targetLabel() { return exec.targetLabel(); }
         };
     }
 }

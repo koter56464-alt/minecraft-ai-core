@@ -1173,6 +1173,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                                    boolean bridgeStopApplied, boolean clearPressed) {
         if (universalGoal == null) return;
         if (pendingGoal != null) {
+            var currentSnap = engine.statusSnapshot();
+            if (!stopPressed && !bridgeStopApplied && !clearPressed && config.autonomyEnabled()
+                    && currentSnap.hold() == ControlManager.HumanHold.NONE
+                    && currentSnap.owner() == dev.mcaicore.ControlOwner.NONE
+                    && currentSnap.status() != CoreEngine.Status.IDLE
+                    && currentSnap.status() != CoreEngine.Status.AWAITING_EXPLICIT_COMMAND) {
+                // Wait for CoreEngine post-task settle window to finish before starting the queued goal.
+                return;
+            }
             var req = pendingGoal;
             pendingGoal = null;
             if (!config.autonomyEnabled()) {
@@ -1227,10 +1236,25 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         return control.tick(() -> {
             var snap = engine.statusSnapshot();
             if (!snap.inWorld()) return "ERROR:No active world";
+            if (snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP) {
+                return "ERROR:Blocked during Emergency Stop (press F9 to release)";
+            }
+            if (snap.owner() == dev.mcaicore.ControlOwner.GUARD) {
+                return "ERROR:SurvivalGuard is active ("
+                        + (snap.lastTaskReason() != null ? snap.lastTaskReason() : "HAZARD") + ")";
+            }
             if (snap.activeTaskId() != null || universalGoal.active() || pendingGoal != null
                     || c4Commands.hasPendingStart() || c4Commands.sequenceReserved()
                     || commands.hasPendingCommands()) {
                 return "ERROR:Another mission or goal is already active";
+            }
+            if (snap.hold() == ControlManager.HumanHold.CANCELLED
+                    || snap.owner() == dev.mcaicore.ControlOwner.HUMAN
+                    || snap.status() == CoreEngine.Status.AWAITING_EXPLICIT_COMMAND
+                    || snap.status() == CoreEngine.Status.BLOCKED) {
+                var release = control.humanRelease("EXPLICIT_GOAL_COMMAND");
+                logTransition(release);
+                snap = engine.statusSnapshot();
             }
             pendingGoal = new PendingGoal(req.itemId(), req.count(), req.radius(),
                     snap.sessionId(), snap.controlEpoch(), source);
@@ -1319,6 +1343,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     private String formatUniversalGoalSummary(StatusSnapshot snap) {
+        if (foodSurvival != null && (foodSurvival.owns(snap)
+                || (foodSurvival.suspended() && (universalGoal == null || !universalGoal.owns(snap))))) {
+            String foodSummary = foodSurvival.hudSummary();
+            if (foodSummary != null && !foodSummary.isBlank()) {
+                return foodSummary;
+            }
+        }
         if (universalGoal == null) return null;
         var st = universalGoal.state();
         if (st.phase() == UniversalGoalMission.Phase.IDLE) return null;
@@ -1406,19 +1437,24 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 String goalSummary = formatUniversalGoalSummary(snap);
                 String knowledgeSummary = formatKnowledgeSummary();
                 var goalState = universalGoal != null && universalGoal.owns(snap) ? universalGoal.state() : null;
+                boolean foodOwns = foodSurvival != null && foodSurvival.owns(snap);
                 int progressConfirmed = goalState != null
                         ? goalState.currentCount()
-                        : c4State != null && oakMission != null && oakMission.owns(snap)
-                                ? report.confirmedTargetCount()
-                                : snap.activeTaskId() != null
-                                        ? (snap.minedCount() != null ? snap.minedCount() : report.confirmedTargetCount())
-                                        : c4State != null ? c4State.confirmed() : 0;
+                        : foodOwns
+                                ? foodSurvival.cleanFoodScore()
+                                : c4State != null && oakMission != null && oakMission.owns(snap)
+                                        ? report.confirmedTargetCount()
+                                        : snap.activeTaskId() != null
+                                                ? (snap.minedCount() != null ? snap.minedCount() : report.confirmedTargetCount())
+                                                : c4State != null ? c4State.confirmed() : 0;
                 int progressTarget = goalState != null
                         ? goalState.targetCount()
-                        : snap.targetCount() != null
-                                ? snap.targetCount()
-                                : (c4State != null && c4State.phase() != dev.mcaicore.C4OakMission.Phase.IDLE
-                                        ? dev.mcaicore.C4OakMission.REQUIRED : 0);
+                        : foodOwns
+                                ? foodSurvival.targetReserve()
+                                : snap.targetCount() != null
+                                        ? snap.targetCount()
+                                        : (c4State != null && c4State.phase() != dev.mcaicore.C4OakMission.Phase.IDLE
+                                                ? dev.mcaicore.C4OakMission.REQUIRED : 0);
                 var readiness = lastInputReadiness;
                 boolean bridgeAvail = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
                 return new LiveSnapshot(

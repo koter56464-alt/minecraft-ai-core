@@ -598,7 +598,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             return switch (result) {
                 case MOVING -> StepTickResult.RUNNING;
-                case REACHED -> StepTickResult.RUNNING;
+                case REACHED -> {
+                    if (targetBlock != null && dropOrigin == null && liveHit(targetBlock, 0) == null) {
+                        excludedBlocks.add(targetBlock);
+                        failedGatherApproaches++;
+                        targetBlock = null;
+                    }
+                    yield StepTickResult.RUNNING;
+                }
                 case FAILED -> {
                     if (targetBlock != null) {
                         excludedBlocks.add(targetBlock);
@@ -1200,6 +1207,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     double d = p.distSqr(origin);
                     if (d >= bestDist) continue;
                     if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
+                        excludedBlocks.add(p.immutable());
+                        continue;
+                    }
+                    if (liveHit(p, 0) == null && approachCellsFor(p).isEmpty()) {
                         excludedBlocks.add(p.immutable());
                         continue;
                     }

@@ -422,4 +422,82 @@ final class AutonomyCapabilitiesTest {
         mission2.tick();
         assertFalse(mission2.active());
     }
+
+    @Test
+    void suspendedGoalPreservesPlanAndExplicitGoalReleaseFollowsManualInput() {
+        GuardPort port = (GuardPort) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{GuardPort.class}, (p, m, args) -> switch (m.getName()) {
+                    case "inventorySnapshot" -> Map.of();
+                    case "hasUsablePickaxe", "isGuardSafetyRestored" -> true;
+                    case "readSafety" -> new SafetyReading(true, false, false, 300, 300,
+                            20, true, true, false, true, false, true);
+                    default -> m.getReturnType() == boolean.class ? false : m.getReturnType() == int.class ? 0 : null;
+                });
+        BaritonePort baritone = (BaritonePort) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{BaritonePort.class}, (p, m, args) ->
+                        m.getReturnType() == boolean.class ? false : StatusSnapshot.BaritoneStatus.INACTIVE);
+        var engine = new CoreEngine(port, baritone, id -> new BlockValidationPort.Block(false, 1.0f));
+        var control = new ControlManager(engine, port);
+        for (int t = 0; t < CoreEngine.SETTLE_TICKS + 2; t++) {
+            engine.observeWorldTick("sess-rec", new CoreEngine.WorldTick(
+                    true, false, true, true, true, true, false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+            engine.tick();
+        }
+        var stopCount = new AtomicInteger();
+        var beginStepCount = new AtomicInteger();
+        UniversalGoalMission.Actuator actuator = new UniversalGoalMission.Actuator() {
+            @Override public Map<String, Integer> inventorySnapshot() { return Map.of(); }
+            @Override public boolean hasNearbyCraftingTable() { return false; }
+            @Override public void beginStep(PlanStep step, int radius, long tick) { beginStepCount.incrementAndGet(); }
+            @Override public StepTickResult tickStep(PlanStep step, long tick) { return StepTickResult.RUNNING; }
+            @Override public void pause() { }
+            @Override public void stop() { stopCount.incrementAndGet(); }
+        };
+        var feedback = new ArrayList<String>();
+        var mission = new UniversalGoalMission(engine, actuator, feedback::add);
+        var snap = engine.statusSnapshot();
+        assertTrue(mission.start(snap.sessionId(), snap.controlEpoch(), "oak_planks", 4, 16));
+        for (int t = 0; t < 3; t++) {
+            engine.observeWorldTick("sess-rec", new CoreEngine.WorldTick(
+                    true, false, true, true, true, true, false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+            engine.tick();
+            mission.tick();
+        }
+        assertEquals(1, beginStepCount.get());
+        int stepBeforeSuspend = mission.state().stepIndex();
+
+        // Survival suspension preserves steps and resumes without calling actuator.stop() or re-beginning step.
+        String taskId = engine.statusSnapshot().activeTaskId();
+        engine.stopExternalTask(snap.sessionId(), engine.statusSnapshot().controlEpoch(), "stop-surv", taskId, "SURVIVAL_FOOD_PREEMPT");
+        mission.suspendForSurvival(taskId, "SURVIVAL_FOOD_PREEMPT");
+        assertTrue(mission.suspended());
+        for (int t = 0; t < 30 && mission.suspended(); t++) {
+            engine.observeWorldTick("sess-rec", new CoreEngine.WorldTick(
+                    true, false, true, true, true, true, false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+            engine.tick();
+            mission.tick();
+        }
+        assertEquals(UniversalGoalMission.Phase.EXECUTING, mission.state().phase());
+        assertEquals(stepBeforeSuspend, mission.state().stepIndex());
+        assertEquals(0, stopCount.get());
+        assertEquals(1, beginStepCount.get());
+
+        // HUMAN_MANUAL_INPUT latches CANCELLED; releasing CANCELLED for an explicit goal command succeeds,
+        // whereas EMERGENCY_STOP remains blocked.
+        control.onHumanInput(true, false);
+        mission.tick();
+        assertEquals(ControlManager.Authority.HUMAN, control.owner());
+        assertEquals(ControlManager.HumanHold.CANCELLED, engine.statusSnapshot().hold());
+
+        var release = control.humanRelease("EXPLICIT_GOAL_COMMAND");
+        assertEquals(ControlManager.TransitionKind.HUMAN_RELEASE, release.kind());
+        for (int t = 0; t < CoreEngine.SETTLE_TICKS + 2; t++) {
+            engine.observeWorldTick("sess-rec", new CoreEngine.WorldTick(
+                    true, false, true, true, true, true, false, false, StatusSnapshot.BaritoneStatus.INACTIVE));
+            engine.tick();
+        }
+        var snapAfter = engine.statusSnapshot();
+        assertTrue(mission.start(snapAfter.sessionId(), snapAfter.controlEpoch(), "oak_planks", 4, 16),
+                "Expected start after explicit release, got: " + feedback);
+    }
 }

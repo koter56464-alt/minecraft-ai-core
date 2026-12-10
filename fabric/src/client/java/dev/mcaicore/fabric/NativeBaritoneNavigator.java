@@ -86,6 +86,7 @@ final class NativeBaritoneNavigator {
     private double lastX, lastY, lastZ;
     private boolean hasLastPos;
     private boolean settling;
+    private boolean continuousFollow;
     private long landingWaitStart;
     private boolean landingCorrectionUsed;
     private long settleStartTick;
@@ -199,6 +200,55 @@ final class NativeBaritoneNavigator {
                 ? validGoals.getFirst()
                 : new GoalComposite(validGoals.toArray(Goal[]::new));
 
+        return startValidatedLeg(purpose, goal, validPoints, targetPredicate, false, tick, planningLimitTicks,
+                validGoals.size());
+    }
+
+    /**
+     * Begins a continuous Baritone follow leg (e.g. AltoClef {@code GoalFollowEntity}) that
+     * keeps Baritone tracking a moving target without cancelling on every attack or step.
+     */
+    boolean startFollowLeg(String purpose, Goal goal, Predicate<Point> inRangePredicate,
+                           long tick, int planningLimitTicks) {
+        requireClientThread();
+        lastFailure = null;
+        if (goal == null) {
+            lastFailure = "NO_CANDIDATE_GOALS";
+            return false;
+        }
+        return startValidatedLeg(purpose, goal, List.of(), inRangePredicate, true, tick, planningLimitTicks, 1);
+    }
+
+    private boolean startValidatedLeg(String purpose, Goal goal, List<Point> validPoints,
+                                      Predicate<Point> targetPredicate, boolean follow,
+                                      long tick, int planningLimitTicks, int goalCount) {
+        if (activeLeg != null) {
+            cancelSafe("REPLACED_BY_NEW_LEG");
+        }
+        CoreEngine.Token tok = tokenSupplier.get();
+        if (tok == null || tok.taskId() == null) {
+            lastFailure = "NO_ACTIVE_TOKEN";
+            return false;
+        }
+        PlayerState player = world.player();
+        if (player == null) {
+            lastFailure = "NO_PLAYER";
+            return false;
+        }
+        BlockPos playerBlock = toBlockPos(player.blockPos());
+        if (!world.isChunkLoaded(playerBlock)) {
+            lastFailure = "PLAYER_CHUNK_UNLOADED";
+            return false;
+        }
+        if (!world.isWithinTravelBounds(playerBlock)) {
+            lastFailure = "PLAYER_OUTSIDE_TRAVEL_BOUNDS";
+            return false;
+        }
+        if (world.isProtected(playerBlock)) {
+            lastFailure = "PLAYER_IN_PROTECTED_AREA";
+            return false;
+        }
+
         // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
         beforeBaritoneEntry.run();
         if (!port.acquireNativeSettings(world.requiresReversibleTravel())) {
@@ -213,6 +263,7 @@ final class NativeBaritoneNavigator {
             activeLeg = identity;
             activeGoalPoints = List.copyOf(validPoints);
             activeTarget = Objects.requireNonNull(targetPredicate, "targetPredicate");
+            continuousFollow = follow;
             planningStartTick = tick;
             lastProgressTick = tick;
             bestDistance = Double.POSITIVE_INFINITY;
@@ -234,7 +285,7 @@ final class NativeBaritoneNavigator {
 
             port.startNativeGoal(goal);
             log.info("MCAICORE N2 leg_started purpose={} legId={} taskId={} epoch={} goals={}",
-                    purpose, legId, identity.taskId(), identity.controlEpoch(), validGoals.size());
+                    purpose, legId, identity.taskId(), identity.controlEpoch(), goalCount);
             return true;
         } catch (RuntimeException ex) {
             clearStateAndCancel(true, "START_EXCEPTION");
@@ -287,7 +338,12 @@ final class NativeBaritoneNavigator {
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
         boolean predicateSatisfied = world.isStandable(player.blockPos()) && activeTarget.test(player.blockPos());
-        if (predicateSatisfied && (settling || player.onGround())) {
+        if (continuousFollow) {
+            if (activeTarget.test(player.blockPos())) {
+                lastProgressTick = tick;
+                planningStartTick = tick;
+            }
+        } else if (predicateSatisfied && (settling || player.onGround())) {
             if (!settling) {
                 settling = true;
                 settleStartTick = tick;
@@ -334,6 +390,16 @@ final class NativeBaritoneNavigator {
             return failSafe("BARITONE_CANCELED");
         }
         if (!pathing && !calculating && !goalActive) {
+            if (continuousFollow) {
+                if (activeTarget.test(player.blockPos())) {
+                    return Result.MOVING;
+                }
+                planningStartTick = tick;
+                advisoryCalcFailed = false;
+                advisoryCanceled = false;
+                port.startNativeGoal(activeLeg.goal());
+                return Result.MOVING;
+            }
             // A native descent can finish in midair over its endpoint. Wait for the
             // landing and let Baritone correct a one-cell overshoot once.
             if (!landingCorrectionUsed && (landingWaitStart >= 0 || (predicateSatisfied && !player.onGround()))) {
@@ -411,6 +477,7 @@ final class NativeBaritoneNavigator {
         activeTarget = null;
         inputOwner = InputOwner.NONE;
         settling = false;
+        continuousFollow = false;
         settledTicks = 0;
         checkedCurrent = null;
         checkedNext = null;
@@ -454,6 +521,9 @@ final class NativeBaritoneNavigator {
     }
 
     private double nearestGoalDistance(PlayerState player) {
+        if (activeGoalPoints.isEmpty() && activeLeg != null) {
+            return activeLeg.goal().heuristic(player.blockPos().x(), player.blockPos().y(), player.blockPos().z());
+        }
         double best = Double.POSITIVE_INFINITY;
         for (Point g : activeGoalPoints) {
             double d = Math.sqrt(sq(g.x() + 0.5 - player.x()) + sq(g.y() - player.y()) + sq(g.z() + 0.5 - player.z()));

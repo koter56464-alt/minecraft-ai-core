@@ -249,6 +249,58 @@ final class FoodSurvivalTest {
         assertEquals(ControlManager.Authority.HUMAN, control.owner());
     }
 
+    @Test
+    void hudSummaryReflectsFoodActivityTargetAndProgress() {
+        var configRef = new AtomicReference<>(AiCoreConfig.defaults());
+        var food = new AtomicInteger(8);
+        var cleanScore = new AtomicInteger(0);
+        GuardPort port = (GuardPort) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{GuardPort.class}, (p, m, args) -> switch (m.getName()) {
+                    case "inventorySnapshot" -> Map.of();
+                    case "hasUsablePickaxe", "isGuardSafetyRestored" -> true;
+                    case "readSafety" -> new SafetyReading(true, false, false, 300, 300,
+                            food.get(), true, true, false, true, false, true);
+                    default -> m.getReturnType() == boolean.class ? false : m.getReturnType() == int.class ? 0 : null;
+                });
+        BaritonePort baritone = (BaritonePort) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{BaritonePort.class}, (p, m, args) ->
+                        m.getReturnType() == boolean.class ? false : StatusSnapshot.BaritoneStatus.INACTIVE);
+        var engine = new CoreEngine(port, baritone, id -> new BlockValidationPort.Block(false, 1.0f));
+        for (int t = 0; t < CoreEngine.SETTLE_TICKS + 2; t++) {
+            tickEngine(engine, false);
+        }
+
+        FoodSurvivalCoordinator.Port foodPort = new FoodSurvivalCoordinator.Port() {
+            @Override public boolean isEatingFood() { return false; }
+            @Override public int foodLevel() { return food.get(); }
+            @Override public float health() { return 20.0f; }
+            @Override public int cleanFoodScore() { return cleanScore.get(); }
+            @Override public boolean hasCleanFood() { return cleanScore.get() > 0; }
+            @Override public void begin(long tick) { }
+            @Override public StepTickResult tick(long tick, int targetFoodUnits) { return StepTickResult.RUNNING; }
+            @Override public void pause() { }
+            @Override public void stop() { }
+            @Override public String activityLabel() { return "Hunting"; }
+            @Override public String targetLabel() { return "cow"; }
+        };
+        var coordinator = new FoodSurvivalCoordinator(
+                engine, foodPort, configRef::get, () -> false, () -> { }, NOPLogger.NOP_LOGGER);
+
+        assertNull(coordinator.hudSummary());
+        for (int t = 1; t <= 10 && !coordinator.active(); t++) {
+            tickEngine(engine, false);
+            coordinator.tick(t, null, false, false, false);
+        }
+        assertTrue(coordinator.active());
+        cleanScore.set(2);
+        assertEquals("Food [Hunting] cow 2/16", coordinator.hudSummary());
+        assertFalse(coordinator.hudSummary().contains("oak_log"));
+
+        var snap = engine.statusSnapshot();
+        coordinator.suspendForGuard(snap.activeTaskId(), "LOW_FOOD");
+        assertEquals("Food [SUSPENDED] 2/16", coordinator.hudSummary());
+    }
+
     private static void tickEngine(CoreEngine engine, boolean threat) {
         engine.observeWorldTick("sess-food", new CoreEngine.WorldTick(
                 true, false, true, true, true, true, threat, false, StatusSnapshot.BaritoneStatus.INACTIVE));
