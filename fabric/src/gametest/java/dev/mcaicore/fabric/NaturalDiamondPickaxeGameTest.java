@@ -34,7 +34,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
             GameplayTestSupport.command(context, "mcaicore goal diamond_pickaxe 1 48");
             context.waitFor(c -> core.universalGoal().active()
                     || core.universalGoal().state().phase() == UniversalGoalMission.Phase.FAILED, 100);
-            context.waitFor(c -> !core.universalGoal().active(), 14400);
+            context.waitFor(c -> !core.universalGoal().active(), 18000);
             var state = context.computeOnClient(c -> core.universalGoal().state());
             var home = context.computeOnClient(c -> core.recordedMissionHome());
             if (state.phase() != UniversalGoalMission.Phase.SUCCEEDED

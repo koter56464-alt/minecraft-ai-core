@@ -52,7 +52,7 @@ Pure Java 21 domain package (zero Minecraft/Fabric imports, fully deterministic)
 - Places a crafting table on a verified safe, non-protected floor cell via `gameMode.useItemOn(...)` and verifies `Blocks.CRAFTING_TABLE` before opening it.
 - Reuses `NativeBaritoneNavigator` + `BaritoneSettingsScope` for all navigation legs and drop pickups, and `WorldKnowledgeStore` for remembering discovered crafting tables.
 - Adapts AltoClef's search and acquisition pattern. Scan client-loaded chunks, try safe cave approaches, and explore a bounded set of new chunks when local sources are exhausted. For buried ores, each excavation leg checks the footing, fluid, gravity blocks, and structure protections before clearing one step with vanilla mining. The movement leg uses Baritone with a one-block dry fall limit to support the return journey.
-- Reserves the floors the player traverses for the return journey and keeps their walking space clear of new workstations. When a mining pocket has no safe placement site, Baritone can retrace to an earlier waypoint.
+- Reserves the floors the player traverses for the return journey and keeps their walking space clear of new workstations. At an excavation dead end, Baritone retraces to a verified landing to try a different branch. When a mining pocket has no safe placement site, it can retrace to an earlier waypoint.
 - Confirms a gathered resource using the exact client-observed drop, the vanilla pickup packet for this player, removal of the targeted source block, and the inventory increase. The pickup and block update may arrive in either order.
 
 ### Pillar 4: Smart Food Selection, Hotbar Replenishment & Hostile Threat Assessment

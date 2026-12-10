@@ -60,7 +60,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int MAX_EXPLORE_LEGS = 24;
     private static final int MAX_HOME_DISTANCE = 96;
     private static final int MAX_EXCAVATION_LEGS = 120;
-    private static final int MAX_FAILED_ORE_APPROACHES = 6;
+    private static final int MAX_FAILED_APPROACHES = 6;
     private static final ItemRecipe.GatherSource EXCAVATION_TOOL = new ItemRecipe.GatherSource(
             "minecraft:cobblestone", List.of("minecraft:stone"), ItemRecipe.ToolTier.WOOD, "PICKAXE", false);
 
@@ -98,10 +98,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final ArrayList<BlockPos> oreCandidates = new ArrayList<>();
     private final Set<BlockPos> veinHints = new HashSet<>();
     private final Set<BlockPos> excavationVisited = new HashSet<>();
+    private final ArrayDeque<BlockPos> excavationTrail = new ArrayDeque<>();
     private BlockOptionalMetaLookup oreFilter;
     private List<BlockPos> oreApproaches = List.of();
     private int approachSettleRetries;
     private int failedOreApproaches;
+    private int failedGatherApproaches;
     private boolean singleTargetRoutes;
     private final Set<BlockPos> excludedBlocks = new HashSet<>();
     private boolean breaking;
@@ -126,6 +128,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private int explorationAttempts;
     private long homeStarted = -1;
     private BlockPos excavationLanding;
+    private BlockPos excavationDeparture;
     private BlockPos excavationBlock;
     private List<BlockPos> excavationClearance = List.of();
     private long excavationBreakStarted;
@@ -442,12 +445,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.oreCandidates.clear();
         this.veinHints.clear();
         this.excavationVisited.clear();
+        this.excavationTrail.clear();
         this.excavationLegs = 0;
         this.oreApproaches = List.of();
         this.exploredChunks.clear();
         this.explorationAttempts = 0;
         this.approachSettleRetries = 0;
         this.failedOreApproaches = 0;
+        this.failedGatherApproaches = 0;
         this.singleTargetRoutes = false;
         this.craftBegun = false;
         this.placeAttempts = 0;
@@ -502,6 +507,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             pickupWaitUntil = 0;
             pickupRouteAttempts = 0;
             excavationLanding = null;
+            excavationDeparture = null;
             excavationBlock = null;
             excavationClearance = List.of();
             explorationLegActive = false;
@@ -591,7 +597,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 case MOVING -> StepTickResult.RUNNING;
                 case REACHED -> StepTickResult.RUNNING;
                 case FAILED -> {
-                    if (targetBlock != null) excludedBlocks.add(targetBlock);
+                    if (targetBlock != null) {
+                        excludedBlocks.add(targetBlock);
+                        failedGatherApproaches++;
+                    }
                     targetBlock = null;
                     yield StepTickResult.RUNNING;
                 }
@@ -623,7 +632,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (step.gatherSource().isTreeLog() || isOre(step.gatherSource())) {
                 if (!scanOreChunks(step.gatherSource(), tick)) return StepTickResult.RUNNING;
                 boolean ore = isOre(step.gatherSource());
-                if ((!ore || failedOreApproaches < MAX_FAILED_ORE_APPROACHES)
+                if ((!ore || failedOreApproaches < MAX_FAILED_APPROACHES)
                         && selectOrApproachOre(step.gatherSource(), tick)) {
                     if (targetBlock == null) return StepTickResult.RUNNING;
                 } else {
@@ -632,7 +641,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     return exploreGatherFrontier(tick);
                 }
             } else {
-                targetBlock = findNearestGatherBlock(step.gatherSource());
+                targetBlock = findNearestGatherBlock(step.gatherSource(),
+                        failedGatherApproaches >= MAX_FAILED_APPROACHES);
             }
             if (targetBlock == null) {
                 return exploreGatherFrontier(tick);
@@ -647,6 +657,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             List<Point> goals = approachCellsFor(targetBlock);
             if (goals.isEmpty()) {
                 excludedBlocks.add(targetBlock);
+                failedGatherApproaches++;
                 targetBlock = null;
                 return StepTickResult.RUNNING;
             }
@@ -655,6 +666,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT);
             if (!started) {
                 excludedBlocks.add(targetBlock);
+                failedGatherApproaches++;
                 targetBlock = null;
             }
             return StepTickResult.RUNNING;
@@ -672,6 +684,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         if (!breaking) {
+            failedGatherApproaches = 0;
             dropOrigin = targetBlock;
             recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
             breaking = true;
@@ -728,6 +741,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         if (candidate == null) {
+            // Revisit a confirmed earlier landing before abandoning the cave.
+            // Previously attempted cells remain excluded so the next branch differs.
+            for (int attempts = 0; attempts < 3 && !excavationTrail.isEmpty(); attempts++) {
+                BlockPos prior = excavationTrail.removeLast();
+                if (!prior.equals(player) && startHomeLeg("GOAL_EXCAVATION_BACKTRACK", prior, tick)) {
+                    excavationLanding = prior;
+                    excavationDeparture = null;
+                    return true;
+                }
+            }
             log.info("MCAICORE autonomy_excavation_no_safe_step resource={} player={} candidates={}",
                     source.itemId(), player.toShortString(), veinHints.size());
             return false;
@@ -735,6 +758,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         excavationVisited.add(player);
         excavationVisited.add(candidate);
         excavationLanding = candidate;
+        excavationDeparture = player;
         excavationClearance = clearance;
         excavationLegs++;
         if (excavationLegs == 1 || excavationLegs % 10 == 0) {
@@ -752,7 +776,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private StepTickResult tickExcavation(ItemRecipe.GatherSource source, long tick) {
         if (nativeNav.isActive()) {
-            if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            var result = nativeNav.tick(tick);
+            if (result == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            if (result == NativeBaritoneNavigator.Result.REACHED && excavationDeparture != null) {
+                excavationTrail.addLast(excavationDeparture);
+            }
             finishExcavationLeg(source);
             return StepTickResult.RUNNING;
         }
@@ -777,7 +805,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockHitResult hit = liveHit(pos, 0);
             var state = client.level.getBlockState(pos);
             if (hit == null || tick - excavationBreakStarted >= CoreEngine.STUCK_TIMEOUT
-                    || (!state.is(Blocks.DIRT) && !state.is(Blocks.GRASS_BLOCK)
+                    || (!softExcavationBlock(state)
                     && !selectToolFor(EXCAVATION_TOOL, state))) {
                 finishExcavationLeg(source);
                 return StepTickResult.RUNNING;
@@ -800,6 +828,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private void finishExcavationLeg(ItemRecipe.GatherSource source) {
         stopBreaking();
         excavationLanding = null;
+        excavationDeparture = null;
         excavationBlock = null;
         excavationClearance = List.of();
         BlockPos player = client.player.blockPosition();
@@ -817,9 +846,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (!isLoaded(pos) || protection.isProtectedForTravel(pos)) return false;
         var block = client.level.getBlockState(pos);
         if (!clear(toPoint(pos)) && travelledFloors.contains(pos)) return false;
-        if (!clear(toPoint(pos)) && !(block.is(Blocks.STONE) || block.is(Blocks.DEEPSLATE)
+        if (!clear(toPoint(pos)) && !(softExcavationBlock(block) || block.is(Blocks.STONE) || block.is(Blocks.DEEPSLATE)
                 || block.is(Blocks.ANDESITE) || block.is(Blocks.DIORITE) || block.is(Blocks.GRANITE)
-                || block.is(Blocks.DIRT) || block.is(Blocks.GRASS_BLOCK) || block.is(Blocks.TUFF))) return false;
+                || block.is(Blocks.TUFF) || block.is(Blocks.CALCITE) || block.is(Blocks.DRIPSTONE_BLOCK)
+                || block.is(Blocks.SANDSTONE) || block.is(Blocks.RED_SANDSTONE))) return false;
         if (client.level.getBlockState(pos.above()).getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
             return false;
         }
@@ -830,6 +860,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return clear(toPoint(pos)) || !protection.inspectHarvestTarget(pos, true).protectedCell();
     }
 
+    private static boolean softExcavationBlock(BlockState state) {
+        return state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.ROOTED_DIRT)
+                || state.is(Blocks.CLAY) || state.is(Blocks.MOSS_BLOCK);
+    }
+
     private StepTickResult exploreGatherFrontier(long tick) {
         StepTickResult result = exploreForSources(searchRadius, tick, isOre(gatherSource));
         if (result.outcome() != UniversalGoalMission.StepOutcome.STEP_COMPLETED) return result;
@@ -838,6 +873,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         oreChunks.clear();
         singleTargetRoutes = false;
         failedOreApproaches = 0;
+        failedGatherApproaches = 0;
         return StepTickResult.RUNNING;
     }
 
@@ -1112,11 +1148,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return dx * dx + dz * dz;
     }
 
-    private BlockPos findNearestGatherBlock(ItemRecipe.GatherSource source) {
+    private BlockPos findNearestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach) {
         if (client.player == null || client.level == null || source == null) return null;
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
-        int r = searchRadius;
+        int r = requireReach ? Math.min(5, searchRadius) : searchRadius;
         BlockPos best = null;
         double bestDist = Double.POSITIVE_INFINITY;
         for (int dx = -r; dx <= r; dx++) {
@@ -1127,6 +1163,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (travelledFloors.contains(p) || excludedBlocks.contains(p) || !isLoaded(p)) continue;
                     if (!matchesGatherBlock(p, source)) continue;
                     if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
+                    if (requireReach && liveHit(p, 0) == null) continue;
                     double d = p.distSqr(origin);
                     if (d >= bestDist) continue;
                     if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
