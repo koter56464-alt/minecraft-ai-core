@@ -446,7 +446,7 @@ final class AiCoreConfigAndGuiTest {
                 true, true, true, true, "C4_NATIVE",
                 "task-oak-1", "minecraft:oak_log", 9, 16, C4OakMission.Phase.MINING, null,
                 false, null, 0, 9L, true, null, null, "NONE",
-                "10, 64, -5", true, false, false, List.of("trace-1"), false, true, true);
+                "10, 64, -5", true, false, false, List.of("trace-1"), false, true, true, null, null);
 
         var compact = AiCoreHudOverlay.buildLines(AiCoreConfig.defaults().withHudDetailed(false), snap);
         assertTrue(compact.stream().anyMatch(l -> l.text().contains("AI Core [ON]")));
@@ -456,6 +456,20 @@ final class AiCoreConfigAndGuiTest {
         var detailed = AiCoreHudOverlay.buildLines(AiCoreConfig.defaults().withHudDetailed(true), snap);
         assertTrue(detailed.stream().anyMatch(l -> l.text().contains("Epoch: 7")));
         assertTrue(detailed.stream().anyMatch(l -> l.text().contains("Scope: C4_NATIVE")));
+        assertTrue(detailed.stream().anyMatch(l -> l.text().contains("Prot: ON")));
         assertTrue(detailed.stream().anyMatch(l -> l.text().contains("Home: 10, 64, -5 (safe)")));
+
+        var goalSnap = new AiCoreGuiController.LiveSnapshot(
+                true, ControlOwner.AGENT, ControlManager.HumanHold.NONE, 8L,
+                CoreEngine.Status.RUNNING, CoreEngine.GuardMode.NONE, GuardPlan.Action.NONE, "NONE",
+                false, false, false, true, true, true, true, true, false, "INTEGRATED_SERVER", false,
+                true, true, true, true, "C4_NATIVE",
+                "goal-1", null, 0, 1, C4OakMission.Phase.IDLE, null,
+                false, null, 0, 0L, true, null, null, "NONE",
+                "10, 64, -5", true, false, false, List.of(), false, true, true,
+                "Goal stone_pickaxe 0/1 [2/5 CRAFT_2X2]", "Know: T=1 F=0 S=0 Z=1");
+        assertEquals("Goal stone_pickaxe 0/1 [2/5 CRAFT_2X2]", goalSnap.missionSummary());
+        var goalLines = AiCoreHudOverlay.buildLines(AiCoreConfig.defaults().withHudDetailed(false), goalSnap);
+        assertTrue(goalLines.stream().anyMatch(l -> l.text().contains("Goal stone_pickaxe 0/1 [2/5 CRAFT_2X2]")));
     }
 }

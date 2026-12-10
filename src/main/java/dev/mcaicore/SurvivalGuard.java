@@ -13,12 +13,6 @@ public final class SurvivalGuard {
                          boolean hostileThreatRetreat) {
         public static final Policy DEFAULT = new Policy(true, true, 12, 6, 120, true, true);
 
-        public Policy(boolean enabled, boolean autoEatEnabled, int autoEatFoodThreshold,
-                      int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool) {
-            this(enabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
-                    lowAirThreshold, protectCriticalTool, true);
-        }
-
         public Policy {
             autoEatFoodThreshold = Math.clamp(autoEatFoodThreshold, 2, 19);
             lowHealthRetreatThreshold = Math.clamp(lowHealthRetreatThreshold, 2, 16);

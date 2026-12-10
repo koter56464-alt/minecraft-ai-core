@@ -1111,7 +1111,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         return control.tick(() -> {
             var snap = engine.statusSnapshot();
             if (!snap.inWorld()) return "ERROR:No active world";
-            if (snap.activeTaskId() != null || universalGoal.active() || pendingGoal != null) {
+            if (snap.activeTaskId() != null || universalGoal.active() || pendingGoal != null
+                    || c4Commands.hasPendingStart() || c4Commands.sequenceReserved()
+                    || commands.hasPendingCommands()) {
                 return "ERROR:Another mission or goal is already active";
             }
             pendingGoal = new PendingGoal(req.itemId(), req.count(), req.radius(),
@@ -1255,7 +1257,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         false, false, false, config.baritoneAllowSprint(), "NONE",
                         null, null, 0, 0, dev.mcaicore.C4OakMission.Phase.IDLE, null,
                         false, null, 0, 0L, false, null, null, c4Commands.lastStartRejection(),
-                        null, false, false, false, List.of(), false, false, false);
+                        null, false, false, false, List.of(), false, false, false, null, null);
             }
             if (cachedSnapshot != null && cachedSnapshotTick == clientTicks) {
                 return cachedSnapshot;
@@ -1283,15 +1285,20 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         || c4Commands.hasPendingStart() || commands.hasPendingCommands();
                 String goalSummary = formatUniversalGoalSummary(snap);
                 String knowledgeSummary = formatKnowledgeSummary();
-                int progressConfirmed = c4State != null && oakMission != null && oakMission.owns(snap)
-                        ? report.confirmedTargetCount()
-                        : snap.activeTaskId() != null
-                                ? (snap.minedCount() != null ? snap.minedCount() : report.confirmedTargetCount())
-                                : c4State != null ? c4State.confirmed() : 0;
-                int progressTarget = snap.targetCount() != null
-                        ? snap.targetCount()
-                        : (c4State != null && c4State.phase() != dev.mcaicore.C4OakMission.Phase.IDLE
-                                ? dev.mcaicore.C4OakMission.REQUIRED : 0);
+                var goalState = universalGoal != null && universalGoal.owns(snap) ? universalGoal.state() : null;
+                int progressConfirmed = goalState != null
+                        ? goalState.currentCount()
+                        : c4State != null && oakMission != null && oakMission.owns(snap)
+                                ? report.confirmedTargetCount()
+                                : snap.activeTaskId() != null
+                                        ? (snap.minedCount() != null ? snap.minedCount() : report.confirmedTargetCount())
+                                        : c4State != null ? c4State.confirmed() : 0;
+                int progressTarget = goalState != null
+                        ? goalState.targetCount()
+                        : snap.targetCount() != null
+                                ? snap.targetCount()
+                                : (c4State != null && c4State.phase() != dev.mcaicore.C4OakMission.Phase.IDLE
+                                        ? dev.mcaicore.C4OakMission.REQUIRED : 0);
                 var readiness = lastInputReadiness;
                 boolean bridgeAvail = c4Commands.isBridgeEmergencyStopAvailable(client.getSingleplayerServer() != null);
                 return new LiveSnapshot(
@@ -1389,10 +1396,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     return ActionResult.rejected("Applied live, failed to save config: " + ex.getMessage());
                 }
             }
-            LOG.info("MCAICORE config_updated autonomy={} bg={} screen={} sprint={} guard={} autoEat={} hud={}",
+            LOG.info("MCAICORE config_updated autonomy={} bg={} screen={} sprint={} guard={} autoEat={} protect={} hostileRetreat={} hud={}",
                     finalEffective.autonomyEnabled(), finalEffective.backgroundAutonomy(),
                     finalEffective.openScreenAutonomy(), finalEffective.baritoneAllowSprint(),
                     finalEffective.survivalGuardEnabled(), finalEffective.autoEatEnabled(),
+                    finalEffective.protectStructures(), finalEffective.hostileThreatRetreat(),
                     finalEffective.hudEnabled());
             return ActionResult.success(cancelledMission[0]
                     ? "Autonomy disabled; active mission cancelled & settings saved"

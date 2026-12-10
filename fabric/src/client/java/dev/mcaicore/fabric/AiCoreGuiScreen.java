@@ -471,7 +471,8 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         if (autoEatToggle != null) autoEatToggle.active = guardOn;
         if (autoEatSlider != null) autoEatSlider.active = guardOn && cfg.autoEatEnabled();
         if (lowHealthSlider != null) lowHealthSlider.active = guardOn;
-        if (lowAirSlider != null) lowAirSlider.active = guardOn;
+        // Drowning rescue is life-critical and always active, so Seek Air remains adjustable.
+        if (lowAirSlider != null) lowAirSlider.active = true;
         if (eatTimeoutSlider != null) eatTimeoutSlider.active = guardOn && cfg.autoEatEnabled();
         if (protectToolToggle != null) protectToolToggle.active = guardOn;
         if (hostileThreatToggle != null) hostileThreatToggle.active = guardOn;
@@ -592,8 +593,10 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
                         + " status=" + snap.engineStatus(),
                 "Guard: mode=" + snap.guardMode() + " act=" + snap.guardAction() + " reason=" + snap.guardReason()
                         + " airLatch=" + snap.seekAirLatch() + " threat=" + snap.threatPresent(),
-                "Mission: phase=" + snap.c4Phase() + " task=" + (snap.activeTaskId() == null ? "none" : snap.activeTaskId())
-                        + " prog=" + snap.progressConfirmed() + "/" + snap.progressTarget(),
+                snap.universalGoalSummary() != null && !snap.universalGoalSummary().isBlank()
+                        ? "Mission: " + snap.universalGoalSummary()
+                        : "Mission: phase=" + snap.c4Phase() + " task=" + (snap.activeTaskId() == null ? "none" : snap.activeTaskId())
+                                + " prog=" + snap.progressConfirmed() + "/" + snap.progressTarget(),
                 "Sequence: active=" + snap.c4SequenceActive() + " queued=" + snap.c4SequenceQueued()
                         + " total=" + snap.c4SessionConfirmedTotal()
                         + " lastRej=" + (snap.lastStartRejection() == null ? "NONE" : snap.lastStartRejection()),

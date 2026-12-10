@@ -75,32 +75,6 @@ public interface AiCoreGuiController {
             String universalGoalSummary,
             String knowledgeSummary) {
 
-        public LiveSnapshot(
-                boolean inWorld, ControlOwner owner, ControlManager.HumanHold hold, long controlEpoch,
-                CoreEngine.Status engineStatus, CoreEngine.GuardMode guardMode, GuardPlan.Action guardAction,
-                String guardReason, boolean seekAirLatch, boolean threatPresent, boolean paused,
-                boolean windowActive, boolean inputReady, boolean humanInputReady, boolean autonomousReady,
-                boolean autonomousScreen, boolean bridgeEstopAvailable, String connectionCapability,
-                boolean emergencyKeyHeld, boolean baritoneGoalActive, boolean baritonePathing,
-                boolean baritoneIssued, boolean baritoneLiveAllowSprint, String baritoneScopeOwner,
-                String activeTaskId, String targetBlockId, int progressConfirmed, int progressTarget,
-                C4OakMission.Phase c4Phase, String c4Reason, boolean c4SequenceActive, String c4SequenceId,
-                int c4SequenceQueued, long c4SessionConfirmedTotal, boolean missionCancellable,
-                String lastTaskOutcome, String lastTaskReason, String lastStartRejection,
-                String homeCoords, boolean homeVerified, boolean atHome, boolean returnHomeRequested,
-                List<String> recentTrace, boolean canReleaseControl, boolean canSetHome, boolean canReturnHome) {
-            this(inWorld, owner, hold, controlEpoch, engineStatus, guardMode, guardAction, guardReason,
-                    seekAirLatch, threatPresent, paused, windowActive, inputReady, humanInputReady,
-                    autonomousReady, autonomousScreen, bridgeEstopAvailable, connectionCapability,
-                    emergencyKeyHeld, baritoneGoalActive, baritonePathing, baritoneIssued,
-                    baritoneLiveAllowSprint, baritoneScopeOwner, activeTaskId, targetBlockId,
-                    progressConfirmed, progressTarget, c4Phase, c4Reason, c4SequenceActive, c4SequenceId,
-                    c4SequenceQueued, c4SessionConfirmedTotal, missionCancellable, lastTaskOutcome,
-                    lastTaskReason, lastStartRejection, homeCoords, homeVerified, atHome,
-                    returnHomeRequested, recentTrace, canReleaseControl, canSetHome, canReturnHome,
-                    null, null);
-        }
-
         public LiveSnapshot {
             owner = owner == null ? ControlOwner.NONE : owner;
             hold = hold == null ? ControlManager.HumanHold.NONE : hold;
