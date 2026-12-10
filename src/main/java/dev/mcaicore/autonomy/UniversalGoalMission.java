@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Event-driven, multi-step autonomous goal coordinator executing under the existing
@@ -53,6 +54,7 @@ public final class UniversalGoalMission {
     public interface Actuator {
         Map<String, Integer> inventorySnapshot();
         boolean hasNearbyCraftingTable();
+        default Predicate<ItemRecipe.GatherSource> availableSources(int radius) { return source -> true; }
         void beginStep(PlanStep step, int searchRadius, long tick);
         StepTickResult tickStep(PlanStep step, long tick);
         void pause();
@@ -134,7 +136,7 @@ public final class UniversalGoalMission {
         if (!Objects.equals(requestedSession, snapshot.sessionId())) { feedback.accept("SESSION_MISMATCH"); return false; }
 
         PlanResult plan = planner.plan(normalized, desiredTotalCount,
-                actuator.inventorySnapshot(), actuator.hasNearbyCraftingTable());
+                actuator.inventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(clampedRadius));
         if (!plan.ok()) {
             feedback.accept(plan.failureReason());
             return false;
@@ -217,13 +219,6 @@ public final class UniversalGoalMission {
             renewAt = now + C4OakMission.RENEW_INTERVAL;
         }
 
-        // Check if overall target is already satisfied in live inventory.
-        int haveTarget = actuator.inventorySnapshot().getOrDefault(targetItem, 0);
-        if (haveTarget >= targetCount) {
-            finish(Phase.SUCCEEDED, "GOAL_REACHED", TaskOutcome.COMPLETED_CONFIRMED);
-            return;
-        }
-
         if (stepIndex >= steps.size()) {
             // Re-evaluate remaining deficit cleanly once all steps completed.
             if (!replan("POST_PLAN_DEFICIT", now)) {
@@ -246,7 +241,7 @@ public final class UniversalGoalMission {
                 stepIndex++;
                 stepStarted = false;
                 int afterHave = actuator.inventorySnapshot().getOrDefault(targetItem, 0);
-                if (afterHave >= targetCount) {
+                if (targetItem.equals(current.outputItem()) && afterHave >= targetCount) {
                     finish(Phase.SUCCEEDED, "GOAL_REACHED", TaskOutcome.COMPLETED_CONFIRMED);
                 }
             }
@@ -266,7 +261,7 @@ public final class UniversalGoalMission {
         if (replans >= MAX_REPLANS) return false;
         replans++;
         PlanResult next = planner.plan(targetItem, targetCount,
-                actuator.inventorySnapshot(), actuator.hasNearbyCraftingTable());
+                actuator.inventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(searchRadius));
         if (!next.ok()) {
             reason = next.failureReason();
             return false;

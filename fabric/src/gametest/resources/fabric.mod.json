@@ -7,6 +7,8 @@
   "entrypoints": {
     "fabric-client-gametest": [
       "dev.mcaicore.fabric.AutonomyCapabilitiesGameTest",
+      "dev.mcaicore.fabric.NaturalDiamondPickaxeGameTest",
+      "dev.mcaicore.fabric.DiamondPickaxeFurnaceGameTest",
       "dev.mcaicore.fabric.AiCoreGuiGameTest",
       "dev.mcaicore.fabric.HumanControlGameTest",
       "dev.mcaicore.fabric.OpenScreenAutonomyGameTest",

@@ -23,6 +23,9 @@ public final class RecipeCatalog {
     public static final String COBBLESTONE = "minecraft:cobblestone";
     public static final String COAL = "minecraft:coal";
     public static final String IRON_INGOT = "minecraft:iron_ingot";
+    public static final String FURNACE = "minecraft:furnace";
+    public static final String RAW_IRON = "minecraft:raw_iron";
+    public static final String DIAMOND = "minecraft:diamond";
 
     private static final RecipeCatalog DEFAULT = createDefault();
 
@@ -117,6 +120,7 @@ public final class RecipeCatalog {
             addRecipe(recipes, ItemRecipe.grid2x2(planks, 4, log, null, null, null));
             addRecipe(recipes, ItemRecipe.grid2x2(CRAFTING_TABLE, 1, planks, planks, planks, planks));
             addRecipe(recipes, ItemRecipe.grid2x2(STICK, 4, planks, null, planks, null));
+            addRecipe(recipes, ItemRecipe.smelting(IRON_INGOT, RAW_IRON, planks));
             addRecipe(recipes, ItemRecipe.grid3x3("minecraft:chest", 1,
                     planks, planks, planks,
                     planks, null, planks,
@@ -165,8 +169,10 @@ public final class RecipeCatalog {
                 List.of("minecraft:deepslate", "minecraft:cobbled_deepslate"), ToolTier.WOOD, "PICKAXE", false));
         gather.put(COAL, new GatherSource(COAL,
                 List.of("minecraft:coal_ore", "minecraft:deepslate_coal_ore"), ToolTier.WOOD, "PICKAXE", false));
-        gather.put("minecraft:raw_iron", new GatherSource("minecraft:raw_iron",
+        gather.put(RAW_IRON, new GatherSource(RAW_IRON,
                 List.of("minecraft:iron_ore", "minecraft:deepslate_iron_ore"), ToolTier.STONE, "PICKAXE", false));
+        gather.put(DIAMOND, new GatherSource(DIAMOND,
+                List.of("minecraft:diamond_ore", "minecraft:deepslate_diamond_ore"), ToolTier.IRON, "PICKAXE", false));
         gather.put("minecraft:raw_copper", new GatherSource("minecraft:raw_copper",
                 List.of("minecraft:copper_ore", "minecraft:deepslate_copper_ore"), ToolTier.STONE, "PICKAXE", false));
         gather.put("minecraft:dirt", new GatherSource("minecraft:dirt",
@@ -179,6 +185,12 @@ public final class RecipeCatalog {
                 List.of("minecraft:clay"), ToolTier.NONE, "SHOVEL", false));
         gather.put("minecraft:sugar_cane", new GatherSource("minecraft:sugar_cane",
                 List.of("minecraft:sugar_cane"), ToolTier.NONE, "ANY", false));
+
+        addRecipe(recipes, ItemRecipe.smelting(IRON_INGOT, RAW_IRON, COAL));
+        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_pickaxe", 1,
+                DIAMOND, DIAMOND, DIAMOND,
+                null, STICK, null,
+                null, STICK, null));
 
         // Stone tier tools & furnace.
         addRecipe(recipes, ItemRecipe.grid3x3("minecraft:furnace", 1,

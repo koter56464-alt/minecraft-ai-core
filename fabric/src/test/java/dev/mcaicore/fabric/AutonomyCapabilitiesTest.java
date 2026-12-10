@@ -75,6 +75,32 @@ final class AutonomyCapabilitiesTest {
     }
 
     @Test
+    void plannerAddsFurnaceAndOrderedDiamondPrerequisites() {
+        var plan = new ResourceDependencyPlanner().plan("diamond_pickaxe", 1, Map.of(), false);
+        assertTrue(plan.ok(), plan.failureReason());
+        var steps = plan.steps().stream().map(PlanStep::summary).toList();
+        int stone = steps.indexOf("Craft(3x3) 1x stone_pickaxe");
+        int ironOre = steps.indexOf("Gather 3x raw_iron");
+        int furnace = steps.indexOf("Ensure furnace");
+        int smelt = steps.indexOf("Smelt 3x iron_ingot");
+        int iron = steps.indexOf("Craft(3x3) 1x iron_pickaxe");
+        int diamondOre = steps.indexOf("Gather 3x diamond");
+        assertTrue(stone >= 0 && stone < ironOre && furnace >= 0 && furnace < smelt && ironOre < smelt
+                && smelt < iron && iron < diamondOre && diamondOre < steps.size() - 1, steps.toString());
+        assertEquals("Craft(3x3) 1x diamond_pickaxe", steps.getLast());
+
+        var equipped = new ResourceDependencyPlanner().plan("diamond_pickaxe", 1,
+                Map.of("iron_pickaxe", 1, "stick", 2), true);
+        assertEquals(List.of(StepKind.GATHER_BLOCK, StepKind.CRAFT_3X3),
+                equipped.steps().stream().map(PlanStep::kind).toList());
+
+        var birch = new ResourceDependencyPlanner().plan("diamond_pickaxe", 1, Map.of(), false,
+                source -> !source.isTreeLog() || source.itemId().equals("minecraft:birch_log"));
+        assertTrue(birch.ok(), birch.failureReason());
+        assertTrue(birch.steps().stream().anyMatch(step -> step.outputItem().equals("minecraft:birch_log")));
+    }
+
+    @Test
     void plannerPrunesOwnedMaterialsAndNearbyCraftingTable() {
         var planner = new ResourceDependencyPlanner();
         // Already owns cobblestone x3, stick x2, and has a nearby crafting table.

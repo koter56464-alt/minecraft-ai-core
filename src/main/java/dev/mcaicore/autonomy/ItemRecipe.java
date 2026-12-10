@@ -56,10 +56,10 @@ public record ItemRecipe(
     public ItemRecipe {
         Objects.requireNonNull(outputItem, "outputItem");
         if (outputCount < 1) throw new IllegalArgumentException("outputCount must be >= 1");
-        if (gridSize != 2 && gridSize != 3) throw new IllegalArgumentException("gridSize must be 2 or 3");
+        if (gridSize != 0 && gridSize != 2 && gridSize != 3) throw new IllegalArgumentException("Invalid recipe grid");
         Objects.requireNonNull(slots, "slots");
-        if (slots.size() != gridSize * gridSize) {
-            throw new IllegalArgumentException("slots size must match gridSize*gridSize");
+        if (slots.size() != (gridSize == 0 ? 2 : gridSize * gridSize)) {
+            throw new IllegalArgumentException("Recipe slots do not match its workstation");
         }
         // Preserve nulls (empty crafting slots) inside an unmodifiable copy.
         slots = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(slots));
@@ -67,6 +67,14 @@ public record ItemRecipe(
 
     public boolean requiresCraftingTable() {
         return gridSize == 3;
+    }
+
+    public boolean requiresFurnace() {
+        return gridSize == 0;
+    }
+
+    public static ItemRecipe smelting(String output, String ingredient, String fuel) {
+        return new ItemRecipe(output, 1, 0, List.of(ingredient, fuel));
     }
 
     /** Returns deterministic ingredient counts required per single craft execution. */

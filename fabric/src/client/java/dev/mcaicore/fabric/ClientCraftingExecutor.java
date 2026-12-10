@@ -1,12 +1,11 @@
 package dev.mcaicore.fabric;
 
 import dev.mcaicore.autonomy.ItemRecipe;
-import dev.mcaicore.autonomy.RecipeCatalog;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
+import net.minecraft.client.gui.screens.inventory.CraftingScreen;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -14,6 +13,7 @@ import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -49,41 +49,61 @@ final class ClientCraftingExecutor {
     private int craftsRemaining;
     private int expectedMinOutput;
     private BlockPos tablePos;
+    private BlockHitResult tableHit;
     private CraftPhase phase;
     private int gridCursor;
     private int sourceMenuSlot = -1;
     private int ticksInPhase;
     private long startTick;
     private long lastClickTick = -100;
+    private CraftingMenu openedTable;
+    private boolean openingTable;
 
     ClientCraftingExecutor(Minecraft client, Logger log) {
         this.client = Objects.requireNonNull(client, "client");
         this.log = Objects.requireNonNull(log, "log");
     }
 
-    void beginCraft(ItemRecipe recipe, int targetOutputAmount, BlockPos craftingTablePos, long tick) {
+    void beginCraft(ItemRecipe recipe, int targetOutputAmount, BlockHitResult hit, long tick) {
         this.activeRecipe = Objects.requireNonNull(recipe, "recipe");
         this.craftsRemaining = Math.max(1, (targetOutputAmount + recipe.outputCount() - 1) / recipe.outputCount());
         this.expectedMinOutput = countItemInInventory(recipe.outputItem()) + targetOutputAmount;
-        this.tablePos = craftingTablePos == null ? null : craftingTablePos.immutable();
+        this.tableHit = hit;
+        this.tablePos = hit == null ? null : hit.getBlockPos().immutable();
         this.phase = recipe.requiresCraftingTable() ? CraftPhase.OPEN_TABLE : CraftPhase.CLEAR_CARRIED;
         this.gridCursor = 0;
         this.sourceMenuSlot = -1;
         this.ticksInPhase = 0;
         this.startTick = tick;
         this.lastClickTick = -100;
+        this.openedTable = null;
+        this.openingTable = false;
+    }
+
+    boolean ownsScreen() {
+        return openingTable && client.player != null && client.gui.screen() instanceof CraftingScreen screen
+                && screen.getMenu() == client.player.containerMenu
+                && (openedTable == null || openedTable == screen.getMenu());
+    }
+
+    void releaseMenuToPlayer() {
+        activeRecipe = null;
+        phase = null;
+        sourceMenuSlot = -1;
+        openedTable = null;
+        openingTable = false;
+        tableHit = null;
+        tablePos = null;
     }
 
     void stop() {
+        if (activeRecipe == null) return;
         if (client.player != null && client.gameMode != null) {
             try {
                 AbstractContainerMenu menu = client.player.containerMenu;
-                if (menu instanceof CraftingMenu) {
+                if (ownsScreen()) {
                     client.player.closeContainer();
-                    if (client.gui != null && client.gui.screen() != null) {
-                        client.gui.setScreen(null);
-                    }
-                } else if (menu instanceof InventoryMenu invMenu) {
+                } else if (!activeRecipe.requiresCraftingTable() && menu instanceof InventoryMenu invMenu) {
                     if (!invMenu.getCarried().isEmpty()) {
                         int free = findFreeStorageSlot(invMenu, InventoryMenu.INV_SLOT_START, InventoryMenu.USE_ROW_SLOT_END);
                         if (free >= 0) {
@@ -98,14 +118,15 @@ final class ClientCraftingExecutor {
                 }
             } catch (RuntimeException ignored) { }
         }
-        activeRecipe = null;
-        phase = null;
-        sourceMenuSlot = -1;
+        releaseMenuToPlayer();
     }
 
     StepTickResult tickCraft(long tick) {
         if (activeRecipe == null || client.player == null || client.gameMode == null || client.level == null) {
             return StepTickResult.failed("CRAFT_ENV_UNAVAILABLE");
+        }
+        if (!activeRecipe.requiresCraftingTable() && client.player.containerMenu != client.player.inventoryMenu) {
+            return StepTickResult.failed("INVENTORY_MENU_IN_USE");
         }
         if (tick - startTick > STEP_TIMEOUT_TICKS) {
             stop();
@@ -119,16 +140,20 @@ final class ClientCraftingExecutor {
                     stop();
                     return StepTickResult.replan("CRAFTING_TABLE_MISSING");
                 }
-                if (client.player.containerMenu instanceof CraftingMenu) {
+                if (ownsScreen() && client.player.containerMenu instanceof CraftingMenu opened) {
+                    openedTable = opened;
                     phase = CraftPhase.CLEAR_CARRIED;
                     ticksInPhase = 0;
                     return StepTickResult.RUNNING;
                 }
-                if (ticksInPhase == 1 || ticksInPhase % 10 == 0) {
-                    Vec3 hitPos = Vec3.atCenterOf(tablePos);
-                    lookAt(hitPos);
-                    var hit = new BlockHitResult(hitPos, Direction.UP, tablePos, false);
-                    client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+                if (!openingTable) {
+                    if (client.gui.screen() != null || client.player.containerMenu != client.player.inventoryMenu
+                            || !client.player.containerMenu.getCarried().isEmpty()) {
+                        return StepTickResult.failed("CRAFTING_MENU_BUSY");
+                    }
+                    lookAt(tableHit.getLocation());
+                    openingTable = true;
+                    client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, tableHit);
                 }
                 if (ticksInPhase > 30) {
                     stop();
@@ -136,7 +161,7 @@ final class ClientCraftingExecutor {
                 }
                 return StepTickResult.RUNNING;
             }
-            if (!(client.player.containerMenu instanceof CraftingMenu)) {
+            if (!ownsScreen()) {
                 stop();
                 return StepTickResult.replan("CRAFTING_MENU_CLOSED");
             }
@@ -333,21 +358,14 @@ final class ClientCraftingExecutor {
         return targetHotbar;
     }
 
-    /** Attempts to place a crafting table from inventory onto {@code floorPos.above()}. */
-    boolean placeCraftingTableAt(BlockPos placePos) {
-        if (client.player == null || client.level == null || client.gameMode == null) return false;
-        if (client.level.getBlockState(placePos).is(Blocks.CRAFTING_TABLE)) return true;
-        int slot = selectOrSwapToHotbar(RecipeCatalog.CRAFTING_TABLE, 7);
-        if (slot < 0) return false;
-        BlockPos floor = placePos.below();
-        Vec3 hitVec = new Vec3(floor.getX() + 0.5, floor.getY() + 1.0, floor.getZ() + 0.5);
-        lookAt(hitVec);
-        var hit = new BlockHitResult(hitVec, Direction.UP, floor, false);
+    void placeWorkstation(Block block, BlockHitResult hit) {
+        int slot = selectOrSwapToHotbar(BuiltInRegistries.BLOCK.getKey(block).toString(), 7);
+        if (slot < 0) return;
+        lookAt(hit.getLocation());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
-        return client.level.getBlockState(placePos).is(Blocks.CRAFTING_TABLE);
     }
 
-    private void lookAt(Vec3 target) {
+    void lookAt(Vec3 target) {
         if (client.player == null || target == null) return;
         Vec3 eye = client.player.getEyePosition();
         double dx = target.x - eye.x;
@@ -373,12 +391,12 @@ final class ClientCraftingExecutor {
         return clamped;
     }
 
-    private void click(AbstractContainerMenu menu, int slot, int button, ContainerInput input, long tick) {
+    void click(AbstractContainerMenu menu, int slot, int button, ContainerInput input, long tick) {
         lastClickTick = tick;
         client.gameMode.handleContainerInput(menu.containerId, slot, button, input, client.player);
     }
 
-    private int findItemSlot(AbstractContainerMenu menu, int startInclusive, int endExclusive, String itemId) {
+    int findItemSlot(AbstractContainerMenu menu, int startInclusive, int endExclusive, String itemId) {
         for (int i = startInclusive; i < endExclusive && i < menu.slots.size(); i++) {
             ItemStack stack = menu.getSlot(i).getItem();
             if (!stack.isEmpty() && itemId.equals(itemIdOf(stack))) return i;

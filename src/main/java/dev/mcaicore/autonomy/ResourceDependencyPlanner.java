@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Recursive, inventory-aware resource dependency planner (AltoClef-style DAG resolution).
@@ -27,7 +28,9 @@ public final class ResourceDependencyPlanner {
         GATHER_BLOCK,
         CRAFT_2X2,
         ENSURE_CRAFTING_TABLE,
-        CRAFT_3X3
+        CRAFT_3X3,
+        ENSURE_FURNACE,
+        SMELT
     }
 
     public record PlanStep(
@@ -43,6 +46,8 @@ public final class ResourceDependencyPlanner {
                 case CRAFT_2X2 -> "Craft(2x2) " + targetAmount + "x " + shortItem;
                 case ENSURE_CRAFTING_TABLE -> "Ensure crafting_table";
                 case CRAFT_3X3 -> "Craft(3x3) " + targetAmount + "x " + shortItem;
+                case ENSURE_FURNACE -> "Ensure furnace";
+                case SMELT -> "Smelt " + targetAmount + "x " + shortItem;
             };
         }
     }
@@ -79,6 +84,11 @@ public final class ResourceDependencyPlanner {
 
     public PlanResult plan(String rawTargetItem, int desiredTotalCount,
                            Map<String, Integer> currentInventory, boolean craftingTableNearby) {
+        return plan(rawTargetItem, desiredTotalCount, currentInventory, craftingTableNearby, source -> true);
+    }
+
+    public PlanResult plan(String rawTargetItem, int desiredTotalCount, Map<String, Integer> currentInventory,
+                           boolean craftingTableNearby, Predicate<GatherSource> available) {
         String targetItem = RecipeCatalog.normalizeItemId(rawTargetItem);
         if (targetItem == null) {
             return PlanResult.failure(rawTargetItem, desiredTotalCount, "INVALID_ITEM_ID");
@@ -100,7 +110,7 @@ public final class ResourceDependencyPlanner {
             return PlanResult.success(targetItem, desiredTotalCount, List.of());
         }
 
-        var ctx = new Context(simInv, craftingTableNearby);
+        var ctx = new Context(simInv, craftingTableNearby, available);
         String err = acquire(targetItem, desiredTotalCount - alreadyHave, ctx, new HashSet<>(), 0);
         if (err != null) {
             return PlanResult.failure(targetItem, desiredTotalCount, err);
@@ -111,11 +121,14 @@ public final class ResourceDependencyPlanner {
     private static final class Context {
         final Map<String, Integer> inv;
         boolean tableReady;
+        boolean furnaceReady;
+        final Predicate<GatherSource> available;
         final List<PlanStep> steps = new ArrayList<>();
 
-        Context(Map<String, Integer> inv, boolean tableReady) {
+        Context(Map<String, Integer> inv, boolean tableReady, Predicate<GatherSource> available) {
             this.inv = inv;
             this.tableReady = tableReady;
+            this.available = available;
         }
     }
 
@@ -161,6 +174,7 @@ public final class ResourceDependencyPlanner {
                     ctx.inv.clear();
                     ctx.inv.putAll(bestResult.inv);
                     ctx.tableReady = bestResult.tableReady;
+                    ctx.furnaceReady = bestResult.furnaceReady;
                     ctx.steps.clear();
                     ctx.steps.addAll(bestResult.steps);
                     return null;
@@ -178,6 +192,7 @@ public final class ResourceDependencyPlanner {
                 return "NO_ACQUISITION_PATH:" + itemId;
             }
             GatherSource source = sourceOpt.get();
+            if (!ctx.available.test(source)) return "NO_OBSERVED_SOURCE:" + itemId;
             if (!catalog.highestPickaxeTier(ctx.inv).satisfies(source.requiredPickaxeTier())) {
                 String neededPickaxe = catalog.pickaxeItemForTier(source.requiredPickaxeTier());
                 if (neededPickaxe == null) {
@@ -224,7 +239,18 @@ public final class ResourceDependencyPlanner {
             ctx.tableReady = true;
         }
 
-        // Re-verify ingredients after potential crafting-table craft (which may have consumed planks!).
+        if (recipe.requiresFurnace() && !ctx.furnaceReady) {
+            if (ctx.inv.getOrDefault(RecipeCatalog.FURNACE, 0) < 1) {
+                String furnaceErr = acquire(RecipeCatalog.FURNACE, 1, ctx, stack, depth + 1);
+                if (furnaceErr != null) return furnaceErr;
+            }
+            if (ctx.steps.size() >= MAX_STEPS) return "MAX_PLAN_STEPS_EXCEEDED";
+            ctx.steps.add(new PlanStep(StepKind.ENSURE_FURNACE, RecipeCatalog.FURNACE, 1, null, null));
+            ctx.inv.merge(RecipeCatalog.FURNACE, -1, Integer::sum);
+            ctx.furnaceReady = true;
+        }
+
+        // A workstation craft may have consumed some ingredients reserved for this step.
         for (var entry : needed.entrySet()) {
             String ing = entry.getKey();
             int totalRequired = entry.getValue() * crafts;
@@ -247,15 +273,16 @@ public final class ResourceDependencyPlanner {
 
         if (ctx.steps.size() >= MAX_STEPS) return "MAX_PLAN_STEPS_EXCEEDED";
         int produced = crafts * recipe.outputCount();
-        ctx.steps.add(new PlanStep(
-                recipe.requiresCraftingTable() ? StepKind.CRAFT_3X3 : StepKind.CRAFT_2X2,
-                recipe.outputItem(), produced, recipe, null));
+        StepKind kind = recipe.requiresFurnace() ? StepKind.SMELT
+                : recipe.requiresCraftingTable() ? StepKind.CRAFT_3X3 : StepKind.CRAFT_2X2;
+        ctx.steps.add(new PlanStep(kind, recipe.outputItem(), produced, recipe, null));
         ctx.inv.merge(recipe.outputItem(), produced, Integer::sum);
         return null;
     }
 
     private static Context copyContext(Context src) {
-        var copy = new Context(new HashMap<>(src.inv), src.tableReady);
+        var copy = new Context(new HashMap<>(src.inv), src.tableReady, src.available);
+        copy.furnaceReady = src.furnaceReady;
         copy.steps.addAll(src.steps);
         return copy;
     }

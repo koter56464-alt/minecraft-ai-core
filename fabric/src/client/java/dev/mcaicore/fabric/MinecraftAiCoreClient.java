@@ -246,10 +246,24 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         });
         ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
             if (level == lastLevel && observedDrops != null) observedDrops.onEntityLoaded(entity);
+            if (level == lastLevel && universalGoalExec != null && entity instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+                universalGoalExec.observeGatherDrop(drop);
+            }
         });
         ClientEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
             if (level == lastLevel && observedDrops != null) observedDrops.onEntityUnloaded(entity);
         });
+    }
+
+    public static void observeGoalPickup(net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket packet) {
+        var client = Minecraft.getInstance();
+        var core = instance;
+        if (core == null || !client.isSameThread() || client.player == null || client.level == null
+                || client.level != core.lastLevel || packet.getPlayerId() != client.player.getId()
+                || core.universalGoalExec == null || !core.universalGoal.owns(core.engine.statusSnapshot())) return;
+        if (client.level.getEntity(packet.getItemId()) instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+            core.universalGoalExec.observeGatherPickup(drop, packet.getAmount());
+        }
     }
 
     private static KeyMapping bind(String action, int scancode) {
@@ -304,6 +318,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if ((gameplay || guiF9) && clearEmergencyKey.matches(key)
                 && !fallbackF8Down && !emergencyKey.isDown() && !emergencyHeld(client)) {
             releasePress = true;
+        }
+        if (client.isWindowActive() && universalGoalExec != null && universalGoalExec.ownsWorkstationScreen()
+                && (key.getType() == InputConstants.Type.MOUSE || key.getValue() == InputConstants.KEY_ESCAPE
+                    || client.options.keyInventory.matches(key) || client.options.keyDrop.matches(key)
+                    || client.options.keySwapOffhand.matches(key)
+                    || java.util.Arrays.stream(client.options.keyHotbarSlots).anyMatch(binding -> binding.matches(key)))) {
+            // Transfer the open menu before revoking the agent so vanilla can deliver this input to it.
+            universalGoalExec.releaseWorkstationScreenToPlayer();
+            logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
+            return false;
         }
         if (gameplay && world.matchesManualBinding(mapping -> mapping.matches(key))) {
             manualPress = true;
@@ -624,7 +648,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         var input = C4InputReadiness.sample(clientTicks, client.isWindowActive(),
                 config.autonomyEnabled(), config.backgroundAutonomy(), bridgeEstopAvailable,
                 () -> client.gui != null, () -> client.gui.screen() != null,
-                () -> client.gui.overlay() != null, world::isAutonomousScreen);
+                () -> client.gui.overlay() != null,
+                () -> world.isAutonomousScreen() || (universalGoalExec != null && universalGoalExec.ownsWorkstationScreen()));
         lastInputReadiness = input;
         boolean inputReady = input.autonomousReady();
         boolean paused = client.isPaused();
@@ -1131,7 +1156,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             return "ERROR:Usage: /mcaicore plan <item> [count]";
         }
         var plan = new ResourceDependencyPlanner().plan(
-                req.itemId(), req.count(), world.inventorySnapshot(), universalGoalExec.hasNearbyCraftingTable());
+                req.itemId(), req.count(), world.inventorySnapshot(), universalGoalExec.hasNearbyCraftingTable(),
+                universalGoalExec.availableSources(req.radius()));
         if (!plan.ok()) return "ERROR:Plan failed: " + plan.failureReason();
         if (plan.steps().isEmpty()) {
             return "plan " + plan.targetItem() + " x" + plan.targetCount() + ": already satisfied";

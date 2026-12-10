@@ -1,6 +1,10 @@
 package dev.mcaicore.fabric;
 
+import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.utils.BlockOptionalMetaLookup;
+import baritone.api.utils.RayTraceUtils;
+import baritone.api.utils.RotationUtils;
 import dev.mcaicore.C4SegmentedRoute;
 import dev.mcaicore.C4SegmentedRoute.Point;
 import dev.mcaicore.CoreEngine;
@@ -10,6 +14,7 @@ import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.StepKind;
 import dev.mcaicore.autonomy.UniversalGoalMission;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -17,16 +22,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -51,15 +61,33 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final ClientWorldProtection protection;
     private final WorldKnowledgeStore knowledge;
     private final ClientCraftingExecutor crafting;
+    private final ClientSmeltingExecutor smelting;
+    private final Supplier<CoreEngine.Token> tokenSupplier;
     private final Supplier<AiCoreConfig> configSupplier;
     private final NativeBaritoneNavigator nativeNav;
     private final Logger log;
 
     private int searchRadius = UniversalGoalMission.DEFAULT_SEARCH_RADIUS;
+    private long stepStarted;
     private BlockPos originAnchor;
     private int stepInitialItemCount;
     private BlockPos targetBlock;
+    private BlockPos dropOrigin;
+    private String gatherItem;
+    private ItemRecipe.GatherSource gatherSource;
+    private final Set<UUID> observedGatherDrops = new HashSet<>();
+    private int pickedUp;
     private BlockPos tablePos;
+    private BlockPos furnacePos;
+    private CoreEngine.Token stationOwner;
+    private BlockPos pendingPlacement;
+    private long placementSentTick;
+    private final ArrayDeque<ChunkPos> oreChunks = new ArrayDeque<>();
+    private final ArrayList<BlockPos> oreCandidates = new ArrayList<>();
+    private BlockOptionalMetaLookup oreFilter;
+    private List<BlockPos> oreApproaches = List.of();
+    private int approachSettleRetries;
+    private boolean singleTargetRoutes;
     private final Set<BlockPos> excludedBlocks = new HashSet<>();
     private boolean breaking;
     private long lastBreakProgressTick;
@@ -78,6 +106,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.protection = Objects.requireNonNull(protection, "protection");
         this.knowledge = knowledge;
         this.crafting = new ClientCraftingExecutor(client, log);
+        this.smelting = new ClientSmeltingExecutor(client, crafting, log);
+        this.tokenSupplier = tokenSupplier;
         this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier");
         this.log = Objects.requireNonNull(log, "log");
         this.nativeNav = new NativeBaritoneNavigator(
@@ -93,6 +123,32 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     boolean keepingBreak() {
         return breaking;
+    }
+
+    boolean ownsWorkstationScreen() { return smelting.ownsScreen() || crafting.ownsScreen(); }
+
+    void releaseWorkstationScreenToPlayer() {
+        smelting.releaseMenuToPlayer();
+        crafting.releaseMenuToPlayer();
+    }
+
+    void observeGatherDrop(ItemEntity entity) {
+        // Spawn location is a pickup candidate. The server must also report this entity
+        // taken by our player and the expected count must appear in inventory.
+        if (dropOrigin != null && entity.blockPosition().equals(dropOrigin)) {
+            observedGatherDrops.add(entity.getUUID());
+        }
+    }
+
+    void observeGatherPickup(ItemEntity entity, int amount) {
+        if (amount > 0 && dropOrigin != null && isLoaded(dropOrigin)
+                && !matchesGatherBlock(dropOrigin, gatherSource)
+                && gatherItem.equals(ClientCraftingExecutor.itemIdOf(entity.getItem()))
+                && observedGatherDrops.remove(entity.getUUID())) {
+            int received = Math.min(amount, entity.getItem().getCount());
+            pickedUp += received;
+            log.info("MCAICORE autonomy_pickup_observed item={} amount={} total={}", gatherItem, received, pickedUp);
+        }
     }
 
     boolean isNativeNavActive() {
@@ -113,15 +169,50 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return findNearbyCraftingTable() != null;
     }
 
+    @Override public Predicate<ItemRecipe.GatherSource> availableSources(int radius) {
+        if (client.level == null || client.player == null) return source -> true;
+        var pos = client.player.blockPosition();
+        Set<String> visibleLogs = new HashSet<>();
+        for (int x = SectionPos.blockToSectionCoord(pos.getX() - radius);
+             x <= SectionPos.blockToSectionCoord(pos.getX() + radius); x++) {
+            for (int z = SectionPos.blockToSectionCoord(pos.getZ() - radius);
+                 z <= SectionPos.blockToSectionCoord(pos.getZ() + radius); z++) {
+                var chunk = client.level.getChunkSource().getChunkNow(x, z);
+                if (chunk == null) continue;
+                chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
+                    if (Math.hypot((double) block.getX() - pos.getX(), (double) block.getZ() - pos.getZ()) <= radius) {
+                        visibleLogs.add(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+                    }
+                });
+            }
+        }
+        return source -> !source.isTreeLog() || source.blockIds().stream().anyMatch(visibleLogs::contains);
+    }
+
     @Override
     public void beginStep(PlanStep step, int radius, long tick) {
         stop();
         this.searchRadius = radius;
+        this.stepStarted = tick;
         this.originAnchor = client.player != null ? client.player.blockPosition().immutable() : null;
         this.stepInitialItemCount = step.outputItem() == null ? 0 : world.inventoryCount(step.outputItem());
+        var token = tokenSupplier.get();
+        if (!Objects.equals(stationOwner, token)) {
+            stationOwner = token;
+            tablePos = furnacePos = null;
+        }
         this.excludedBlocks.clear();
         this.targetBlock = null;
-        this.tablePos = null;
+        this.pendingPlacement = null;
+        this.gatherSource = step.gatherSource();
+        this.gatherItem = gatherSource == null ? null : step.outputItem();
+        this.pickedUp = 0;
+        this.oreFilter = null;
+        this.oreChunks.clear();
+        this.oreCandidates.clear();
+        this.oreApproaches = List.of();
+        this.approachSettleRetries = 0;
+        this.singleTargetRoutes = false;
         this.craftBegun = false;
         this.placeAttempts = 0;
         this.pickupWaitUntil = 0;
@@ -137,8 +228,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return switch (step.kind()) {
             case GATHER_BLOCK -> tickGather(step, tick);
             case CRAFT_2X2 -> tickCraft2x2(step, tick);
-            case ENSURE_CRAFTING_TABLE -> tickEnsureCraftingTable(tick);
+            case ENSURE_CRAFTING_TABLE -> tickEnsureWorkstation(Blocks.CRAFTING_TABLE, RecipeCatalog.CRAFTING_TABLE, tick);
             case CRAFT_3X3 -> tickCraft3x3(step, tick);
+            case ENSURE_FURNACE -> tickEnsureWorkstation(Blocks.FURNACE, RecipeCatalog.FURNACE, tick);
+            case SMELT -> tickSmelt(step, tick);
         };
     }
 
@@ -147,6 +240,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         try {
             if (nativeNav.isActive()) nativeNav.cancelHard("GOAL_PAUSED");
         } finally {
+            oreCandidates.addAll(oreApproaches);
+            oreApproaches = List.of();
             stopBreaking();
         }
     }
@@ -157,7 +252,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             pause();
         } finally {
             crafting.stop();
+            smelting.stop();
             targetBlock = null;
+            dropOrigin = null;
+            observedGatherDrops.clear();
             craftBegun = false;
             pickupWaitUntil = 0;
         }
@@ -167,12 +265,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private StepTickResult tickGather(PlanStep step, long tick) {
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
-        if (gained >= step.targetAmount()) {
+        if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
             return StepTickResult.COMPLETED;
         }
 
         // 1. If a matching drop is nearby and we aren't actively breaking, collect it first.
-        if (!breaking) {
+        if (!breaking && dropOrigin != null) {
             ItemEntity drop = findNearestMatchingDrop(step.outputItem());
             if (drop != null) {
                 if (nativeNav.isActive()) {
@@ -195,13 +293,42 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         }
                     }
                 }
-                if (tick < pickupWaitUntil) return StepTickResult.RUNNING;
             }
+            if (tick < pickupWaitUntil) return StepTickResult.RUNNING;
+            dropOrigin = null;
+            observedGatherDrops.clear();
         }
 
         // 2. Continue active navigation leg toward target block.
         if (nativeNav.isActive()) {
-            return switch (nativeNav.tick(tick)) {
+            var result = nativeNav.tick(tick);
+            if (!oreApproaches.isEmpty() && result != NativeBaritoneNavigator.Result.MOVING) {
+                if (result == NativeBaritoneNavigator.Result.REACHED) {
+                    targetBlock = oreApproaches.stream().filter(pos ->
+                            liveHit(pos, 0.25) != null).findFirst().orElse(null);
+                    for (BlockPos pos : oreApproaches) {
+                        if (!pos.equals(targetBlock)) oreCandidates.add(pos);
+                    }
+                    lastBreakProgressTick = tick;
+                    lastBreakStage = -1;
+                    approachSettleRetries = 0;
+                } else if (("DRIFTED_DURING_SETTLE".equals(nativeNav.lastFailure())
+                        || "STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(nativeNav.lastFailure()))
+                        && approachSettleRetries++ < 2) {
+                    // Replan once the player has settled at their actual position.
+                    oreCandidates.addAll(oreApproaches);
+                } else if (!singleTargetRoutes && oreApproaches.size() > 1
+                        && ("PATH_OUTSIDE_TRAVEL_BOUNDS".equals(nativeNav.lastFailure())
+                            || "PATH_CHUNK_UNLOADED".equals(nativeNav.lastFailure())
+                            || "PATH_IN_PROTECTED_AREA".equals(nativeNav.lastFailure()))) {
+                    // This route was vetoed. Other targets in its composite may have legal paths.
+                    singleTargetRoutes = true;
+                    oreCandidates.addAll(oreApproaches);
+                }
+                oreApproaches = List.of();
+                return StepTickResult.RUNNING;
+            }
+            return switch (result) {
                 case MOVING -> StepTickResult.RUNNING;
                 case REACHED -> StepTickResult.RUNNING;
                 case FAILED -> {
@@ -213,14 +340,34 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
 
         // 3. Validate current target block or discover nearest unprotected matching block.
-        if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource()))) {
+        if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
+                || protection.inspectHarvestTarget(targetBlock, configSupplier.get().protectStructures()).protectedCell())) {
+            if (breaking && isLoaded(targetBlock) && client.level.getBlockState(targetBlock).isAir()
+                    && isOre(step.gatherSource())) {
+                for (Direction side : Direction.values()) {
+                    BlockPos neighbor = targetBlock.relative(side);
+                    if (isLoaded(neighbor) && withinHorizontalRadius(neighbor, searchRadius)
+                            && matchesGatherBlock(neighbor, step.gatherSource()) && hasDryExposure(neighbor)
+                            && !oreCandidates.contains(neighbor)) {
+                        oreCandidates.add(neighbor);
+                    }
+                }
+            }
             stopBreaking();
             targetBlock = null;
             pickupWaitUntil = tick + PICKUP_WAIT_TICKS;
             return StepTickResult.RUNNING;
         }
         if (targetBlock == null) {
-            targetBlock = findNearestGatherBlock(step.gatherSource());
+            if (step.gatherSource().isTreeLog() || isOre(step.gatherSource())) {
+                if (!scanOreChunks(step.gatherSource(), tick)) return StepTickResult.RUNNING;
+                if (!selectOrApproachOre(step.gatherSource(), tick)) {
+                    return StepTickResult.failed("NO_REACHABLE_EXPOSED_BLOCK:" + step.outputItem());
+                }
+                if (targetBlock == null) return StepTickResult.RUNNING;
+            } else {
+                targetBlock = findNearestGatherBlock(step.gatherSource());
+            }
             if (targetBlock == null) {
                 return StepTickResult.failed("NO_UNPROTECTED_BLOCK:" + step.outputItem());
             }
@@ -229,7 +376,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
 
         // 4. Verify line-of-sight reach; if out of reach, delegate approach leg to Baritone.
-        BlockHitResult hit = raycastBlock(targetBlock, client.player.getEyePosition(), 0.0);
+        BlockHitResult hit = liveHit(targetBlock, 0);
         if (hit == null) {
             List<Point> goals = approachCellsFor(targetBlock);
             if (goals.isEmpty()) {
@@ -238,7 +385,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return StepTickResult.RUNNING;
             }
             boolean started = nativeNav.startLeg("GOAL_APPROACH", goals,
-                    cell -> raycastBlock(targetBlock, eyeAt(cell), 0.25) != null,
+                    cell -> goals.contains(cell) && liveHit(targetBlock, 0.25) != null,
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT);
             if (!started) {
                 excludedBlocks.add(targetBlock);
@@ -248,7 +395,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
 
         // 5. Select appropriate tool (respecting required pickaxe tier), face block, and mine.
-        selectToolFor(step.gatherSource());
+        if (!selectToolFor(step.gatherSource(), client.level.getBlockState(targetBlock))) {
+            return StepTickResult.replan("NO_VALID_HARVEST_TOOL:" + step.outputItem());
+        }
         lookAt(hit.getLocation());
         if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
             stopBreaking();
@@ -257,6 +406,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         if (!breaking) {
+            dropOrigin = targetBlock;
+            observedGatherDrops.clear();
             breaking = true;
             baritone.getPlayerContext().playerController().clickBlock(targetBlock, hit.getDirection());
         } else {
@@ -280,74 +431,88 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return crafting.tickCraft(tick);
     }
 
-    private StepTickResult tickEnsureCraftingTable(long tick) {
-        BlockPos existing = findNearbyCraftingTable();
-        if (existing != null) {
-            tablePos = existing;
+    private StepTickResult tickEnsureWorkstation(Block block, String itemId, long tick) {
+        BlockPos existing = block == Blocks.CRAFTING_TABLE ? findNearbyCraftingTable() : furnacePos;
+        if (pendingPlacement != null) {
+            if (tick - placementSentTick < 4) return StepTickResult.RUNNING;
+            if (isWorkstation(pendingPlacement, block)) existing = pendingPlacement;
+            else excludedBlocks.add(pendingPlacement);
+            pendingPlacement = null;
+        }
+        if (isWorkstation(existing, block)) {
+            if (block == Blocks.CRAFTING_TABLE) tablePos = existing;
+            else furnacePos = existing;
             if (knowledge != null) {
-                knowledge.rememberCraftingTable(client.level.dimension().identifier().toString(), existing);
+                String dimension = client.level.dimension().identifier().toString();
+                if (block == Blocks.CRAFTING_TABLE) knowledge.rememberCraftingTable(dimension, existing);
+                else knowledge.rememberFurnace(dimension, existing);
                 knowledge.saveIfDirty();
             }
             return StepTickResult.COMPLETED;
         }
-        if (world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) < 1) {
-            return StepTickResult.replan("NO_CRAFTING_TABLE_ITEM");
+        if (world.inventoryCount(itemId) < 1) {
+            return StepTickResult.replan("MISSING_WORKSTATION_ITEM:" + itemId);
         }
+        if (client.player.containerMenu != client.player.inventoryMenu) return StepTickResult.RUNNING;
         BlockPos placePos = findSafePlacementCell();
         if (placePos == null) {
-            return StepTickResult.failed("NO_SAFE_TABLE_PLACEMENT_CELL");
+            return StepTickResult.failed("NO_SAFE_PLACEMENT_CELL:" + itemId);
         }
-        if (crafting.placeCraftingTableAt(placePos)) {
-            tablePos = placePos;
-            if (knowledge != null) {
-                knowledge.rememberCraftingTable(client.level.dimension().identifier().toString(), placePos);
-                knowledge.saveIfDirty();
-            }
-            log.info("MCAICORE autonomy_placed_crafting_table pos={}", placePos.toShortString());
-            return StepTickResult.COMPLETED;
+        if (++placeAttempts > 6) {
+            return StepTickResult.failed("WORKSTATION_PLACE_FAILED:" + itemId);
         }
-        if (++placeAttempts >= 20) {
-            return StepTickResult.failed("CRAFTING_TABLE_PLACE_FAILED");
-        }
+        crafting.placeWorkstation(block, placementHit(placePos));
+        pendingPlacement = placePos;
+        placementSentTick = tick;
         return StepTickResult.RUNNING;
     }
 
     private StepTickResult tickCraft3x3(PlanStep step, long tick) {
-        if (tablePos == null || !isLoaded(tablePos) || !client.level.getBlockState(tablePos).is(Blocks.CRAFTING_TABLE)) {
+        if (!isWorkstation(tablePos, Blocks.CRAFTING_TABLE)) {
             tablePos = findNearbyCraftingTable();
             if (tablePos == null) return StepTickResult.replan("CRAFTING_TABLE_NOT_FOUND");
         }
-        double distSq = client.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(tablePos));
-        double reach = Math.max(1.5, client.player.blockInteractionRange() - 0.5);
-        if (!craftBegun && distSq > reach * reach) {
-            if (nativeNav.isActive()) {
-                var res = nativeNav.tick(tick);
-                if (res == NativeBaritoneNavigator.Result.FAILED) {
-                    if (knowledge != null) {
-                        knowledge.forgetCraftingTable(client.level.dimension().identifier().toString(), tablePos);
-                    }
-                    tablePos = null;
-                    return StepTickResult.replan("CRAFTING_TABLE_UNREACHABLE");
-                }
+        if (!craftBegun) {
+            var hit = liveHit(tablePos, 0.25);
+            if (nativeNav.isActive() || hit == null) {
+                return approachWorkstation(tablePos, tick);
+            }
+            if (client.gui.screen() != null || client.player.containerMenu != client.player.inventoryMenu) {
                 return StepTickResult.RUNNING;
             }
-            List<Point> goals = standableNeighborsAround(toPoint(tablePos), 2).stream()
-                    .filter(c -> eyeAt(c).distanceToSqr(Vec3.atCenterOf(tablePos)) <= reach * reach)
-                    .toList();
-            if (goals.isEmpty()) return StepTickResult.replan("NO_TABLE_APPROACH_CELL");
-            if (!nativeNav.startLeg("GOAL_CRAFTING_TABLE", goals,
-                    c -> eyeAt(c).distanceToSqr(Vec3.atCenterOf(tablePos)) <= reach * reach,
-                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
-                return StepTickResult.replan("TABLE_NAV_REJECTED");
-            }
-            return StepTickResult.RUNNING;
-        }
-        if (nativeNav.isActive()) nativeNav.cancelSafe("REACHED_TABLE");
-        if (!craftBegun) {
-            crafting.beginCraft(step.recipe(), step.targetAmount(), tablePos, tick);
+            crafting.beginCraft(step.recipe(), step.targetAmount(), hit, tick);
             craftBegun = true;
         }
         return crafting.tickCraft(tick);
+    }
+
+    private StepTickResult tickSmelt(PlanStep step, long tick) {
+        if (!isWorkstation(furnacePos, Blocks.FURNACE)) return StepTickResult.replan("OWN_FURNACE_MISSING");
+        if (!craftBegun) {
+            var hit = liveHit(furnacePos, 0.25);
+            if (nativeNav.isActive() || hit == null) return approachWorkstation(furnacePos, tick);
+            if (!smelting.begin(step.recipe(), step.targetAmount(), hit, tick)) {
+                return StepTickResult.RUNNING;
+            }
+            craftBegun = true;
+        }
+        return smelting.tick(tick);
+    }
+
+    private StepTickResult approachWorkstation(BlockPos pos, long tick) {
+        if (nativeNav.isActive()) {
+            if (nativeNav.tick(tick) != NativeBaritoneNavigator.Result.FAILED) return StepTickResult.RUNNING;
+            return StepTickResult.failed("WORKSTATION_UNREACHABLE:" + nativeNav.lastFailure());
+        }
+        var goals = approachCellsFor(pos);
+        if (nativeNav.startLeg("GOAL_WORKSTATION", goals,
+                cell -> goals.contains(cell) && liveHit(pos, 0.25) != null,
+                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) return StepTickResult.RUNNING;
+        return StepTickResult.failed("WORKSTATION_UNREACHABLE:" + nativeNav.lastFailure());
+    }
+
+    private boolean isWorkstation(BlockPos pos, Block block) {
+        return pos != null && isLoaded(pos) && client.level.getBlockState(pos).is(block);
     }
 
     // ------------------------------------------------------------------ world helpers
@@ -393,12 +558,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (dx == 0 && dz == 0) continue;
                     for (int dy = 0; dy >= -1; dy--) {
                         BlockPos cell = origin.offset(dx, dy, dz);
-                        if (!isLoaded(cell) || !isLoaded(cell.below())) continue;
+                        if (excludedBlocks.contains(cell) || !isLoaded(cell) || !isLoaded(cell.below())) continue;
                         if (!client.level.getBlockState(cell).canBeReplaced()) continue;
                         BlockState floor = client.level.getBlockState(cell.below());
                         if (!floor.isFaceSturdy(client.level, cell.below(), Direction.UP)) continue;
+                        if (floor.hasBlockEntity() || floor.is(Blocks.CRAFTING_TABLE)
+                                || floor.getMenuProvider(client.level, cell.below()) != null) continue;
                         if (protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
                         if (client.player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(cell))) continue;
+                        if (placementHit(cell) == null) continue;
                         return cell.immutable();
                     }
                 }
@@ -407,11 +575,105 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return null;
     }
 
+    private BlockHitResult placementHit(BlockPos cell) {
+        BlockPos floor = cell.below();
+        Vec3 eye = client.player.getEyePosition();
+        Vec3 top = Vec3.atBottomCenterOf(cell).add(0, -0.01, 0);
+        double reach = client.player.blockInteractionRange() - 0.25;
+        if (eye.distanceToSqr(top) > reach * reach) return null;
+        var hit = client.level.clip(new ClipContext(eye, top, ClipContext.Block.OUTLINE,
+                ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(floor)
+                && hit.getDirection() == Direction.UP ? hit : null;
+    }
+
+    private static boolean isOre(ItemRecipe.GatherSource source) {
+        return source.blockIds().stream().allMatch(id -> id.endsWith("_ore"));
+    }
+
+    private boolean scanOreChunks(ItemRecipe.GatherSource source, long tick) {
+        if (oreFilter == null) {
+            if (tick - stepStarted < 20 && !isLoaded(originAnchor)) return false;
+            oreFilter = new BlockOptionalMetaLookup(source.blockIds().stream()
+                    .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
+            for (int x = SectionPos.blockToSectionCoord(originAnchor.getX() - searchRadius);
+                 x <= SectionPos.blockToSectionCoord(originAnchor.getX() + searchRadius); x++) {
+                for (int z = SectionPos.blockToSectionCoord(originAnchor.getZ() - searchRadius);
+                     z <= SectionPos.blockToSectionCoord(originAnchor.getZ() + searchRadius); z++) {
+                    if (client.level.getChunkSource().hasChunk(x, z)) oreChunks.add(new ChunkPos(x, z));
+                }
+            }
+            log.info("MCAICORE autonomy_scan_loaded item={} anchor={} chunks={}",
+                    source.itemId(), originAnchor.toShortString(), oreChunks.size());
+        }
+        if (oreChunks.isEmpty()) return true;
+        var positions = BaritoneAPI.getProvider().getWorldScanner()
+                .scanChunk(baritone.getPlayerContext(), oreFilter, oreChunks.removeFirst(), -1, -1);
+        for (BlockPos pos : positions) {
+            if (withinHorizontalRadius(pos, searchRadius) && hasDryExposure(pos)) oreCandidates.add(pos.immutable());
+        }
+        if (oreChunks.isEmpty()) {
+            log.info("MCAICORE autonomy_scan_exposed item={} candidates={}", source.itemId(), oreCandidates.size());
+        }
+        return oreChunks.isEmpty();
+    }
+
+    private boolean selectOrApproachOre(ItemRecipe.GatherSource source, long tick) {
+        var player = client.player.blockPosition();
+        boolean protect = configSupplier.get().protectStructures();
+        oreCandidates.removeIf(pos -> excludedBlocks.contains(pos) || !isLoaded(pos)
+                || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
+        oreCandidates.sort(Comparator.comparingDouble(player::distSqr));
+        var goals = new java.util.LinkedHashSet<Point>();
+        var ores = new ArrayList<BlockPos>();
+        int examined = 0;
+        int batchSize = singleTargetRoutes ? 1 : 6;
+        while (!oreCandidates.isEmpty() && examined++ < 12 && ores.size() < batchSize) {
+            BlockPos pos = oreCandidates.removeFirst();
+            if (protection.inspectHarvestTarget(pos, protect).protectedCell()) continue;
+            if (liveHit(pos, 0.25) != null) {
+                targetBlock = pos;
+                oreCandidates.addAll(ores);
+                return true;
+            }
+            List<Point> approaches = approachCellsFor(pos);
+            if (approaches.isEmpty()) continue;
+            goals.addAll(approaches);
+            ores.add(pos);
+        }
+        if (!goals.isEmpty() && nativeNav.startLeg("GOAL_ORE_APPROACH", List.copyOf(goals),
+                cell -> goals.contains(cell) && ores.stream().anyMatch(pos -> matchesGatherBlock(pos, source)
+                        && liveHit(pos, 0.25) != null),
+                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+            oreApproaches = List.copyOf(ores);
+            return true;
+        }
+        return !oreCandidates.isEmpty();
+    }
+
+    private boolean hasDryExposure(BlockPos pos) {
+        boolean exposed = false;
+        for (Direction side : Direction.values()) {
+            BlockPos neighbor = pos.relative(side);
+            if (!isLoaded(neighbor)) continue;
+            BlockState state = client.level.getBlockState(neighbor);
+            if (!state.getFluidState().isEmpty()) return false;
+            exposed |= state.getCollisionShape(client.level, neighbor).isEmpty();
+        }
+        return exposed;
+    }
+
+    private boolean withinHorizontalRadius(BlockPos pos, int radius) {
+        long dx = (long) pos.getX() - originAnchor.getX();
+        long dz = (long) pos.getZ() - originAnchor.getZ();
+        return dx * dx + dz * dz <= (long) radius * radius;
+    }
+
     private BlockPos findNearestGatherBlock(ItemRecipe.GatherSource source) {
         if (client.player == null || client.level == null || source == null) return null;
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
-        int r = Math.min(searchRadius, 32);
+        int r = searchRadius;
         BlockPos best = null;
         double bestDist = Double.POSITIVE_INFINITY;
         for (int dx = -r; dx <= r; dx++) {
@@ -421,6 +683,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     BlockPos p = origin.offset(dx, dy, dz);
                     if (excludedBlocks.contains(p) || !isLoaded(p)) continue;
                     if (!matchesGatherBlock(p, source)) continue;
+                    if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
                     double d = p.distSqr(origin);
                     if (d >= bestDist) continue;
                     if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
@@ -445,14 +708,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (client.player == null || client.level == null || itemId == null) return null;
         var area = client.player.getBoundingBox().inflate(8, 3, 8);
         return client.level.getEntitiesOfClass(ItemEntity.class, area,
-                        e -> e.isAlive() && !e.isRemoved() && itemId.equals(ClientCraftingExecutor.itemIdOf(e.getItem())))
+                        e -> e.isAlive() && !e.isRemoved() && observedGatherDrops.contains(e.getUUID())
+                                && itemId.equals(ClientCraftingExecutor.itemIdOf(e.getItem())))
                 .stream()
                 .min(Comparator.comparingDouble(e -> e.distanceToSqr(client.player)))
                 .orElse(null);
     }
 
-    private void selectToolFor(ItemRecipe.GatherSource source) {
-        if (client.player == null || source == null) return;
+    private boolean selectToolFor(ItemRecipe.GatherSource source, BlockState block) {
         var inv = client.player.getInventory();
         String kind = source.preferredToolKind();
         if ("PICKAXE".equals(kind)) {
@@ -461,7 +724,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var catalog = RecipeCatalog.standard();
             for (int s = 0; s < 9; s++) {
                 ItemStack st = inv.getItem(s);
-                if (!st.isEmpty() && st.is(ItemTags.PICKAXES)) {
+                if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block)) {
                     int rank = catalog.pickaxeTierOf(ClientCraftingExecutor.itemIdOf(st)).rank();
                     if (rank > bestRank) {
                         bestRank = rank;
@@ -471,28 +734,30 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             if (bestHotbar >= 0 && bestRank >= source.requiredPickaxeTier().rank()) {
                 inv.setSelectedSlot(bestHotbar);
-                return;
+                return true;
             }
             // Swap best qualifying pickaxe from main inventory to hotbar.
-            for (int s = 9; s < inv.getContainerSize(); s++) {
+            for (int s = 9; s < 36; s++) {
                 ItemStack st = inv.getItem(s);
-                if (!st.isEmpty() && st.is(ItemTags.PICKAXES)) {
+                if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block)) {
                     String id = ClientCraftingExecutor.itemIdOf(st);
                     if (catalog.pickaxeTierOf(id).satisfies(source.requiredPickaxeTier())) {
-                        crafting.selectOrSwapToHotbar(id, 0);
-                        return;
+                        return crafting.selectOrSwapToHotbar(id, 0) >= 0
+                                && client.player.getMainHandItem().isCorrectToolForDrops(block);
                     }
                 }
             }
+            return false;
         } else if ("AXE".equals(kind)) {
             for (int s = 0; s < 9; s++) {
-                if (inv.getItem(s).is(ItemTags.AXES)) { inv.setSelectedSlot(s); return; }
+                if (inv.getItem(s).is(ItemTags.AXES)) { inv.setSelectedSlot(s); return true; }
             }
         } else if ("SHOVEL".equals(kind)) {
             for (int s = 0; s < 9; s++) {
-                if (inv.getItem(s).is(ItemTags.SHOVELS)) { inv.setSelectedSlot(s); return; }
+                if (inv.getItem(s).is(ItemTags.SHOVELS)) { inv.setSelectedSlot(s); return true; }
             }
         }
+        return true;
     }
 
     private List<Point> approachCellsFor(BlockPos target) {
@@ -503,7 +768,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 for (int dz = -3; dz <= 3; dz++) {
                     Point cell = new Point(target.getX() + dx, target.getY() + dy, target.getZ() + dz);
                     if (!standable(cell)) continue;
-                    if (raycastBlock(target, eyeAt(cell), 0.25) != null) {
+                    if ((cell.equals(origin) ? liveHit(target, 0.25) : raycastBlock(target, eyeAt(cell), 0.25)) != null) {
                         cells.add(cell);
                     }
                 }
@@ -534,6 +799,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (eye.distanceToSqr(center) > reach * reach) return null;
         var hit = client.level.clip(new ClipContext(eye, center, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos) ? hit : null;
+    }
+
+    private BlockHitResult liveHit(BlockPos pos, double margin) {
+        Vec3 eye = client.player.getEyePosition();
+        var hit = raycastBlock(pos, eye, margin);
+        if (hit != null) return hit;
+        double reach = client.player.blockInteractionRange() - margin;
+        double candidateReach = reach + 1.0;
+        if (!isLoaded(pos) || eye.distanceToSqr(Vec3.atCenterOf(pos)) > candidateReach * candidateReach) return null;
+        var rotation = RotationUtils.reachable(baritone.getPlayerContext(), pos, reach);
+        if (rotation.isEmpty()) return null;
+        var fallback = RayTraceUtils.rayTraceTowards(client.player, rotation.get(), reach);
+        return fallback instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK
+                && block.getBlockPos().equals(pos) ? block : null;
     }
 
     private void lookAt(Vec3 target) {
@@ -608,8 +887,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         @Override
         public boolean isWithinTravelBounds(BlockPos pos) {
             if (originAnchor == null) return true;
-            int bound = searchRadius + 8;
-            return originAnchor.distSqr(pos) <= (double) bound * bound;
+            return withinHorizontalRadius(pos, searchRadius + 8);
         }
 
         @Override

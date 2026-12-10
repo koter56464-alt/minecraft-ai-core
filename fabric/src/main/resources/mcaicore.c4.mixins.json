@@ -3,6 +3,7 @@
   "package": "dev.mcaicore.fabric.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "McpFabricListenerMixin", "C4AttackRetentionMixin", "KeyboardInputMixin", "MouseInputMixin", "BreakPacketSendMixin"],
+    "McpFabricListenerMixin", "C4AttackRetentionMixin", "KeyboardInputMixin", "MouseInputMixin", "BreakPacketSendMixin",
+    "GoalPickupMixin"],
   "injectors": { "defaultRequire": 1 }
 }
