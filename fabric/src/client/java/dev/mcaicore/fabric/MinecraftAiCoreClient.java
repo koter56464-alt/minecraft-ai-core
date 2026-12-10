@@ -1370,8 +1370,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private String formatKnowledgeSummary() {
         if (worldKnowledge == null) return null;
         var s = worldKnowledge.summary();
-        return "Know: T=" + s.craftingTables() + " F=" + s.furnaces()
-                + " S=" + s.storages() + " Z=" + s.protectedZones();
+        return AiCoreGuiScreen.ui("feedback.knowledge", s.craftingTables(), s.furnaces(), s.storages(), s.protectedZones());
     }
 
     private final class ClientGuiController implements AiCoreGuiController {
@@ -1549,7 +1548,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 try {
                     toPersist.save(configDir, LOG);
                 } catch (IOException ex) {
-                    return ActionResult.rejected("Applied live, failed to save config: " + ex.getMessage());
+                    return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.save_failed", ex.getMessage()));
                 }
             }
             LOG.info("MCAICORE config_updated autonomy={} bg={} screen={} sprint={} guard={} autoEat={} protect={} hostileRetreat={} hud={}",
@@ -1559,8 +1558,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     finalEffective.protectStructures(), finalEffective.hostileThreatRetreat(),
                     finalEffective.hudEnabled());
             return ActionResult.success(cancelledMission[0]
-                    ? "Autonomy disabled; active mission cancelled & settings saved"
-                    : "Settings applied & saved");
+                    ? AiCoreGuiScreen.ui("feedback.cancelled_saved")
+                    : AiCoreGuiScreen.ui("feedback.saved"));
         }
 
         @Override
@@ -1572,21 +1571,21 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
         @Override
         public ActionResult setHome() {
-            if (control == null || world == null) return ActionResult.rejected("Not in world");
+            if (control == null || world == null) return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_world"));
             try {
                 return control.tick(() -> {
                     if (control.hold() == ControlManager.HumanHold.EMERGENCY_STOP) {
-                        return ActionResult.rejected("Blocked during Emergency Stop (press F9)");
+                        return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.blocked"));
                     }
                     String[] rejected = new String[1];
                     if (world.setHomeFromLocalUser(reason -> rejected[0] = reason)) {
                         var pos = world.recordedHome();
                         LOG.info("MCAICORE local_home_recorded source=GUI pos={}", pos);
-                        return ActionResult.success("HOME saved at (" + (pos == null ? "?" : pos.toShortString()) + ")");
+                        return ActionResult.success(AiCoreGuiScreen.ui("feedback.home_saved", pos == null ? "?" : pos.toShortString()));
                     }
                     String reason = rejected[0] != null ? rejected[0] : "UNSAFE_HOME";
                     LOG.warn("MCAICORE local_home_rejected source=GUI reason={}", reason);
-                    return ActionResult.rejected("HOME rejected: " + reason);
+                    return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.home_rejected", HudText.reasonSuffix(reason)));
                 });
             } finally {
                 invalidateSnapshotCache();
@@ -1595,21 +1594,21 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
         @Override
         public ActionResult returnHome() {
-            if (control == null || world == null) return ActionResult.rejected("Not in world");
+            if (control == null || world == null) return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_world"));
             try {
                 return control.tick(() -> {
                     if (control.hold() == ControlManager.HumanHold.EMERGENCY_STOP) {
-                        return ActionResult.rejected("Blocked during Emergency Stop (press F9)");
+                        return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.blocked"));
                     }
                     if (!world.hasVerifiedHome()) {
-                        return ActionResult.rejected("No verified HOME recorded");
+                        return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_home"));
                     }
                     if (world.isAtVerifiedHomeNow()) {
-                        return ActionResult.rejected("Already at verified HOME");
+                        return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.at_home"));
                     }
                     world.requestLocalReturnHome();
                     LOG.info("MCAICORE local_return_home_requested source=GUI");
-                    return ActionResult.success("Return HOME requested");
+                    return ActionResult.success(AiCoreGuiScreen.ui("feedback.going_home"));
                 });
             } finally {
                 invalidateSnapshotCache();
@@ -1618,15 +1617,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
         @Override
         public ActionResult cancelMission() {
-            if (control == null || engine == null) return ActionResult.rejected("Not in world");
+            if (control == null || engine == null) return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_world"));
             try {
                 return control.tick(() -> {
                     boolean cancelled = cancelActiveMissionLocked("GUI_MISSION_CANCEL");
                     if (cancelled) {
                         LOG.info("MCAICORE mission_cancelled source=GUI controlEpoch={}", engine.statusSnapshot().controlEpoch());
-                        return ActionResult.success("Active mission cancelled");
+                        return ActionResult.success(AiCoreGuiScreen.ui("feedback.cancelled"));
                     }
-                    return ActionResult.rejected("No active mission to cancel");
+                    return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_mission"));
                 });
             } finally {
                 invalidateSnapshotCache();
@@ -1635,10 +1634,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
         @Override
         public ActionResult emergencyStop() {
-            if (control == null) return ActionResult.rejected("Not in world");
+            if (control == null) return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_world"));
             try {
                 stopFromClient("GUI_EMERGENCY_STOP");
-                return ActionResult.success("EMERGENCY STOP latched (F9 to release)");
+                return ActionResult.success(AiCoreGuiScreen.ui("feedback.stopped"));
             } finally {
                 invalidateSnapshotCache();
             }
@@ -1647,18 +1646,18 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         @Override
         public ActionResult releaseControl() {
             Minecraft client = Minecraft.getInstance();
-            if (control == null || client == null) return ActionResult.rejected("Not in world");
+            if (control == null || client == null) return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_world"));
             try {
                 if (emergencyHeld(client)) {
-                    return ActionResult.rejected("Release F8 key before clearing emergency hold");
+                    return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.release_f8"));
                 }
                 return control.tick(() -> {
                     var transition = control.humanRelease("GUI_RELEASE");
                     logTransition(transition);
                     if (transition.kind() == ControlManager.TransitionKind.NOOP) {
-                        return ActionResult.rejected("No control hold or block to release");
+                        return ActionResult.rejected(AiCoreGuiScreen.ui("feedback.no_hold"));
                     }
-                    return ActionResult.success("Control released (epoch " + transition.epochAfter() + ")");
+                    return ActionResult.success(AiCoreGuiScreen.ui("feedback.released", transition.epochAfter()));
                 });
             } finally {
                 invalidateSnapshotCache();

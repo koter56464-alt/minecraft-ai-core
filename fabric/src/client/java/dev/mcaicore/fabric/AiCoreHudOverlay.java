@@ -150,7 +150,7 @@ final class AiCoreHudOverlay {
         return lines;
     }
 
-    private static String mission(AiCoreGuiController.LiveSnapshot snap) {
+    static String mission(AiCoreGuiController.LiveSnapshot snap) {
         if (snap.universalGoalSummary() != null && !snap.universalGoalSummary().isBlank()) {
             return snap.universalGoalSummary();
         }

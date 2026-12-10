@@ -22,9 +22,9 @@ import net.minecraft.network.chat.Component;
  */
 public final class AiCoreGuiScreen extends AiCoreConfigScreen {
     enum AdvancedTab {
-        AUTONOMY("Autonomy & Baritone"),
-        SURVIVAL_HUD("Survival & HUD"),
-        DIAGNOSTICS("Diagnostics & Config");
+        AUTONOMY("tab.autonomy"),
+        SURVIVAL_HUD("tab.survival"),
+        DIAGNOSTICS("tab.diagnostics");
 
         private final String label;
 
@@ -33,7 +33,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         }
 
         String label() {
-            return label;
+            return ui(label);
         }
     }
 
@@ -83,7 +83,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         this.toggleKey = toggleKey;
         var load = controller.configLoadResult();
         if (load != null && load.neededRecoveryOrMigration()) {
-            feedbackMessage = "Config " + load.status()
+            feedbackMessage = ui("config_feedback", ui(key("config", load.status())))
                     + (load.recoveredKeys().isEmpty() ? "" : " (" + String.join(", ", load.recoveredKeys()) + ")");
             feedbackError = load.status() == AiCoreConfig.LoadStatus.RECOVERED_CORRUPT_FILE;
         }
@@ -124,7 +124,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int modeW = 114;
         int headerY = panelY + 5;
         addRenderableWidget(Button.builder(
-                        Component.literal("Mode: " + cfg.uiMode().label()),
+                        Component.literal(ui("mode", ui(key("mode", cfg.uiMode())))),
                         b -> {
                             AiCoreConfig.UiMode next = controller.config().uiMode() == AiCoreConfig.UiMode.SIMPLE
                                     ? AiCoreConfig.UiMode.ADVANCED : AiCoreConfig.UiMode.SIMPLE;
@@ -132,10 +132,10 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
                             rebuildWidgets();
                         })
                 .bounds(panelX + panelW - 8 - closeW - 4 - modeW, headerY, modeW, 18)
-                .tooltip(Tooltip.create(Component.literal("Switch between Simple and Advanced interface modes")))
+                .tooltip(Tooltip.create(Component.literal(ui("mode_tip"))))
                 .build());
 
-        addRenderableWidget(Button.builder(Component.literal("Close"), b -> onClose())
+        addRenderableWidget(Button.builder(Component.literal(ui("close")), b -> onClose())
                 .bounds(panelX + panelW - 8 - closeW, headerY, closeW, 18)
                 .build());
 
@@ -146,43 +146,43 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int ax = innerX;
 
         estopButton = addRenderableWidget(Button.builder(
-                        Component.literal("\u00A7cE-STOP (F8)"),
+                        Component.literal(ui("stop")).withStyle(net.minecraft.ChatFormatting.RED),
                         b -> recordFeedback(controller.emergencyStop()))
                 .bounds(ax, actionY, btnW, 18)
-                .tooltip(Tooltip.create(Component.literal("Immediate Emergency Stop: halts all autonomous & Guard movement and latches HUMAN hold")))
+                .tooltip(Tooltip.create(Component.literal(ui("stop_tip"))))
                 .build());
         ax += btnW + gap;
 
         releaseButton = addRenderableWidget(Button.builder(
-                        Component.literal("Release (F9)"),
+                        Component.literal(ui("release")),
                         b -> recordFeedback(controller.releaseControl()))
                 .bounds(ax, actionY, btnW, 18)
-                .tooltip(Tooltip.create(Component.literal("Release human hold or clear awaiting-command state without resuming cancelled missions")))
+                .tooltip(Tooltip.create(Component.literal(ui("release_tip"))))
                 .build());
         ax += btnW + gap;
 
         cancelMissionButton = addRenderableWidget(Button.builder(
-                        Component.literal("Cancel Task"),
+                        Component.literal(ui("cancel")),
                         b -> recordFeedback(controller.cancelMission()))
                 .bounds(ax, actionY, btnW, 18)
-                .tooltip(Tooltip.create(Component.literal("Cleanly cancel active mission, sequence, or pending start without latching Emergency Stop")))
+                .tooltip(Tooltip.create(Component.literal(ui("cancel_tip"))))
                 .build());
         ax += btnW + gap;
 
         setHomeButton = addRenderableWidget(Button.builder(
-                        Component.literal("Set HOME"),
+                        Component.literal(ui("set_home")),
                         b -> recordFeedback(controller.setHome()))
                 .bounds(ax, actionY, btnW, 18)
-                .tooltip(Tooltip.create(Component.literal("Validate current position and save safe HOME anchor (F7)")))
+                .tooltip(Tooltip.create(Component.literal(ui("home_tip"))))
                 .build());
         ax += btnW + gap;
 
         int lastW = (innerX + innerW) - ax;
         returnHomeButton = addRenderableWidget(Button.builder(
-                        Component.literal("Return HOME"),
+                        Component.literal(ui("return_home")),
                         b -> recordFeedback(controller.returnHome()))
                 .bounds(ax, actionY, lastW, 18)
-                .tooltip(Tooltip.create(Component.literal("Request safe navigation back to verified HOME anchor (F10)")))
+                .tooltip(Tooltip.create(Component.literal(ui("return_tip"))))
                 .build());
 
         if (cfg.uiMode() == AiCoreConfig.UiMode.SIMPLE) {
@@ -219,37 +219,37 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int step = 22;
         int y = startY;
 
-        addToggle(x, y, colW, "Autonomy", cfg.autonomyEnabled(),
-                "Master autonomous execution toggle. Turning OFF cancels active missions safely without disabling SurvivalGuard.",
+        addToggle(x, y, colW, ui("autonomy"), cfg.autonomyEnabled(),
+                ui("autonomy_tip"),
                 val -> applyConfigUpdate(c -> c.withAutonomyEnabled(val)));
-        addToggle(rightX, y, colW, "Baritone Sprint", cfg.baritoneAllowSprint(),
-                "Controls Baritone allowSprint safely during and outside active C4 navigation.",
+        addToggle(rightX, y, colW, ui("sprint"), cfg.baritoneAllowSprint(),
+                ui("sprint_tip"),
                 val -> applyConfigUpdate(c -> c.withBaritoneAllowSprint(val)));
 
         y += step;
         var load = controller.configLoadResult();
         boolean bgForced = load != null && load.backgroundForced();
         boolean screenForced = load != null && load.openScreenForced();
-        var bgBtn = addToggle(x, y, colW, "Background Autonomy", cfg.backgroundAutonomy(),
-                bgForced ? "Forced by JVM property -D" + C4ExecutionSettings.BACKGROUND_PROPERTY
-                        : "Allow autonomy while game window is unfocused (requires authenticated MCPFabric bridge E-stop).",
+        var bgBtn = addToggle(x, y, colW, ui("background"), cfg.backgroundAutonomy(),
+                bgForced ? ui("forced", C4ExecutionSettings.BACKGROUND_PROPERTY)
+                        : ui("background_tip"),
                 val -> applyConfigUpdate(c -> c.withBackgroundAutonomy(val)));
         bgBtn.active = !bgForced;
-        var screenBtn = addToggle(rightX, y, colW, "Open-Screen Autonomy", cfg.openScreenAutonomy(),
-                screenForced ? "Forced by JVM property -D" + C4ExecutionSettings.OPEN_SCREEN_PROPERTY
-                        : "Allow autonomy to continue while Inventory, Chat, or AI Core GUI is open.",
+        var screenBtn = addToggle(rightX, y, colW, ui("screen"), cfg.openScreenAutonomy(),
+                screenForced ? ui("forced", C4ExecutionSettings.OPEN_SCREEN_PROPERTY)
+                        : ui("screen_tip"),
                 val -> applyConfigUpdate(c -> c.withOpenScreenAutonomy(val)));
         screenBtn.active = !screenForced;
 
         y += step;
-        addToggle(x, y, colW, "Guard Interventions", cfg.survivalGuardEnabled(),
-                "Disables health retreat, starvation response, auto-eat and tool protection. Lava/fire escape, drowning rescue, Return HOME and F8 always remain active.",
+        addToggle(x, y, colW, ui("guard"), cfg.survivalGuardEnabled(),
+                ui("guard_tip"),
                 val -> {
                     applyConfigUpdate(c -> c.withSurvivalGuardEnabled(val));
                     syncDynamicState();
                 });
-        autoEatToggle = addToggle(rightX, y, colW, "Auto-Eat", cfg.autoEatEnabled(),
-                "Automatically eat hotbar food when hunger drops to or below the configured threshold.",
+        autoEatToggle = addToggle(rightX, y, colW, ui("autoeat"), cfg.autoEatEnabled(),
+                ui("autoeat_tip"),
                 val -> {
                     applyConfigUpdate(c -> c.withAutoEatEnabled(val));
                     syncDynamicState();
@@ -257,12 +257,12 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
 
         y += step;
         autoEatSlider = addRenderableWidget(new IntRangeSlider(
-                x, y, colW, 18, "Auto-Eat Food <= ", "",
+                x, y, colW, 18, "slider.food",
                 AiCoreConfig.MIN_EAT_FOOD_THRESHOLD, AiCoreConfig.MAX_EAT_FOOD_THRESHOLD,
                 cfg.autoEatFoodThreshold(),
                 val -> applyConfigUpdate(c -> c.withAutoEatFoodThreshold(val))));
-        addToggle(rightX, y, colW, "HUD Overlay", cfg.hudEnabled(),
-                "Toggle the on-screen AI Core status HUD overlay.",
+        addToggle(rightX, y, colW, ui("overlay"), cfg.hudEnabled(),
+                ui("overlay_tip"),
                 val -> {
                     applyConfigUpdate(c -> c.withHudEnabled(val));
                     syncDynamicState();
@@ -270,13 +270,13 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
 
         y += step;
         hudPosButton = addRenderableWidget(CycleButton.<AiCoreConfig.HudPosition>builder(
-                        pos -> Component.literal(pos.label()), cfg.hudPosition())
+                        pos -> Component.literal(ui(key("position", pos))), cfg.hudPosition())
                 .withValues(AiCoreConfig.HudPosition.values())
-                .create(x, y, colW, 18, Component.literal("HUD Position"),
+                .create(x, y, colW, 18, Component.literal(ui("position")),
                         (btn, val) -> applyConfigUpdate(c -> c.withHudPosition(val))));
         hudDetailButton = addRenderableWidget(CycleButton.booleanBuilder(
-                        Component.literal("Detailed"), Component.literal("Compact"), cfg.hudDetailed())
-                .create(rightX, y, colW, 18, Component.literal("HUD Detail"),
+                        Component.literal(ui("detailed")), Component.literal(ui("compact")), cfg.hudDetailed())
+                .create(rightX, y, colW, 18, Component.literal(ui("detail")),
                         (btn, val) -> applyConfigUpdate(c -> c.withHudDetailed(val))));
     }
 
@@ -314,39 +314,39 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         var load = controller.configLoadResult();
         boolean bgForced = load != null && load.backgroundForced();
         boolean screenForced = load != null && load.openScreenForced();
-        addToggle(x, y, colW, "Autonomy", cfg.autonomyEnabled(),
-                "Master autonomous execution toggle. Turning OFF cancels active missions safely.",
+        addToggle(x, y, colW, ui("autonomy"), cfg.autonomyEnabled(),
+                ui("autonomy_short_tip"),
                 val -> applyConfigUpdate(c -> c.withAutonomyEnabled(val)));
-        var bgBtn = addToggle(rightX, y, colW, "Background Autonomy", cfg.backgroundAutonomy(),
-                bgForced ? "Forced by JVM property -D" + C4ExecutionSettings.BACKGROUND_PROPERTY
-                        : "Independent opt-in unfocused autonomy. Requires active authenticated MCPFabric bridge E-stop.",
+        var bgBtn = addToggle(rightX, y, colW, ui("background"), cfg.backgroundAutonomy(),
+                bgForced ? ui("forced", C4ExecutionSettings.BACKGROUND_PROPERTY)
+                        : ui("background_advanced_tip"),
                 val -> applyConfigUpdate(c -> c.withBackgroundAutonomy(val)));
         bgBtn.active = !bgForced;
 
         y += step;
-        var screenBtn = addToggle(x, y, colW, "Open-Screen Autonomy", cfg.openScreenAutonomy(),
-                screenForced ? "Forced by JVM property -D" + C4ExecutionSettings.OPEN_SCREEN_PROPERTY
-                        : "Independent opt-in autonomy while Inventory, Chat, or AI Core GUI is open.",
+        var screenBtn = addToggle(x, y, colW, ui("screen"), cfg.openScreenAutonomy(),
+                screenForced ? ui("forced", C4ExecutionSettings.OPEN_SCREEN_PROPERTY)
+                        : ui("screen_advanced_tip"),
                 val -> applyConfigUpdate(c -> c.withOpenScreenAutonomy(val)));
         screenBtn.active = !screenForced;
         addToggle(rightX, y, colW, "Baritone allowSprint", cfg.baritoneAllowSprint(),
-                "Applies live to Baritone and updates C4 native navigation snapshot without breaking active routes.",
+                ui("sprint_live_tip"),
                 val -> applyConfigUpdate(c -> c.withBaritoneAllowSprint(val)));
 
         y += step;
-        addToggle(x, y, colW, "Sprint Ascends", cfg.baritoneSprintAscends(),
-                "Baritone sprintAscends preference. C4 safe-nav legs clamp sprint tricks off until leg completion.",
+        addToggle(x, y, colW, ui("ascend"), cfg.baritoneSprintAscends(),
+                ui("ascend_tip"),
                 val -> applyConfigUpdate(c -> c.withBaritoneSprintAscends(val)));
-        addToggle(rightX, y, colW, "Sprint In Water", cfg.baritoneSprintInWater(),
-                "Baritone sprintInWater preference. C4 safe-nav legs clamp sprint tricks off until leg completion.",
+        addToggle(rightX, y, colW, ui("swim"), cfg.baritoneSprintInWater(),
+                ui("swim_tip"),
                 val -> applyConfigUpdate(c -> c.withBaritoneSprintInWater(val)));
 
         y += step;
-        addToggle(x, y, colW, "Sprint Jumping", cfg.baritoneSprintJumping(),
-                "Baritone sprintJumping preference. C4 safe-nav legs clamp sprint tricks off until leg completion.",
+        addToggle(x, y, colW, ui("jump"), cfg.baritoneSprintJumping(),
+                ui("jump_tip"),
                 val -> applyConfigUpdate(c -> c.withBaritoneSprintJumping(val)));
-        addToggle(rightX, y, colW, "Protect Structures", cfg.protectStructures(),
-                "Protect villages, player-built houses, chests, workstations, and beehives during autonomous harvesting.",
+        addToggle(rightX, y, colW, ui("structures"), cfg.protectStructures(),
+                ui("structures_tip"),
                 val -> applyConfigUpdate(c -> c.withProtectStructures(val)));
     }
 
@@ -357,14 +357,14 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int step = 20;
         int y = startY;
 
-        addToggle(x, y, colW, "Guard Interventions", cfg.survivalGuardEnabled(),
-                "Disables health retreat, starvation response, auto-eat and tool protection. Lava/fire escape, drowning rescue, Return HOME and F8 always remain active.",
+        addToggle(x, y, colW, ui("guard"), cfg.survivalGuardEnabled(),
+                ui("guard_tip"),
                 val -> {
                     applyConfigUpdate(c -> c.withSurvivalGuardEnabled(val));
                     syncDynamicState();
                 });
-        autoEatToggle = addToggle(rightX, y, colW, "Auto-Eat", cfg.autoEatEnabled(),
-                "Allow SurvivalGuard to eat hotbar food automatically when hungry.",
+        autoEatToggle = addToggle(rightX, y, colW, ui("autoeat"), cfg.autoEatEnabled(),
+                ui("autoeat_advanced_tip"),
                 val -> {
                     applyConfigUpdate(c -> c.withAutoEatEnabled(val));
                     syncDynamicState();
@@ -372,24 +372,24 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
 
         y += step;
         autoEatSlider = addRenderableWidget(new IntRangeSlider(
-                x, y, colW, 18, "Auto-Eat <= ", " food",
+                x, y, colW, 18, "slider.food",
                 AiCoreConfig.MIN_EAT_FOOD_THRESHOLD, AiCoreConfig.MAX_EAT_FOOD_THRESHOLD,
                 cfg.autoEatFoodThreshold(),
                 val -> applyConfigUpdate(c -> c.withAutoEatFoodThreshold(val))));
         lowHealthSlider = addRenderableWidget(new IntRangeSlider(
-                rightX, y, colW, 18, "Retreat <= ", " HP",
+                rightX, y, colW, 18, "slider.health",
                 AiCoreConfig.MIN_LOW_HEALTH_THRESHOLD, AiCoreConfig.MAX_LOW_HEALTH_THRESHOLD,
                 cfg.lowHealthRetreatThreshold(),
                 val -> applyConfigUpdate(c -> c.withLowHealthRetreatThreshold(val))));
 
         y += step;
         lowAirSlider = addRenderableWidget(new IntRangeSlider(
-                x, y, colW, 18, "Seek Air <= ", " air",
+                x, y, colW, 18, "slider.air",
                 AiCoreConfig.MIN_LOW_AIR_THRESHOLD, AiCoreConfig.MAX_LOW_AIR_THRESHOLD,
                 cfg.lowAirThreshold(),
                 val -> applyConfigUpdate(c -> c.withLowAirThreshold(val))));
         eatTimeoutSlider = addRenderableWidget(new IntRangeSlider(
-                rightX, y, colW, 18, "Eat Timeout: ", "t",
+                rightX, y, colW, 18, "slider.timeout",
                 AiCoreConfig.MIN_EAT_TIMEOUT_TICKS, AiCoreConfig.MAX_EAT_TIMEOUT_TICKS,
                 cfg.eatTimeoutTicks(),
                 val -> applyConfigUpdate(c -> c.withEatTimeoutTicks(val))));
@@ -397,14 +397,14 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         y += step;
         int triGap = 4;
         int triW = (w - triGap * 2) / 3;
-        protectToolToggle = addToggle(x, y, triW, "Tool Guard", cfg.protectCriticalTool(),
-                "Stop mining when main-hand tool remaining durability drops to 2 or fewer uses.",
+        protectToolToggle = addToggle(x, y, triW, ui("tool"), cfg.protectCriticalTool(),
+                ui("tool_tip"),
                 val -> applyConfigUpdate(c -> c.withProtectCriticalTool(val)));
-        hostileThreatToggle = addToggle(x + triW + triGap, y, triW, "Threat Retreat", cfg.hostileThreatRetreat(),
-                "Retreat when a Creeper is about to explode or a close hostile mob has line-of-sight.",
+        hostileThreatToggle = addToggle(x + triW + triGap, y, triW, ui("threat"), cfg.hostileThreatRetreat(),
+                ui("threat_tip"),
                 val -> applyConfigUpdate(c -> c.withHostileThreatRetreat(val)));
         addToggle(x + (triW + triGap) * 2, y, w - (triW + triGap) * 2, "HUD", cfg.hudEnabled(),
-                "Toggle the on-screen AI Core status HUD overlay.",
+                ui("overlay_tip"),
                 val -> {
                     applyConfigUpdate(c -> c.withHudEnabled(val));
                     syncDynamicState();
@@ -412,16 +412,16 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
 
         y += step;
         hudPosButton = addRenderableWidget(CycleButton.<AiCoreConfig.HudPosition>builder(
-                        pos -> Component.literal(pos.label()), cfg.hudPosition())
+                        pos -> Component.literal(ui(key("position", pos))), cfg.hudPosition())
                 .withValues(AiCoreConfig.HudPosition.values())
-                .create(x, y, triW, 18, Component.literal("Pos"),
+                .create(x, y, triW, 18, Component.literal(ui("pos")),
                         (btn, val) -> applyConfigUpdate(c -> c.withHudPosition(val))));
         hudDetailButton = addRenderableWidget(CycleButton.booleanBuilder(
-                        Component.literal("Detailed"), Component.literal("Compact"), cfg.hudDetailed())
+                        Component.literal(ui("detailed")), Component.literal(ui("compact")), cfg.hudDetailed())
                 .create(x + triW + triGap, y, triW, 18, Component.literal("HUD"),
                         (btn, val) -> applyConfigUpdate(c -> c.withHudDetailed(val))));
         hudOpacitySlider = addRenderableWidget(new IntRangeSlider(
-                x + (triW + triGap) * 2, y, w - (triW + triGap) * 2, 18, "BG ", "%",
+                x + (triW + triGap) * 2, y, w - (triW + triGap) * 2, 18, "slider.opacity",
                 AiCoreConfig.MIN_HUD_OPACITY, AiCoreConfig.MAX_HUD_OPACITY,
                 cfg.hudBackgroundOpacity(),
                 val -> applyConfigUpdate(c -> c.withHudBackgroundOpacity(val))));
@@ -429,13 +429,13 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
 
     private void initAdvancedDiagnosticsTab(int x, int startY, int w) {
         addRenderableWidget(Button.builder(
-                        Component.literal("Reset All Defaults"),
+                        Component.literal(ui("reset")),
                         b -> {
                             recordFeedback(controller.resetDefaults());
                             rebuildWidgets();
                         })
                 .bounds(x, startY + 80, 128, 18)
-                .tooltip(Tooltip.create(Component.literal("Restore all settings to safe defaults and persist to mcaicore.properties")))
+                .tooltip(Tooltip.create(Component.literal(ui("reset_tip"))))
                 .build());
     }
 
@@ -516,7 +516,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         int innerW = panelW - 16;
 
         // Title + master autonomy indicator.
-        String titleLine = "Minecraft AI Core  [" + (cfg.autonomyEnabled() ? "ON" : "OFF") + "]";
+        String titleLine = ui("title", HudText.toggle(cfg.autonomyEnabled()));
         graphics.text(font, titleLine, innerX, panelY + 10,
                 snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP ? COLOR_DANGER
                         : cfg.autonomyEnabled() ? COLOR_TITLE : COLOR_WARN);
@@ -526,27 +526,28 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         graphics.fill(innerX, stripY, innerX + innerW, stripY + 24, COLOR_SECTION_BG);
         graphics.outline(innerX, stripY, innerW, 24, 0xFF2B4154);
 
-        String missionLine = trimToWidth("Mission: " + snap.missionSummary(), innerW - 118);
+        String owner = ui("owner", HudText.state(snap.owner()));
+        String ownerBadge = trimToWidth(snap.hold() == ControlManager.HumanHold.NONE ? owner
+                : ui("owner_hold", owner, HudText.state(snap.hold())), innerW / 2);
+        String missionLine = trimToWidth(HudText.text("mission", AiCoreHudOverlay.mission(snap)),
+                innerW - font.width(ownerBadge) - 14);
         graphics.text(font, missionLine, innerX + 4, stripY + 3,
                 snap.activeTaskId() != null || snap.c4SequenceActive() ? COLOR_OK : COLOR_TEXT);
 
-        String ownerBadge = "Owner: " + snap.owner()
-                + (snap.hold() == ControlManager.HumanHold.NONE ? "" : " [" + snap.hold() + "]");
         int ownerColor = snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP ? COLOR_DANGER
                 : snap.hold() == ControlManager.HumanHold.CANCELLED ? COLOR_WARN
                 : snap.owner().name().equals("GUARD") ? COLOR_WARN
                 : snap.owner().name().equals("AGENT") ? COLOR_OK : COLOR_MUTED;
         graphics.text(font, ownerBadge, innerX + innerW - 4 - font.width(ownerBadge), stripY + 3, ownerColor);
 
-        String homeStr = snap.homeCoords() == null
-                ? "Not set"
-                : snap.homeCoords() + (snap.atHome() ? " (here)" : snap.homeVerified() ? " (safe)" : " (unsafe)");
+        String homeStr = snap.homeCoords() == null ? HudText.text("home_unset")
+                : HudText.text("home_position", snap.homeCoords(), HudText.text(snap.atHome()
+                        ? "home_here" : snap.homeVerified() ? "home_safe" : "home_unsafe"));
         String guardStr = !cfg.survivalGuardEnabled() && snap.guardMode() == CoreEngine.GuardMode.NONE
-                ? "CRITICAL ONLY"
-                : snap.guardMode() == CoreEngine.GuardMode.NONE ? "Standby"
-                        : snap.guardMode() + ":" + snap.guardAction();
-        String line2 = trimToWidth("Home: " + homeStr + " | Guard: " + guardStr
-                + " | Ready: " + (snap.autonomousReady() ? "YES" : "NO"), innerW - 8);
+                ? HudText.text("critical")
+                : snap.guardMode() == CoreEngine.GuardMode.NONE ? ui("standby")
+                        : HudText.text("guard_details", HudText.state(snap.guardMode()), HudText.state(snap.guardAction()), "");
+        String line2 = trimToWidth(ui("summary", homeStr, guardStr, yesNo(snap.autonomousReady())), innerW - 8);
         graphics.text(font, line2, innerX + 4, stripY + 13, COLOR_MUTED);
 
         // Render widgets on top of panel background.
@@ -557,9 +558,8 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
             int bodyY = panelY + 98;
             if (activeTab == AdvancedTab.AUTONOMY) {
                 int noteY = bodyY + 86;
-                String bridgeNote = "Bridge E-Stop: " + (snap.bridgeEstopAvailable() ? "AVAILABLE" : "UNAVAILABLE")
-                        + " | Scope: " + snap.baritoneScopeOwner()
-                        + " | Live allowSprint: " + snap.baritoneLiveAllowSprint();
+                String bridgeNote = ui("bridge", yesNo(snap.bridgeEstopAvailable()),
+                        HudText.state(snap.baritoneScopeOwner()), yesNo(snap.baritoneLiveAllowSprint()));
                 graphics.text(font, trimToWidth(bridgeNote, innerW), innerX, noteY, COLOR_MUTED);
             } else if (activeTab == AdvancedTab.DIAGNOSTICS) {
                 renderDiagnosticsPanel(graphics, snap, innerX, bodyY, innerW);
@@ -571,8 +571,8 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         String footer = !feedbackMessage.isBlank()
                 ? feedbackMessage
                 : snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP
-                        ? "Emergency stop latched. Release F8 and press F9 or click Release."
-                        : "Live changes apply safely and persist to config/mcaicore.properties";
+                        ? ui("footer_stop")
+                        : ui("footer");
         int footerColor = feedbackError ? COLOR_DANGER
                 : !feedbackMessage.isBlank() ? COLOR_OK : COLOR_MUTED;
         graphics.text(font, trimToWidth(footer, innerW), innerX, footerY, footerColor);
@@ -584,31 +584,25 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         graphics.outline(x, y, w, 76, 0xFF2B4154);
 
         var load = controller.configLoadResult();
-        String cfgStatus = load == null ? "UNKNOWN" : load.status().name()
-                + (load.recoveredKeys().isEmpty() ? "" : " [" + String.join(",", load.recoveredKeys()) + "]");
-        String latestTrace = snap.recentTrace().isEmpty() ? "none" : snap.recentTrace().getLast();
+        String cfgStatus = load == null ? ui("unknown") : ui(key("config", load.status()));
+        String latestTrace = snap.recentTrace().isEmpty() ? HudText.state("NONE") : snap.recentTrace().getLast();
+        String knowledge = snap.knowledgeSummary();
 
         String[] lines = {
-                "Control: owner=" + snap.owner() + " hold=" + snap.hold() + " epoch=" + snap.controlEpoch()
-                        + " status=" + snap.engineStatus(),
-                "Guard: mode=" + snap.guardMode() + " act=" + snap.guardAction() + " reason=" + snap.guardReason()
-                        + " airLatch=" + snap.seekAirLatch() + " threat=" + snap.threatPresent(),
-                snap.universalGoalSummary() != null && !snap.universalGoalSummary().isBlank()
-                        ? "Mission: " + snap.universalGoalSummary()
-                        : "Mission: phase=" + snap.c4Phase() + " task=" + (snap.activeTaskId() == null ? "none" : snap.activeTaskId())
-                                + " prog=" + snap.progressConfirmed() + "/" + snap.progressTarget(),
-                "Sequence: active=" + snap.c4SequenceActive() + " queued=" + snap.c4SequenceQueued()
-                        + " total=" + snap.c4SessionConfirmedTotal()
-                        + " lastRej=" + (snap.lastStartRejection() == null ? "NONE" : snap.lastStartRejection()),
-                "Input: win=" + snap.windowActive() + " inReady=" + snap.inputReady()
-                        + " human=" + snap.humanInputReady() + " auto=" + snap.autonomousReady()
-                        + " autoScr=" + snap.autonomousScreen() + " paused=" + snap.paused(),
-                "Nav/Bridge: bridgeEstop=" + snap.bridgeEstopAvailable() + " cap=" + snap.connectionCapability()
-                        + " path=" + snap.baritonePathing() + " goal=" + snap.baritoneGoalActive()
-                        + " scope=" + snap.baritoneScopeOwner() + " sprint=" + snap.baritoneLiveAllowSprint(),
-                "Config: v" + AiCoreConfig.CURRENT_VERSION + " " + cfgStatus
-                        + (snap.knowledgeSummary() == null || snap.knowledgeSummary().isBlank()
-                                ? " | Trace: " + latestTrace : " | " + snap.knowledgeSummary())
+                ui("diag.control", HudText.state(snap.owner()), HudText.state(snap.hold()), snap.controlEpoch(),
+                        HudText.state(snap.engineStatus())),
+                ui("diag.guard", HudText.state(snap.guardMode()), HudText.state(snap.guardAction()),
+                        HudText.reasonSuffix(snap.guardReason()), yesNo(snap.seekAirLatch()), yesNo(snap.threatPresent())),
+                HudText.text("mission", AiCoreHudOverlay.mission(snap)),
+                ui("diag.sequence", yesNo(snap.c4SequenceActive()), snap.c4SequenceQueued(),
+                        snap.c4SessionConfirmedTotal(), HudText.reasonSuffix(snap.lastStartRejection())),
+                ui("diag.input", yesNo(snap.windowActive()), yesNo(snap.inputReady()), yesNo(snap.humanInputReady()),
+                        yesNo(snap.autonomousReady()), yesNo(snap.autonomousScreen()), yesNo(snap.paused())),
+                ui("diag.nav", yesNo(snap.bridgeEstopAvailable()), ui(key("connection", snap.connectionCapability())),
+                        yesNo(snap.baritonePathing()), yesNo(snap.baritoneGoalActive()),
+                        HudText.state(snap.baritoneScopeOwner()), yesNo(snap.baritoneLiveAllowSprint())),
+                ui("diag.config", AiCoreConfig.CURRENT_VERSION, cfgStatus,
+                        knowledge == null || knowledge.isBlank() ? ui("trace", latestTrace) : knowledge)
         };
 
         int ly = y + 3;
@@ -618,9 +612,21 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         }
 
         String pathNote = load != null && load.filePath() != null
-                ? "File: " + load.filePath().getFileName()
-                : "File: " + AiCoreConfig.FILE_NAME;
+                ? ui("file", load.filePath().getFileName())
+                : ui("file", AiCoreConfig.FILE_NAME);
         graphics.text(font, trimToWidth(pathNote, w - 136), x + 134, y + 85, COLOR_MUTED);
+    }
+
+    static String ui(String key, Object... args) {
+        return net.minecraft.client.resources.language.I18n.get("gui.mcaicore." + key, args);
+    }
+
+    private static String key(String group, Object value) {
+        return group + "." + value.toString().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static String yesNo(boolean value) {
+        return HudText.text(value ? "yes" : "no");
     }
 
     private String trimToWidth(String text, int maxWidth) {
@@ -633,18 +639,16 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
     }
 
     private static final class IntRangeSlider extends AbstractSliderButton {
-        private final String prefix;
-        private final String suffix;
+        private final String label;
         private final int min;
         private final int max;
         private final IntConsumer onChange;
         private int currentValue;
 
-        IntRangeSlider(int x, int y, int width, int height, String prefix, String suffix,
+        IntRangeSlider(int x, int y, int width, int height, String label,
                        int min, int max, int initial, IntConsumer onChange) {
             super(x, y, width, height, Component.empty(), toRatio(initial, min, max));
-            this.prefix = prefix;
-            this.suffix = suffix;
+            this.label = label;
             this.min = min;
             this.max = max;
             this.onChange = onChange;
@@ -664,7 +668,7 @@ public final class AiCoreGuiScreen extends AiCoreConfigScreen {
         @Override
         protected void updateMessage() {
             int shown = fromRatio();
-            setMessage(Component.literal(prefix + shown + suffix));
+            setMessage(Component.literal(ui(label, shown)));
         }
 
         @Override
