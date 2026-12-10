@@ -272,6 +272,9 @@ public final class RecipeCatalog {
                 IRON_INGOT, null, IRON_INGOT));
 
         // Food & misc utility.
+        addRecipe(recipes, ItemRecipe.grid2x2("minecraft:wheat", 9,
+                "minecraft:hay_block", null,
+                null, null));
         addRecipe(recipes, ItemRecipe.grid3x3("minecraft:bread", 1,
                 null, null, null,
                 "minecraft:wheat", "minecraft:wheat", "minecraft:wheat",

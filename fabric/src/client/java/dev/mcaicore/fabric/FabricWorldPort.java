@@ -75,6 +75,7 @@ public final class FabricWorldPort implements GuardPort {
     private final C3PhysicalInput.FoodUseOverride foodUse = new C3PhysicalInput.FoodUseOverride();
     private LocalPlayer guiFoodUser;
     private int eatTicks;
+    private int lastFoodDuringEat = -1;
     private boolean eatTimedOut;
     private int lastFoodAtEatTimeout = -1;
     private boolean loggedNegativeAir;
@@ -970,7 +971,16 @@ public final class FabricWorldPort implements GuardPort {
         return false;
     }
 
-    private FoodPolicy.Selection selectBestPlayerFood(LocalPlayer player, int foodLevel) {
+    boolean isEatingFood() {
+        return plan.action() == GuardPlan.Action.EAT_FOOD || eatTicks > 0;
+    }
+
+    List<FoodPolicy.FoodCandidate> collectPlayerFoodCandidates() {
+        if (client.player == null) return List.of();
+        return collectPlayerFoodCandidates(client.player);
+    }
+
+    private static List<FoodPolicy.FoodCandidate> collectPlayerFoodCandidates(LocalPlayer player) {
         var inventory = player.getInventory();
         int hotbarSize = inventory.getSelectionSize();
         List<FoodPolicy.FoodCandidate> candidates = new ArrayList<>();
@@ -982,9 +992,14 @@ public final class FabricWorldPort implements GuardPort {
             String itemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
             boolean inHotbar = slot < hotbarSize;
             candidates.add(new FoodPolicy.FoodCandidate(
-                    slot, inHotbar, itemId, food.nutrition(), food.saturation(), hasHarmfulConsumeEffect(stack)));
+                    slot, inHotbar, itemId, food.nutrition(), food.saturation(),
+                    hasHarmfulConsumeEffect(stack), stack.getCount()));
         }
-        return FoodPolicy.selectBestFood(candidates, foodLevel);
+        return candidates;
+    }
+
+    private FoodPolicy.Selection selectBestPlayerFood(LocalPlayer player, int foodLevel) {
+        return FoodPolicy.selectBestFood(collectPlayerFoodCandidates(player), foodLevel);
     }
 
     private int chooseFoodHotbarSlot(net.minecraft.world.entity.player.Inventory inv) {
@@ -1019,6 +1034,10 @@ public final class FabricWorldPort implements GuardPort {
                     ContainerInput.SWAP, client.player);
             chosen = targetHotbar;
         }
+        if (lastFoodDuringEat < 0 || foodLevel > lastFoodDuringEat) {
+            lastFoodDuringEat = foodLevel;
+            eatTicks = 0;
+        }
         eatTicks++;
         if (eatTicks >= configSupplier.get().eatTimeoutTicks()) {
             int timedOutTicks = eatTicks;
@@ -1043,6 +1062,7 @@ public final class FabricWorldPort implements GuardPort {
 
     private void releaseFoodUseKey() {
         eatTicks = 0;
+        lastFoodDuringEat = -1;
         var use = client.options.keyUse;
         // Remove the Guard's contribution using the current physical binding.
         boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);

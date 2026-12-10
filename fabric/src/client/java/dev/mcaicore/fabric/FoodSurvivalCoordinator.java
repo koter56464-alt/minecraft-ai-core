@@ -1,0 +1,350 @@
+package dev.mcaicore.fabric;
+
+import dev.mcaicore.C4OakMission;
+import dev.mcaicore.ControlManager.HumanHold;
+import dev.mcaicore.ControlOwner;
+import dev.mcaicore.CoreEngine;
+import dev.mcaicore.StatusSnapshot;
+import dev.mcaicore.TaskOutcome;
+import dev.mcaicore.autonomy.FoodChainPolicy;
+import dev.mcaicore.autonomy.FoodPolicy;
+import dev.mcaicore.autonomy.UniversalGoalMission;
+import dev.mcaicore.autonomy.UniversalGoalMission.StepOutcome;
+import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
+import org.slf4j.Logger;
+
+/**
+ * Autonomous food acquisition and replenishment coordinator modeled on AltoClef's
+ * {@code FoodChain}, operating independently of any current mission under
+ * {@link CoreEngine} lease and {@link dev.mcaicore.ControlManager} authority rules.
+ */
+final class FoodSurvivalCoordinator {
+    private static final int RECOVERY_CLEAR_TICKS = 4;
+    private static final int MAX_SUSPENDED_TICKS = 1200;
+
+    enum Phase { IDLE, ACQUIRING, SUSPENDED }
+
+    /** Minimal client world adapter for deterministic unit testing and Fabric execution. */
+    interface Port {
+        boolean isEatingFood();
+        int foodLevel();
+        float health();
+        int cleanFoodScore();
+        boolean hasCleanFood();
+        void begin(long tick);
+        StepTickResult tick(long tick, int targetFoodUnits);
+        void pause();
+        void stop();
+    }
+
+    private final CoreEngine engine;
+    private final Port port;
+    private final Supplier<AiCoreConfig> configSupplier;
+    private final BooleanSupplier canInterruptActiveMission;
+    private final Runnable onTaskAccepted;
+    private final IntSupplier minReserveSupplier;
+    private final IntSupplier targetReserveSupplier;
+    private final Logger log;
+    private final FoodChainPolicy policy = new FoodChainPolicy();
+
+    private Phase phase = Phase.IDLE;
+    private String session;
+    private String taskId;
+    private long epoch;
+    private long renewAt;
+    private long suspendedAt;
+    private long clearSince = -1;
+    private int minFoodReserveOverride = -1;
+    private int targetFoodReserveOverride = -1;
+
+    FoodSurvivalCoordinator(CoreEngine engine, Port port, Supplier<AiCoreConfig> configSupplier,
+                            BooleanSupplier canInterruptActiveMission, Runnable onTaskAccepted, Logger log) {
+        this(engine, port, configSupplier, canInterruptActiveMission, onTaskAccepted,
+                () -> FoodChainPolicy.DEFAULT_MIN_FOOD_RESERVE,
+                () -> FoodChainPolicy.DEFAULT_TARGET_FOOD_RESERVE,
+                log);
+    }
+
+    FoodSurvivalCoordinator(CoreEngine engine, Port port, Supplier<AiCoreConfig> configSupplier,
+                            BooleanSupplier canInterruptActiveMission, Runnable onTaskAccepted,
+                            IntSupplier minReserveSupplier, IntSupplier targetReserveSupplier, Logger log) {
+        this.engine = Objects.requireNonNull(engine, "engine");
+        this.port = Objects.requireNonNull(port, "port");
+        this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier");
+        this.canInterruptActiveMission = canInterruptActiveMission != null ? canInterruptActiveMission : () -> false;
+        this.onTaskAccepted = onTaskAccepted != null ? onTaskAccepted : () -> { };
+        this.minReserveSupplier = minReserveSupplier;
+        this.targetReserveSupplier = targetReserveSupplier;
+        this.log = Objects.requireNonNull(log, "log");
+    }
+
+    boolean active() {
+        return phase == Phase.ACQUIRING || phase == Phase.SUSPENDED;
+    }
+
+    boolean isBusy() {
+        return active() || policy.needsFood();
+    }
+
+    boolean suspended() {
+        return phase == Phase.SUSPENDED;
+    }
+
+    Phase phase() {
+        return phase;
+    }
+
+    boolean owns(StatusSnapshot snapshot) {
+        return phase == Phase.ACQUIRING && taskId != null && snapshot != null
+                && taskId.equals(snapshot.activeTaskId())
+                && Objects.equals(session, snapshot.sessionId())
+                && epoch == snapshot.controlEpoch();
+    }
+
+    boolean canAcquireFood(long tick) {
+        AiCoreConfig cfg = configSupplier.get();
+        return cfg != null && cfg.autonomyEnabled() && cfg.autoEatEnabled() && !policy.isInCooldown(tick);
+    }
+
+    void setReserveOverridesForTest(int minReserve, int targetReserve) {
+        this.minFoodReserveOverride = minReserve;
+        this.targetFoodReserveOverride = targetReserve;
+    }
+
+    void suspendForGuard(String revokedTask, String why) {
+        if (phase != Phase.ACQUIRING || taskId == null || !taskId.equals(revokedTask)) return;
+        port.pause();
+        taskId = null;
+        clearSince = -1;
+        suspendedAt = engine.statusSnapshot().activeWorldTick();
+        phase = Phase.SUSPENDED;
+        log.info("MCAICORE food_acquisition_suspended reason={}", why);
+    }
+
+    void cancel(String why) {
+        if (!active()) {
+            policy.reset();
+            return;
+        }
+        try {
+            if (phase == Phase.ACQUIRING) port.stop();
+        } finally {
+            phase = Phase.IDLE;
+            taskId = null;
+            session = null;
+            clearSince = -1;
+            policy.reset();
+            log.info("MCAICORE food_acquisition_cancelled reason={}", why);
+        }
+    }
+
+    void tick(long clientTick, UniversalGoalMission universalGoal,
+              boolean stopPressed, boolean bridgeStopApplied, boolean clearPressed) {
+        StatusSnapshot snapshot = engine.statusSnapshot();
+        if (!snapshot.inWorld() || stopPressed || bridgeStopApplied || clearPressed) {
+            return;
+        }
+        AiCoreConfig cfg = configSupplier.get();
+        boolean enabled = cfg != null && cfg.autonomyEnabled() && cfg.autoEatEnabled();
+        if (!enabled) {
+            if (active()) finishOrCancel("FOOD_ACQUISITION_DISABLED");
+            else policy.reset();
+            return;
+        }
+
+        int minReserve = minFoodReserveOverride >= 0 ? minFoodReserveOverride : minReserveSupplier.getAsInt();
+        int targetReserve = targetFoodReserveOverride >= 0 ? targetFoodReserveOverride : targetReserveSupplier.getAsInt();
+
+        var decision = policy.evaluate(new FoodChainPolicy.Observation(
+                snapshot.inWorld(),
+                true,
+                snapshot.threatPresent() && !port.isEatingFood(),
+                port.isEatingFood(),
+                port.foodLevel(),
+                port.health(),
+                cfg.autoEatFoodThreshold(),
+                cfg.lowHealthRetreatThreshold(),
+                port.cleanFoodScore(),
+                port.hasCleanFood(),
+                minReserve,
+                targetReserve,
+                clientTick));
+
+        if (phase == Phase.SUSPENDED) {
+            tickSuspended(snapshot, decision, clientTick, targetReserve);
+            return;
+        }
+        if (phase == Phase.ACQUIRING) {
+            tickAcquiring(snapshot, decision, clientTick, targetReserve);
+            return;
+        }
+
+        // IDLE: start proactively if policy requests food acquisition.
+        if (!decision.shouldAcquire()) return;
+        if (!snapshot.inputReady() || snapshot.paused() || snapshot.hold() != HumanHold.NONE
+                || snapshot.manualMovementActive()) {
+            return;
+        }
+        if (snapshot.owner() == ControlOwner.GUARD) return;
+        if (snapshot.owner() == ControlOwner.AGENT) {
+            if (universalGoal != null && universalGoal.owns(snapshot) && canInterruptActiveMission.getAsBoolean()) {
+                String preemptedTask = snapshot.activeTaskId();
+                var stopped = engine.stopExternalTask(snapshot.sessionId(), snapshot.controlEpoch(),
+                        UUID.randomUUID().toString(), preemptedTask, "SURVIVAL_FOOD_PREEMPT");
+                if (stopped.accepted()) {
+                    universalGoal.suspendForSurvival(preemptedTask, "SURVIVAL_FOOD_PREEMPT");
+                    log.info("MCAICORE food_preempted_goal taskId={} reason={}", preemptedTask, decision.reason());
+                }
+            }
+            return;
+        }
+        if (snapshot.owner() != ControlOwner.NONE || snapshot.activeTaskId() != null) return;
+        tryStartLease(snapshot, clientTick, decision.reason());
+    }
+
+    private void tickSuspended(StatusSnapshot snapshot, FoodChainPolicy.Decision decision,
+                               long clientTick, int targetReserve) {
+        if (!Objects.equals(session, snapshot.sessionId()) || !snapshot.inWorld()
+                || snapshot.hold() != HumanHold.NONE || snapshot.manualMovementActive()) {
+            cancel("CONTROL_REVOKED_WHILE_SUSPENDED");
+            return;
+        }
+        if (port.cleanFoodScore() >= targetReserve && !decision.needsFoodLatched()) {
+            phase = Phase.IDLE;
+            taskId = null;
+            clearSince = -1;
+            log.info("MCAICORE food_acquisition_satisfied_while_suspended");
+            return;
+        }
+        if (snapshot.activeWorldTick() - suspendedAt > MAX_SUSPENDED_TICKS) {
+            policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
+            cancel("SUSPENDED_TIMEOUT");
+            return;
+        }
+        if (snapshot.owner() != ControlOwner.NONE || snapshot.activeTaskId() != null
+                || snapshot.paused() || !snapshot.inputReady() || snapshot.threatPresent()
+                || !decision.shouldAcquire()) {
+            clearSince = -1;
+            return;
+        }
+        long now = snapshot.activeWorldTick();
+        if (clearSince < 0) clearSince = now;
+        if (now - clearSince < RECOVERY_CLEAR_TICKS) return;
+        tryStartLease(snapshot, clientTick, "RESUME_" + decision.reason());
+    }
+
+    private void tickAcquiring(StatusSnapshot snapshot, FoodChainPolicy.Decision decision,
+                               long clientTick, int targetReserve) {
+        if (!owns(snapshot) || snapshot.owner() != ControlOwner.AGENT) {
+            cancel("CONTROL_REVOKED");
+            return;
+        }
+        if (snapshot.paused()) {
+            port.pause();
+            return;
+        }
+        if (snapshot.leaseExpiresInTicks() <= 0) {
+            finish(TaskOutcome.TASK_LEASE_EXPIRED, "TASK_LEASE_EXPIRED");
+            return;
+        }
+        if (!snapshot.inputReady() || snapshot.threatPresent() || snapshot.manualMovementActive()) {
+            finish(TaskOutcome.CANCELLED_BY_STOP, "CONTROL_UNAVAILABLE");
+            return;
+        }
+        if (!decision.needsFoodLatched() && port.cleanFoodScore() >= targetReserve) {
+            finish(TaskOutcome.COMPLETED_CONFIRMED, "FOOD_REPLENISHED");
+            return;
+        }
+        long now = snapshot.activeWorldTick();
+        if (now >= renewAt) {
+            var renewed = engine.renewExternalTask(session, epoch, UUID.randomUUID().toString(), taskId);
+            if (!renewed.accepted()) {
+                if (owns(engine.statusSnapshot())) finish(TaskOutcome.CANCELLED_BY_STOP, "LEASE_RENEWAL_REJECTED");
+                else cancel("LEASE_RENEWAL_REJECTED");
+                return;
+            }
+            renewAt = now + C4OakMission.RENEW_INTERVAL;
+        }
+
+        StepTickResult res = port.tick(clientTick, Math.max(1, targetReserve));
+        if (res.outcome() == StepOutcome.STEP_COMPLETED) {
+            finish(TaskOutcome.COMPLETED_CONFIRMED, "FOOD_REPLENISHED");
+        } else if (res.outcome() == StepOutcome.FAILED) {
+            policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
+            finish(TaskOutcome.PATH_FAILED, res.detail() != null ? res.detail() : "FOOD_UNAVAILABLE");
+        }
+    }
+
+    private void tryStartLease(StatusSnapshot snapshot, long clientTick, String reason) {
+        String nextTask = "food-" + UUID.randomUUID();
+        var result = engine.startPrototypeOakTask(snapshot.sessionId(), snapshot.controlEpoch(),
+                nextTask, 16, 32);
+        if (!result.accepted()) {
+            return;
+        }
+        session = snapshot.sessionId();
+        taskId = nextTask;
+        epoch = engine.statusSnapshot().controlEpoch();
+        renewAt = snapshot.activeWorldTick() + C4OakMission.RENEW_INTERVAL;
+        clearSince = -1;
+        phase = Phase.ACQUIRING;
+        onTaskAccepted.run();
+        port.begin(clientTick);
+        log.info("MCAICORE food_acquisition_started taskId={} reason={} foodLevel={} cleanScore={}",
+                taskId, reason, port.foodLevel(), port.cleanFoodScore());
+    }
+
+    private void finishOrCancel(String reason) {
+        if (phase == Phase.ACQUIRING && owns(engine.statusSnapshot())) {
+            finish(TaskOutcome.CANCELLED_BY_STOP, reason);
+        } else {
+            cancel(reason);
+        }
+    }
+
+    private void finish(TaskOutcome outcome, String reason) {
+        try {
+            port.stop();
+        } finally {
+            engine.finishExternalTask(taskId, epoch, outcome, reason);
+            phase = Phase.IDLE;
+            taskId = null;
+            clearSince = -1;
+            if (outcome == TaskOutcome.COMPLETED_CONFIRMED) {
+                policy.reset();
+            }
+            log.info("MCAICORE food_acquisition_finished outcome={} reason={} cleanScore={}",
+                    outcome, reason, port.cleanFoodScore());
+        }
+    }
+
+    /** Adapter wiring {@link FoodSurvivalExecutor} and {@link FabricWorldPort} to {@link Port}. */
+    static Port fabricPort(net.minecraft.client.Minecraft client, FabricWorldPort world, FoodSurvivalExecutor exec) {
+        return new Port() {
+            @Override public boolean isEatingFood() { return world.isEatingFood(); }
+            @Override public int foodLevel() {
+                return client.player != null ? client.player.getFoodData().getFoodLevel() : 20;
+            }
+            @Override public float health() {
+                return client.player != null ? client.player.getHealth() : 20.0f;
+            }
+            @Override public int cleanFoodScore() {
+                return FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates());
+            }
+            @Override public boolean hasCleanFood() {
+                return cleanFoodScore() > 0;
+            }
+            @Override public void begin(long tick) { exec.begin(tick); }
+            @Override public StepTickResult tick(long tick, int targetFoodUnits) {
+                return exec.tick(tick, targetFoodUnits);
+            }
+            @Override public void pause() { exec.pause(); }
+            @Override public void stop() { exec.stop(); }
+        };
+    }
+}

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -93,6 +94,7 @@ public final class UniversalGoalMission {
     private boolean planningAfterExploration;
     private long safetyClearSince;
     private long suspendedAt;
+    private BooleanSupplier survivalBusy = () -> false;
 
     public UniversalGoalMission(CoreEngine engine, Actuator actuator, Consumer<String> feedback) {
         this(engine, actuator, new ResourceDependencyPlanner(), feedback);
@@ -104,6 +106,10 @@ public final class UniversalGoalMission {
         this.actuator = Objects.requireNonNull(actuator, "actuator");
         this.planner = Objects.requireNonNull(planner, "planner");
         this.feedback = feedback != null ? feedback : ignored -> { };
+    }
+
+    public void setSurvivalBusySupplier(BooleanSupplier survivalBusy) {
+        this.survivalBusy = survivalBusy != null ? survivalBusy : () -> false;
     }
 
     public boolean active() {
@@ -207,6 +213,17 @@ public final class UniversalGoalMission {
 
     /** A Guard transition has already revoked the lease and synchronously stopped its actuators. */
     public void suspendForGuard(String revokedTask, String why) {
+        suspendInternal(revokedTask, why);
+    }
+
+    /** Autonomous survival behavior (e.g. food replenishment) preempted the mission temporarily. */
+    public void suspendForSurvival(String revokedTask, String why) {
+        if (!active() || suspended() || taskId == null || !taskId.equals(revokedTask)) return;
+        actuator.pause();
+        suspendInternal(revokedTask, why);
+    }
+
+    private void suspendInternal(String revokedTask, String why) {
         if (!active() || suspended() || taskId == null || !taskId.equals(revokedTask)) return;
         taskId = null;
         steps = List.of();
@@ -223,6 +240,11 @@ public final class UniversalGoalMission {
                 || snapshot.hold() != HumanHold.NONE
                 || snapshot.manualMovementActive()) {
             cancel("CONTROL_REVOKED_WHILE_SUSPENDED");
+            return;
+        }
+        if (survivalBusy.getAsBoolean()) {
+            safetyClearSince = -1;
+            suspendedAt = snapshot.activeWorldTick();
             return;
         }
         if (snapshot.owner() == ControlOwner.AGENT || snapshot.activeTaskId() != null) {

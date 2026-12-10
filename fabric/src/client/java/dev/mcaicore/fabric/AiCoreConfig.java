@@ -181,6 +181,10 @@ public record AiCoreConfig(
     }
 
     public SurvivalGuard.Policy survivalPolicy() {
+        return survivalPolicy(autonomyEnabled && autoEatEnabled);
+    }
+
+    public SurvivalGuard.Policy survivalPolicy(boolean allowProactiveFoodAcquisition) {
         return new SurvivalGuard.Policy(
                 survivalGuardEnabled,
                 autoEatEnabled,
@@ -188,7 +192,8 @@ public record AiCoreConfig(
                 lowHealthRetreatThreshold,
                 lowAirThreshold,
                 protectCriticalTool,
-                hostileThreatRetreat);
+                hostileThreatRetreat,
+                allowProactiveFoodAcquisition);
     }
 
     BaritoneSettingsScope.SprintSettings baritoneSprintSettings() {

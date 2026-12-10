@@ -153,6 +153,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private ClientWorldProtection worldProtection;
     private UniversalGoalExecution universalGoalExec;
     private UniversalGoalMission universalGoal;
+    private FoodSurvivalExecutor foodSurvivalExec;
+    private FoodSurvivalCoordinator foodSurvival;
     private record PendingGoal(String itemId, int count, int radius, String sessionId, long epoch,
                                FabricClientCommandSource source) { }
     private PendingGoal pendingGoal;
@@ -238,6 +240,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 }
                 if (task.targetBlockId() != null && !oakMission.owns(task)
                         && (universalGoal == null || !universalGoal.owns(task))
+                        && (foodSurvival == null || !foodSurvival.owns(task))
                         && navigation.blocksAttack(pos, task)) {
                     return InteractionResult.FAIL;
                 }
@@ -292,6 +295,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         var snap = instance.engine.statusSnapshot();
         return instance.oakMission.owns(snap)
                 || (instance.universalGoal != null && instance.universalGoal.owns(snap))
+                || (instance.foodSurvival != null && instance.foodSurvival.owns(snap))
                 || (instance.control.owner() == ControlManager.Authority.GUARD
                 && instance.world.isAutonomousScreen());
     }
@@ -319,13 +323,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 && !fallbackF8Down && !emergencyKey.isDown() && !emergencyHeld(client)) {
             releasePress = true;
         }
-        if (client.isWindowActive() && universalGoalExec != null && universalGoalExec.ownsWorkstationScreen()
+        boolean ownsWorkstation = (universalGoalExec != null && universalGoalExec.ownsWorkstationScreen())
+                || (foodSurvivalExec != null && foodSurvivalExec.ownsWorkstationScreen());
+        if (client.isWindowActive() && ownsWorkstation
                 && (key.getType() == InputConstants.Type.MOUSE || key.getValue() == InputConstants.KEY_ESCAPE
                     || client.options.keyInventory.matches(key) || client.options.keyDrop.matches(key)
                     || client.options.keySwapOffhand.matches(key)
                     || java.util.Arrays.stream(client.options.keyHotbarSlots).anyMatch(binding -> binding.matches(key)))) {
             // Transfer the open menu before revoking the agent so vanilla can deliver this input to it.
-            universalGoalExec.releaseWorkstationScreenToPlayer();
+            if (universalGoalExec != null) universalGoalExec.releaseWorkstationScreenToPlayer();
+            if (foodSurvivalExec != null) foodSurvivalExec.releaseWorkstationScreenToPlayer();
             logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
             return false;
         }
@@ -377,7 +384,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client),
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
-        guard = new SurvivalGuard(control, world, world::readSurvival, () -> config.survivalPolicy());
+        guard = new SurvivalGuard(control, world, world::readSurvival,
+                () -> config.survivalPolicy(foodSurvival != null && foodSurvival.canAcquireFood(clientTicks)));
         var c4Game = new C4FabricExecution(client, baritone, navigation, world, () -> onTaskAccepted(client),
                 engine::currentToken, LOG);
         worldKnowledge = new WorldKnowledgeStore(configDir, resolveWorldKey(client), LOG);
@@ -389,10 +397,23 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             LOG.warn("MCAICORE goal_notice {}", notice);
             sendClientChat(client, "MCAICORE goal: " + notice);
         });
+        foodSurvivalExec = new FoodSurvivalExecutor(client, baritone, navigation, world, worldProtection,
+                worldKnowledge, engine::currentToken, () -> config, LOG);
+        navigation.onNativePathEvent(event -> {
+            if (foodSurvivalExec != null && foodSurvivalExec.isNativeNavActive()) foodSurvivalExec.onPathEvent(event);
+        });
+        foodSurvival = new FoodSurvivalCoordinator(engine,
+                FoodSurvivalCoordinator.fabricPort(client, world, foodSurvivalExec),
+                () -> config,
+                () -> !c4Commands.sequenceReserved() && !oakMission.active(),
+                () -> onTaskAccepted(client),
+                LOG);
+        universalGoal.setSurvivalBusySupplier(() -> foodSurvival != null && foodSurvival.isBusy());
         pendingGoal = null;
         world.onNativeNavLifecycle(() -> {
             c4Game.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             universalGoalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
+            foodSurvivalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             navigation.preemptNativeForGuard();
         }, navigation::releaseGuardSettingsOwnership);
         world.onHostileRetreatScope(navigation::acquireHostileRetreatSettings);
@@ -403,16 +424,18 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         });
         c4Commands.attach(new dev.mcaicore.C4Sequence(engine, oakMission, c4Credit,
                 () -> client.gameMode != null && !c4Game.keepingBreak() && !universalGoalExec.keepingBreak()
-                        && !client.gameMode.isDestroying(),
+                        && !foodSurvivalExec.keepingBreak() && !client.gameMode.isDestroying(),
                 dev.mcaicore.C4Sequence.ProofSource.integrated(() -> client.getSingleplayerServer() != null,
                         () -> dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)),
                 world::isManualInputDown));
         navigation.onPrototypeCancel(c4Game::stop);
         navigation.onPrototypeCancel(universalGoalExec::stop);
+        navigation.onPrototypeCancel(foodSurvivalExec::stop);
         c4OwnedBreak = () -> {
             var snap = engine.statusSnapshot();
             boolean ownedBreak = (c4Game.keepingBreak() && oakMission.owns(snap))
-                    || (universalGoalExec.keepingBreak() && universalGoal.owns(snap));
+                    || (universalGoalExec.keepingBreak() && universalGoal.owns(snap))
+                    || (foodSurvivalExec.keepingBreak() && foodSurvival.owns(snap));
             return shouldRetainC4Break(
                     ownedBreak,
                     client.level == lastLevel && client.player == receiptPlayer,
@@ -501,6 +524,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void onPlayerLifeChanged(Minecraft client, boolean dimensionChanged) {
         c4Commands.invalidate(oakMission, "PLAYER_LIFE_CHANGED");
         if (universalGoal != null) universalGoal.cancel("PLAYER_LIFE_CHANGED");
+        if (foodSurvival != null) foodSurvival.cancel("PLAYER_LIFE_CHANGED");
         pendingGoal = null;
         boolean guardOwnedControl = control.owner() == ControlManager.Authority.GUARD;
         boolean revoked = engine.revokeExternalForRespawn();
@@ -512,7 +536,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             commands.reset();
         }
         world.resetAfterLifeChange(dimensionChanged, guardOwnedControl);
-        guard = new SurvivalGuard(control, world, world::readSurvival, () -> config.survivalPolicy());
+        guard = new SurvivalGuard(control, world, world::readSurvival,
+                () -> config.survivalPolicy(foodSurvival != null && foodSurvival.canAcquireFood(clientTicks)));
         observedDrops = new ClientDropObserver();
         pendingConsumptions.clear();
         IntegratedServerProvenance.resetSession();
@@ -539,6 +564,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (devNavHarness != null) devNavHarness.onDisconnect();
             c4Commands.invalidate(oakMission, "DISCONNECTED");
             if (universalGoal != null) universalGoal.cancel("DISCONNECTED");
+            if (foodSurvival != null) foodSurvival.cancel("DISCONNECTED");
             pendingGoal = null;
             if (worldKnowledge != null) worldKnowledge.saveIfDirty();
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
@@ -562,10 +588,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         } catch (RuntimeException ex) {
             prefix = "#";
         }
-        if (universalGoal != null && universalGoal.suspended()
-                && ControlManager.baritoneCancelVerb(message, prefix) != null) {
+        boolean anySuspended = (universalGoal != null && universalGoal.suspended())
+                || (foodSurvival != null && foodSurvival.suspended());
+        if (anySuspended && ControlManager.baritoneCancelVerb(message, prefix) != null) {
             logTransition(cm.humanCancel("HUMAN_BARITONE_CANCEL"));
-            universalGoal.cancel("HUMAN_BARITONE_CANCEL");
+            if (universalGoal != null) universalGoal.cancel("HUMAN_BARITONE_CANCEL");
+            if (foodSurvival != null) foodSurvival.cancel("HUMAN_BARITONE_CANCEL");
         } else {
             logTransition(cm.onHumanBaritoneCommand(message, prefix));
         }
@@ -574,6 +602,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void handleHumanMovement() {
         if (universalGoal != null && universalGoal.suspended()) {
             universalGoal.cancel("HUMAN_MANUAL_INPUT");
+        }
+        if (foodSurvival != null && foodSurvival.suspended()) {
+            foodSurvival.cancel("HUMAN_MANUAL_INPUT");
         }
         logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
     }
@@ -592,6 +623,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         universalGoal.cancel(t.kind().name());
                     }
                 }
+                if (foodSurvival != null) {
+                    if (t.kind() == ControlManager.TransitionKind.GUARD_REVOKE) {
+                        var snap = engine.statusSnapshot();
+                        foodSurvival.suspendForGuard(snap.lastTaskId(), t.reason());
+                    } else if (t.kind() != ControlManager.TransitionKind.GUARD_ACQUIRE) {
+                        foodSurvival.cancel(t.kind().name());
+                    }
+                }
                 pendingGoal = null;
                 if (devNavHarness != null) devNavHarness.onControlRevoked(t.kind().name());
                 c4Commands.observeSequence();
@@ -605,6 +644,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void stopFromClient(String reason) {
         control.runLocked(() -> {
             if (universalGoal != null && universalGoal.suspended()) universalGoal.cancel(reason);
+            if (foodSurvival != null && foodSurvival.suspended()) foodSurvival.cancel(reason);
             var transition = control.humanStop(reason);
             // An independent Baritone route may have started after the latch.
             if (transition.kind() == ControlManager.TransitionKind.NOOP && world.isBaritoneDriving()) {
@@ -671,7 +711,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 config.autonomyEnabled(), config.backgroundAutonomy(), bridgeEstopAvailable,
                 () -> client.gui != null, () -> client.gui.screen() != null,
                 () -> client.gui.overlay() != null,
-                () -> world.isAutonomousScreen() || (universalGoalExec != null && universalGoalExec.ownsWorkstationScreen()));
+                () -> world.isAutonomousScreen()
+                        || (universalGoalExec != null && universalGoalExec.ownsWorkstationScreen())
+                        || (foodSurvivalExec != null && foodSurvivalExec.ownsWorkstationScreen()));
         lastInputReadiness = input;
         boolean inputReady = input.autonomousReady();
         boolean paused = client.isPaused();
@@ -694,7 +736,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         else if (C4Commands.shouldReleaseLocalF9(stopPressed, bridgeStopApplied, clearPressed)) logTransition(control.humanRelease("LOCAL_F9"));
         else if (!bridgeStopApplied) {
             if (manualMovementDown && (control.owner() == ControlManager.Authority.AGENT
-                    || (universalGoal != null && universalGoal.suspended()))) {
+                    || (universalGoal != null && universalGoal.suspended())
+                    || (foodSurvival != null && foodSurvival.suspended()))) {
                 handleHumanMovement();
             }
             if (control.hold() != ControlManager.HumanHold.EMERGENCY_STOP) {
@@ -709,7 +752,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     }
                 }
                 if (returnPressed) {
-                    if (universalGoal != null && universalGoal.active()) {
+                    if ((universalGoal != null && universalGoal.active())
+                            || (foodSurvival != null && foodSurvival.active())) {
                         cancelActiveMissionLocked("LOCAL_RETURN_HOME");
                     }
                     world.requestLocalReturnHome();
@@ -770,6 +814,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         try {
             c4Commands.tick(oakMission, c4Snapshot, client.getSingleplayerServer() != null, input);
+            if (foodSurvival != null) {
+                foodSurvival.tick(clientTicks, universalGoal, stopPressed, bridgeStopApplied, clearPressed);
+            }
             tickUniversalGoal(client, stopPressed, bridgeStopApplied, clearPressed);
             if (devNavHarness != null) {
                 devNavHarness.onTick(engine.statusSnapshot().activeWorldTick(), engine.statusSnapshot(),
@@ -842,6 +889,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         var task = engine.statusSnapshot();
         if (task.activeTaskId() == null || task.paused() || oakMission.owns(task)
                 || (universalGoal != null && universalGoal.owns(task))
+                || (foodSurvival != null && foodSurvival.owns(task))
                 || (devNavHarness != null && devNavHarness.isActive())) return;
         String item = engine.report().targetItem();
         boolean pendingReceipt = pendingProofs.stream().anyMatch(proof -> item.equals(proof.itemId()));
@@ -873,6 +921,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (liveToken != null && ((oakMission.owns(task) && oakMission.mining())
                 || (universalGoal != null && universalGoal.owns(task)
                         && universalGoalExec != null && universalGoalExec.keepingBreak())
+                || (foodSurvival != null && foodSurvival.owns(task)
+                        && foodSurvivalExec != null && foodSurvivalExec.keepingBreak())
                 || baritone.getMineProcess().isActive()
                 || engine.report().status() == CoreEngine.Status.FINALIZING_DROPS)) {
             IntegratedServerProvenance.arm(liveToken, client.player.getUUID());
@@ -1083,6 +1133,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             universalGoal.cancel(reason);
             cancelled = true;
         }
+        if (foodSurvival != null && foodSurvival.active()) {
+            foodSurvival.cancel(reason);
+            cancelled = true;
+        }
         var snap = engine.statusSnapshot();
         if (snap.activeTaskId() != null) {
             var res = engine.stopExternalTask(snap.sessionId(), snap.controlEpoch(),
@@ -1253,6 +1307,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     UniversalGoalMission universalGoal() { return universalGoal; }
+    FoodSurvivalCoordinator foodSurvival() { return foodSurvival; }
     BlockPos recordedMissionHome() { return world == null ? null : world.recordedHome(); }
 
     ClientWorldProtection worldProtection() { return worldProtection; }
@@ -1345,6 +1400,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 boolean cancellable = seqActive || snap.activeTaskId() != null
                         || (oakMission != null && oakMission.active())
                         || (universalGoal != null && universalGoal.active())
+                        || (foodSurvival != null && foodSurvival.active())
                         || pendingGoal != null
                         || c4Commands.hasPendingStart() || commands.hasPendingCommands();
                 String goalSummary = formatUniversalGoalSummary(snap);

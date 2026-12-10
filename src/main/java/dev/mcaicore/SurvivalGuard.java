@@ -10,8 +10,15 @@ public final class SurvivalGuard {
 
     public record Policy(boolean enabled, boolean autoEatEnabled, int autoEatFoodThreshold,
                          int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool,
-                         boolean hostileThreatRetreat) {
-        public static final Policy DEFAULT = new Policy(true, true, 12, 6, 120, true, true);
+                         boolean hostileThreatRetreat, boolean allowProactiveFoodAcquisition) {
+        public static final Policy DEFAULT = new Policy(true, true, 12, 6, 120, true, true, false);
+
+        public Policy(boolean enabled, boolean autoEatEnabled, int autoEatFoodThreshold,
+                      int lowHealthRetreatThreshold, int lowAirThreshold, boolean protectCriticalTool,
+                      boolean hostileThreatRetreat) {
+            this(enabled, autoEatEnabled, autoEatFoodThreshold, lowHealthRetreatThreshold,
+                    lowAirThreshold, protectCriticalTool, hostileThreatRetreat, false);
+        }
 
         public Policy {
             autoEatFoodThreshold = Math.clamp(autoEatFoodThreshold, 2, 19);
@@ -159,7 +166,7 @@ public final class SurvivalGuard {
         if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
         if (policy.enabled()) {
             if (reading.health() <= policy.lowHealthRetreatThreshold()
-                    || (safety.food() <= 6 && !safety.hasFood())) {
+                    || (!policy.allowProactiveFoodAcquisition() && safety.food() <= 6 && !safety.hasFood())) {
                 return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT,
                         reading.health() <= policy.lowHealthRetreatThreshold() ? "LOW_HEALTH" : "STARVING");

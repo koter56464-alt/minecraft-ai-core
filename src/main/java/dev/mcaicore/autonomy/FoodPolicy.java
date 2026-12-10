@@ -26,7 +26,18 @@ public final class FoodPolicy {
             String itemId,
             int nutrition,
             float saturation,
-            boolean hasHarmfulEffect) {
+            boolean hasHarmfulEffect,
+            int count) {
+        public FoodCandidate(
+                int slot,
+                boolean inHotbar,
+                String itemId,
+                int nutrition,
+                float saturation,
+                boolean hasHarmfulEffect) {
+            this(slot, inHotbar, itemId, nutrition, saturation, hasHarmfulEffect, 1);
+        }
+
         public boolean conserved() {
             return itemId != null && CONSERVED_ITEMS.contains(itemId);
         }
@@ -35,6 +46,30 @@ public final class FoodPolicy {
             return !hasHarmfulEffect && !conserved() && nutrition > 0;
         }
     }
+
+    /**
+     * Cookable raw food priority table ported from AltoClef {@code CollectFoodTask.COOKABLE_FOODS}.
+     * Ordered from highest-priority pasture livestock to lower-priority/penalized sources.
+     */
+    public record CookableFood(
+            String rawItemId,
+            String cookedItemId,
+            String entityTypeId,
+            int cookedNutrition,
+            boolean rawHarmful,
+            boolean fish) { }
+
+    public static final List<CookableFood> COOKABLE_FOODS = List.of(
+            new CookableFood("minecraft:beef", "minecraft:cooked_beef", "minecraft:cow", 8, false, false),
+            new CookableFood("minecraft:porkchop", "minecraft:cooked_porkchop", "minecraft:pig", 8, false, false),
+            new CookableFood("minecraft:mutton", "minecraft:cooked_mutton", "minecraft:sheep", 6, false, false),
+            new CookableFood("minecraft:salmon", "minecraft:cooked_salmon", "minecraft:salmon", 6, false, true),
+            new CookableFood("minecraft:chicken", "minecraft:cooked_chicken", "minecraft:chicken", 6, true, false),
+            new CookableFood("minecraft:cod", "minecraft:cooked_cod", "minecraft:cod", 5, false, true),
+            new CookableFood("minecraft:rabbit", "minecraft:cooked_rabbit", "minecraft:rabbit", 5, false, false),
+            new CookableFood("minecraft:potato", "minecraft:baked_potato", null, 5, false, false));
+
+    public static final int BREAD_NUTRITION = 5;
 
     public record Selection(int slot, boolean inHotbar, boolean emergencyFallback, String reason) {
         public static final Selection NONE = new Selection(-1, false, false, "NO_SAFE_FOOD");
@@ -45,6 +80,53 @@ public final class FoodPolicy {
 
     public static boolean isConservedItem(String itemId) {
         return itemId != null && CONSERVED_ITEMS.contains(itemId);
+    }
+
+    /**
+     * Port of AltoClef {@code StorageHelper.calculateInventoryFoodScore}:
+     * totals clean, non-conserved edible nutrition points in inventory.
+     */
+    public static int calculateCleanFoodScore(List<FoodCandidate> candidates) {
+        if (candidates == null || candidates.isEmpty()) return 0;
+        int score = 0;
+        for (FoodCandidate c : candidates) {
+            if (c.clean() && c.count() > 0) {
+                score += c.nutrition() * c.count();
+            }
+        }
+        return score;
+    }
+
+    /**
+     * Port of AltoClef {@code CollectFoodTask.calculateFoodPotential}:
+     * includes current clean nutrition plus convertible wheat/hay_block and cookable raw foods.
+     */
+    public static int calculateFoodPotential(List<FoodCandidate> candidates, java.util.Map<String, Integer> inventory) {
+        int potential = calculateCleanFoodScore(candidates);
+        if (inventory == null || inventory.isEmpty()) return potential;
+        int wheat = Math.max(0, inventory.getOrDefault("minecraft:wheat", 0));
+        int hay = Math.max(0, inventory.getOrDefault("minecraft:hay_block", 0));
+        int potentialBread = (wheat / 3) + (hay * 3);
+        potential += potentialBread * BREAD_NUTRITION;
+
+        // Add cooking upside for raw cookable foods already in inventory.
+        for (CookableFood cookable : COOKABLE_FOODS) {
+            int rawCount = Math.max(0, inventory.getOrDefault(cookable.rawItemId(), 0));
+            if (rawCount <= 0) continue;
+            int rawCounted = 0;
+            if (!cookable.rawHarmful() && candidates != null) {
+                for (FoodCandidate c : candidates) {
+                    if (cookable.rawItemId().equals(c.itemId()) && c.clean()) {
+                        rawCounted += c.nutrition() * Math.max(0, c.count());
+                    }
+                }
+            }
+            int cookedTotal = rawCount * cookable.cookedNutrition();
+            if (cookedTotal > rawCounted) {
+                potential += cookedTotal - rawCounted;
+            }
+        }
+        return potential;
     }
 
     public static Selection selectBestFood(List<FoodCandidate> candidates, int currentFoodLevel) {

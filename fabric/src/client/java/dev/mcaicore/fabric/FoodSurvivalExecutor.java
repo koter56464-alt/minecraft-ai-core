@@ -1,0 +1,1071 @@
+package dev.mcaicore.fabric;
+
+import baritone.api.IBaritone;
+import baritone.api.event.events.PathEvent;
+import dev.mcaicore.C4SegmentedRoute;
+import dev.mcaicore.C4SegmentedRoute.Point;
+import dev.mcaicore.CoreEngine;
+import dev.mcaicore.autonomy.FoodPolicy;
+import dev.mcaicore.autonomy.ItemRecipe;
+import dev.mcaicore.autonomy.RecipeCatalog;
+import dev.mcaicore.autonomy.UniversalGoalMission.StepOutcome;
+import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.chicken.Chicken;
+import net.minecraft.world.entity.animal.cow.Cow;
+import net.minecraft.world.entity.animal.pig.Pig;
+import net.minecraft.world.entity.animal.rabbit.Rabbit;
+import net.minecraft.world.entity.animal.sheep.Sheep;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.SweetBerryBushBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.slf4j.Logger;
+
+/**
+ * Reusable client-side autonomous food acquisition & replenishment actuator,
+ * ported from AltoClef {@code CollectFoodTask} and integrated with AI Core's
+ * {@link NativeBaritoneNavigator}, {@link ClientWorldProtection},
+ * {@link ClientCraftingExecutor}, and {@link ClientSmeltingExecutor}.
+ */
+final class FoodSurvivalExecutor {
+    private static final int SEARCH_RADIUS = 32;
+    private static final int STATION_SCAN_RADIUS = 16;
+    private static final int MAX_EXPLORE_LEGS = 16;
+    private static final int MAX_HOME_DISTANCE = 96;
+    private static final double ATTACK_RANGE = 2.9;
+
+    private static final Set<String> FOOD_DROP_ITEMS = Set.of(
+            "minecraft:enchanted_golden_apple",
+            "minecraft:golden_apple",
+            "minecraft:golden_carrot",
+            "minecraft:bread",
+            "minecraft:baked_potato",
+            "minecraft:cooked_beef",
+            "minecraft:cooked_porkchop",
+            "minecraft:cooked_mutton",
+            "minecraft:cooked_chicken",
+            "minecraft:cooked_rabbit",
+            "minecraft:cooked_salmon",
+            "minecraft:cooked_cod",
+            "minecraft:beef",
+            "minecraft:porkchop",
+            "minecraft:mutton",
+            "minecraft:chicken",
+            "minecraft:rabbit",
+            "minecraft:salmon",
+            "minecraft:cod",
+            "minecraft:apple",
+            "minecraft:carrot",
+            "minecraft:potato",
+            "minecraft:beetroot",
+            "minecraft:sweet_berries",
+            "minecraft:melon_slice",
+            "minecraft:wheat",
+            "minecraft:hay_block");
+
+    private static final List<String> COOKING_FUELS = List.of(
+            "minecraft:coal",
+            "minecraft:charcoal",
+            "minecraft:oak_planks",
+            "minecraft:spruce_planks",
+            "minecraft:birch_planks",
+            "minecraft:jungle_planks",
+            "minecraft:acacia_planks",
+            "minecraft:dark_oak_planks",
+            "minecraft:cherry_planks",
+            "minecraft:mangrove_planks",
+            "minecraft:oak_log",
+            "minecraft:spruce_log",
+            "minecraft:birch_log");
+
+    private final Minecraft client;
+    private final IBaritone baritone;
+    private final FabricWorldPort world;
+    private final ClientWorldProtection protection;
+    private final WorldKnowledgeStore knowledge;
+    private final ClientCraftingExecutor crafting;
+    private final ClientSmeltingExecutor smelting;
+    private final Supplier<CoreEngine.Token> tokenSupplier;
+    private final Supplier<AiCoreConfig> configSupplier;
+    private final NativeBaritoneNavigator nativeNav;
+    private final Logger log;
+
+    private BlockPos startAnchor;
+    private boolean craftingActive;
+    private boolean smeltingActive;
+    private Block pendingStationBlock;
+    private BlockPos pendingPlacement;
+    private long placementSentTick;
+    private BlockPos stationApproachTarget;
+    private Block stationApproachKind;
+
+    private UUID targetDropId;
+    private BlockPos targetBlock;
+    private UUID targetEntityId;
+    private BlockPos targetEntityGoalPos;
+    private long targetEntityGoalTick;
+    private long lastAttackTick = -100;
+    private boolean breaking;
+    private long breakStartedTick;
+    private long dropWaitUntil;
+    private long cookCooldownUntil;
+    private boolean explorationLegActive;
+    private int explorationAttempts;
+
+    private final Set<UUID> excludedDrops = new HashSet<>();
+    private final Map<UUID, Integer> dropPathFailures = new HashMap<>();
+    private final Set<BlockPos> excludedBlocks = new HashSet<>();
+    private final Set<UUID> excludedEntities = new HashSet<>();
+    private final Set<BlockPos> unreachableStations = new HashSet<>();
+    private final Set<ChunkPos> exploredChunks = new HashSet<>();
+
+    FoodSurvivalExecutor(Minecraft client, IBaritone baritone, FabricBaritonePort baritonePort,
+                         FabricWorldPort world, ClientWorldProtection protection,
+                         WorldKnowledgeStore knowledge, Supplier<CoreEngine.Token> tokenSupplier,
+                         Supplier<AiCoreConfig> configSupplier, Logger log) {
+        this.client = Objects.requireNonNull(client, "client");
+        this.baritone = Objects.requireNonNull(baritone, "baritone");
+        this.world = Objects.requireNonNull(world, "world");
+        this.protection = Objects.requireNonNull(protection, "protection");
+        this.knowledge = knowledge;
+        this.crafting = new ClientCraftingExecutor(client, log);
+        this.smelting = new ClientSmeltingExecutor(client, crafting, log);
+        this.tokenSupplier = Objects.requireNonNull(tokenSupplier, "tokenSupplier");
+        this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier");
+        this.log = Objects.requireNonNull(log, "log");
+        this.nativeNav = new NativeBaritoneNavigator(
+                baritonePort,
+                new FoodNavWorldAccess(),
+                tokenSupplier,
+                this::stopBreaking,
+                log);
+    }
+
+    void onPathEvent(PathEvent event) {
+        if (nativeNav.isActive()) nativeNav.onPathEvent(event);
+    }
+
+    boolean isNativeNavActive() {
+        return nativeNav.isActive();
+    }
+
+    boolean keepingBreak() {
+        return breaking;
+    }
+
+    boolean ownsWorkstationScreen() {
+        return crafting.ownsScreen() || smelting.ownsScreen();
+    }
+
+    void releaseWorkstationScreenToPlayer() {
+        crafting.releaseMenuToPlayer();
+        smelting.releaseMenuToPlayer();
+    }
+
+    void preemptNativeNavigation(String reason) {
+        if (nativeNav.isActive()) nativeNav.cancelHard(reason);
+    }
+
+    void begin(long tick) {
+        stop();
+        startAnchor = client.player != null ? client.player.blockPosition().immutable() : null;
+        exploredChunks.clear();
+        excludedBlocks.clear();
+        excludedDrops.clear();
+        dropPathFailures.clear();
+        excludedEntities.clear();
+        unreachableStations.clear();
+        explorationAttempts = 0;
+        cookCooldownUntil = 0;
+        log.info("MCAICORE food_acquisition_begin anchor={}", startAnchor == null ? "none" : startAnchor.toShortString());
+    }
+
+    void pause() {
+        try {
+            if (nativeNav.isActive()) nativeNav.cancelHard("FOOD_PAUSED");
+        } finally {
+            stopBreaking();
+        }
+    }
+
+    void stop() {
+        try {
+            pause();
+        } finally {
+            crafting.stop();
+            smelting.stop();
+            craftingActive = false;
+            smeltingActive = false;
+            pendingStationBlock = null;
+            pendingPlacement = null;
+            stationApproachTarget = null;
+            stationApproachKind = null;
+            targetDropId = null;
+            targetBlock = null;
+            targetEntityId = null;
+            targetEntityGoalPos = null;
+            explorationLegActive = false;
+            dropWaitUntil = 0;
+        }
+    }
+
+    StepTickResult tick(long tick, int targetFoodUnits) {
+        if (client.player == null || client.level == null || client.gameMode == null) {
+            return StepTickResult.failed("CLIENT_NOT_READY");
+        }
+        var candidates = world.collectPlayerFoodCandidates();
+        int cleanScore = FoodPolicy.calculateCleanFoodScore(candidates);
+        if (cleanScore >= targetFoodUnits) {
+            return StepTickResult.COMPLETED;
+        }
+
+        // 1. Continue active crafting / smelting / workstation placement.
+        if (craftingActive) {
+            StepTickResult res = crafting.tickCraft(tick);
+            if (res.outcome() == StepOutcome.RUNNING) return StepTickResult.RUNNING;
+            crafting.stop();
+            craftingActive = false;
+            if (res.outcome() != StepOutcome.STEP_COMPLETED && stationApproachTarget != null) {
+                unreachableStations.add(stationApproachTarget);
+                stationApproachTarget = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        if (smeltingActive) {
+            StepTickResult res = smelting.tick(tick);
+            if (res.outcome() == StepOutcome.RUNNING) return StepTickResult.RUNNING;
+            smelting.stop();
+            smeltingActive = false;
+            if (res.outcome() != StepOutcome.STEP_COMPLETED) {
+                if (stationApproachTarget != null) unreachableStations.add(stationApproachTarget);
+                cookCooldownUntil = tick + 120;
+            }
+            stationApproachTarget = null;
+            return StepTickResult.RUNNING;
+        }
+        if (pendingPlacement != null) {
+            if (tick - placementSentTick < 4) return StepTickResult.RUNNING;
+            if (!isWorkstation(pendingPlacement, pendingStationBlock)) {
+                excludedBlocks.add(pendingPlacement);
+            } else if (knowledge != null) {
+                String dim = client.level.dimension().identifier().toString();
+                if (pendingStationBlock == Blocks.CRAFTING_TABLE) knowledge.rememberCraftingTable(dim, pendingPlacement);
+                else if (pendingStationBlock == Blocks.FURNACE) knowledge.rememberFurnace(dim, pendingPlacement);
+                knowledge.saveIfDirty();
+            }
+            pendingPlacement = null;
+            pendingStationBlock = null;
+            return StepTickResult.RUNNING;
+        }
+        if (stationApproachTarget != null) {
+            return continueStationAction(tick);
+        }
+
+        // 2. Continue active exploration leg unless a nearby food target appeared.
+        if (explorationLegActive && nativeNav.isActive()) {
+            if (hasImmediateFoodSource()) {
+                nativeNav.cancelHard("FOOD_SPOTTED");
+                explorationLegActive = false;
+            } else {
+                var navRes = nativeNav.tick(tick);
+                if (navRes == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+                explorationLegActive = false;
+                if (navRes == NativeBaritoneNavigator.Result.REACHED) {
+                    excludedEntities.clear();
+                    excludedDrops.clear();
+                    dropPathFailures.clear();
+                }
+                return StepTickResult.RUNNING;
+            }
+        }
+
+        // 3. AltoClef CollectFoodTask Step A: convert existing raw supplies (hay -> wheat -> bread, or cook meat).
+        Map<String, Integer> inv = world.inventorySnapshot();
+        int potential = FoodPolicy.calculateFoodPotential(candidates, inv);
+        if (potential >= targetFoodUnits || inv.getOrDefault("minecraft:hay_block", 0) >= 1
+                || inv.getOrDefault("minecraft:wheat", 0) >= 3) {
+            StepTickResult conversion = tryConvertRawFood(inv, tick);
+            if (conversion != null) return conversion;
+        }
+
+        // 4. AltoClef CollectFoodTask Step B1: pick up dropped food items on the ground.
+        ItemEntity drop = findBestFoodDrop();
+        if (drop != null) {
+            return tickPickupDrop(drop, tick);
+        }
+        if (tick < dropWaitUntil) {
+            return StepTickResult.RUNNING;
+        }
+
+        // 5. Step B2: harvest unprotected hay_block.
+        BlockPos hay = findNearestTargetBlock(pos -> client.level.getBlockState(pos).is(Blocks.HAY_BLOCK));
+        if (hay != null) {
+            return tickBreakFoodBlock(hay, tick);
+        }
+
+        // 6. Step B3: harvest unprotected mature crops (wheat, carrots, potatoes, beetroots).
+        BlockPos crop = findNearestTargetBlock(this::isMatureCrop);
+        if (crop != null) {
+            return tickBreakFoodBlock(crop, tick);
+        }
+
+        // 7. Step B4: hunt edible passive mobs (Cow, Pig, Sheep, Chicken, Rabbit).
+        LivingEntity prey = findBestFoodMob();
+        if (prey != null) {
+            return tickHuntMob(prey, tick);
+        }
+
+        // 8. Step B5: harvest bearing sweet_berry_bush (AGE >= 2).
+        BlockPos berry = findNearestTargetBlock(this::isHarvestableBerryBush);
+        if (berry != null) {
+            return tickHarvestBerryBush(berry, tick);
+        }
+
+        // 9. Step B6: explore nearby loaded chunks for food sources.
+        return exploreForFood(tick);
+    }
+
+    private boolean hasImmediateFoodSource() {
+        return findBestFoodDrop() != null
+                || findNearestTargetBlock(pos -> client.level.getBlockState(pos).is(Blocks.HAY_BLOCK)) != null
+                || findNearestTargetBlock(this::isMatureCrop) != null
+                || findBestFoodMob() != null;
+    }
+
+    // ------------------------------------------------------------------ conversions (hay/wheat/cook)
+
+    private StepTickResult tryConvertRawFood(Map<String, Integer> inv, long tick) {
+        if (client.gui.screen() != null || client.player.containerMenu != client.player.inventoryMenu) {
+            return null;
+        }
+        if (inv.getOrDefault("minecraft:hay_block", 0) >= 1) {
+            var recipes = RecipeCatalog.standard().recipesFor("minecraft:wheat");
+            if (!recipes.isEmpty()) {
+                stopBreaking();
+                if (nativeNav.isActive()) nativeNav.cancelHard("CRAFT_WHEAT");
+                crafting.beginCraft(recipes.getFirst(), 9, null, tick);
+                craftingActive = true;
+                return StepTickResult.RUNNING;
+            }
+        }
+        int wheat = inv.getOrDefault("minecraft:wheat", 0);
+        if (wheat >= 3) {
+            BlockPos table = findNearbyWorkstation(Blocks.CRAFTING_TABLE);
+            if (table != null) {
+                return beginStationApproach(table, Blocks.CRAFTING_TABLE, tick);
+            }
+            if (inv.getOrDefault(RecipeCatalog.CRAFTING_TABLE, 0) >= 1) {
+                return tryPlaceWorkstation(Blocks.CRAFTING_TABLE, tick);
+            }
+            String plankId = findCraftablePlanksForTable(inv);
+            if (plankId != null) {
+                var tableRecipes = RecipeCatalog.standard().recipesFor(RecipeCatalog.CRAFTING_TABLE);
+                ItemRecipe matching = tableRecipes.stream()
+                        .filter(r -> r.slots().contains(plankId))
+                        .findFirst().orElse(null);
+                if (matching != null) {
+                    stopBreaking();
+                    if (nativeNav.isActive()) nativeNav.cancelHard("CRAFT_TABLE_FOR_BREAD");
+                    crafting.beginCraft(matching, 1, null, tick);
+                    craftingActive = true;
+                    return StepTickResult.RUNNING;
+                }
+            }
+        }
+        if (tick >= cookCooldownUntil) {
+            String fuelId = findAvailableFuel(inv);
+            if (fuelId != null) {
+                BlockPos furnace = findNearbyWorkstation(Blocks.FURNACE);
+                boolean hasFurnaceItem = inv.getOrDefault(RecipeCatalog.FURNACE, 0) >= 1;
+                if (furnace != null || hasFurnaceItem) {
+                    for (FoodPolicy.CookableFood cookable : FoodPolicy.COOKABLE_FOODS) {
+                        if (inv.getOrDefault(cookable.rawItemId(), 0) > 0) {
+                            if (furnace != null) {
+                                return beginStationApproach(furnace, Blocks.FURNACE, tick);
+                            }
+                            return tryPlaceWorkstation(Blocks.FURNACE, tick);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private StepTickResult tryPlaceWorkstation(Block block, long tick) {
+        BlockPos cell = findSafePlacementCell();
+        if (cell == null) return null;
+        BlockHitResult hit = placementHit(cell);
+        if (hit == null) return null;
+        stopBreaking();
+        if (nativeNav.isActive()) nativeNav.cancelHard("PLACE_STATION");
+        crafting.placeWorkstation(block, hit);
+        pendingStationBlock = block;
+        pendingPlacement = cell;
+        placementSentTick = tick;
+        return StepTickResult.RUNNING;
+    }
+
+    private StepTickResult beginStationApproach(BlockPos pos, Block kind, long tick) {
+        stopBreaking();
+        stationApproachTarget = pos.immutable();
+        stationApproachKind = kind;
+        return continueStationAction(tick);
+    }
+
+    private StepTickResult continueStationAction(long tick) {
+        if (!isWorkstation(stationApproachTarget, stationApproachKind)) {
+            stationApproachTarget = null;
+            stationApproachKind = null;
+            return StepTickResult.RUNNING;
+        }
+        if (nativeNav.isActive()) {
+            var res = nativeNav.tick(tick);
+            if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            if (res == NativeBaritoneNavigator.Result.FAILED) {
+                unreachableStations.add(stationApproachTarget);
+                stationApproachTarget = null;
+                stationApproachKind = null;
+                return StepTickResult.RUNNING;
+            }
+        }
+        BlockHitResult hit = liveHit(stationApproachTarget, 0.25);
+        if (hit == null) {
+            List<Point> goals = approachCellsFor(stationApproachTarget);
+            if (goals.isEmpty() || !nativeNav.startLeg("FOOD_WORKSTATION", goals,
+                    c -> goals.contains(c) && liveHit(stationApproachTarget, 0.25) != null,
+                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                unreachableStations.add(stationApproachTarget);
+                stationApproachTarget = null;
+                stationApproachKind = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        Map<String, Integer> inv = world.inventorySnapshot();
+        if (stationApproachKind == Blocks.CRAFTING_TABLE) {
+            int breadCount = inv.getOrDefault("minecraft:wheat", 0) / 3;
+            var recipes = RecipeCatalog.standard().recipesFor("minecraft:bread");
+            if (breadCount > 0 && !recipes.isEmpty()) {
+                crafting.beginCraft(recipes.getFirst(), breadCount, hit, tick);
+                craftingActive = true;
+            }
+        } else if (stationApproachKind == Blocks.FURNACE) {
+            String fuelId = findAvailableFuel(inv);
+            int fuelCount = fuelId == null ? 0 : inv.getOrDefault(fuelId, 0);
+            if (fuelId != null && fuelCount > 0) {
+                for (FoodPolicy.CookableFood cookable : FoodPolicy.COOKABLE_FOODS) {
+                    int rawCount = inv.getOrDefault(cookable.rawItemId(), 0);
+                    if (rawCount > 0) {
+                        int batch = Math.min(rawCount, fuelCount);
+                        ItemRecipe smeltRecipe = ItemRecipe.smelting(
+                                cookable.cookedItemId(), cookable.rawItemId(), fuelId);
+                        if (smelting.begin(smeltRecipe, batch, hit, tick)) {
+                            smeltingActive = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if (!craftingActive && !smeltingActive) {
+            stationApproachTarget = null;
+            stationApproachKind = null;
+        }
+        return StepTickResult.RUNNING;
+    }
+
+    private static String findCraftablePlanksForTable(Map<String, Integer> inv) {
+        for (var entry : inv.entrySet()) {
+            if (entry.getKey().endsWith("_planks") && entry.getValue() >= 4) {
+                return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    private static String findAvailableFuel(Map<String, Integer> inv) {
+        for (String fuel : COOKING_FUELS) {
+            if (inv.getOrDefault(fuel, 0) > 0) return fuel;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ dropped food
+
+    private ItemEntity findBestFoodDrop() {
+        var area = client.player.getBoundingBox().inflate(SEARCH_RADIUS, 10, SEARCH_RADIUS);
+        return client.level.getEntitiesOfClass(ItemEntity.class, area, e -> {
+                    if (!e.isAlive() || e.isRemoved() || excludedDrops.contains(e.getUUID())) return false;
+                    if (!isLoaded(e.blockPosition())) return false;
+                    String id = ClientCraftingExecutor.itemIdOf(e.getItem());
+                    return FOOD_DROP_ITEMS.contains(id);
+                })
+                .stream()
+                .min(Comparator.comparingDouble(e -> e.distanceToSqr(client.player)))
+                .orElse(null);
+    }
+
+    private StepTickResult tickPickupDrop(ItemEntity drop, long tick) {
+        stopBreaking();
+        if (!drop.getUUID().equals(targetDropId)) {
+            if (nativeNav.isActive()) nativeNav.cancelHard("SWITCH_DROP");
+            targetDropId = drop.getUUID();
+        }
+        if (nativeNav.isActive()) {
+            var res = nativeNav.tick(tick);
+            if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            if (res == NativeBaritoneNavigator.Result.FAILED) {
+                int fails = dropPathFailures.merge(drop.getUUID(), 1, Integer::sum);
+                if (fails >= 2) excludedDrops.add(drop.getUUID());
+                targetDropId = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        if (client.player.position().distanceToSqr(drop.position()) <= 0.9) {
+            return StepTickResult.RUNNING;
+        }
+        Point dropCell = toPoint(drop.blockPosition());
+        List<Point> goals = new ArrayList<>();
+        if (standable(dropCell)) {
+            goals.add(dropCell);
+        } else {
+            for (Point neighbor : standableNeighborsAround(dropCell, 1)) {
+                if (!goals.contains(neighbor)) goals.add(neighbor);
+            }
+        }
+        if (goals.isEmpty() || !nativeNav.startLeg("FOOD_PICKUP", goals, goals::contains,
+                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+            excludedDrops.add(drop.getUUID());
+            targetDropId = null;
+        }
+        return StepTickResult.RUNNING;
+    }
+
+    // ------------------------------------------------------------------ hay & crops & berries
+
+    private boolean isMatureCrop(BlockPos pos) {
+        BlockState state = client.level.getBlockState(pos);
+        return state.getBlock() instanceof CropBlock crop && crop.isMaxAge(state);
+    }
+
+    private boolean isHarvestableBerryBush(BlockPos pos) {
+        BlockState state = client.level.getBlockState(pos);
+        return state.is(Blocks.SWEET_BERRY_BUSH)
+                && state.getValue(SweetBerryBushBlock.AGE) >= 2;
+    }
+
+    private BlockPos findNearestTargetBlock(java.util.function.Predicate<BlockPos> matcher) {
+        BlockPos origin = client.player.blockPosition();
+        boolean protect = configSupplier.get().protectStructures();
+        BlockPos best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (int dx = -SEARCH_RADIUS; dx <= SEARCH_RADIUS; dx++) {
+            for (int dy = -6; dy <= 6; dy++) {
+                for (int dz = -SEARCH_RADIUS; dz <= SEARCH_RADIUS; dz++) {
+                    if (dx * dx + dz * dz > SEARCH_RADIUS * SEARCH_RADIUS) continue;
+                    BlockPos pos = origin.offset(dx, dy, dz);
+                    if (excludedBlocks.contains(pos) || !isLoaded(pos)) continue;
+                    if (!matcher.test(pos)) continue;
+                    double d = pos.distSqr(origin);
+                    if (d >= bestDist) continue;
+                    if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
+                        excludedBlocks.add(pos.immutable());
+                        continue;
+                    }
+                    bestDist = d;
+                    best = pos.immutable();
+                }
+            }
+        }
+        return best;
+    }
+
+    private StepTickResult tickBreakFoodBlock(BlockPos pos, long tick) {
+        if (!pos.equals(targetBlock)) {
+            stopBreaking();
+            if (nativeNav.isActive()) nativeNav.cancelHard("SWITCH_FOOD_BLOCK");
+            targetBlock = pos;
+            breakStartedTick = tick;
+        }
+        if (nativeNav.isActive()) {
+            var res = nativeNav.tick(tick);
+            if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            if (res == NativeBaritoneNavigator.Result.FAILED) {
+                excludedBlocks.add(pos);
+                targetBlock = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        BlockHitResult hit = liveHit(pos, 0.15);
+        if (hit == null) {
+            List<Point> goals = approachCellsFor(pos);
+            if (goals.isEmpty() || !nativeNav.startLeg("FOOD_APPROACH_BLOCK", goals,
+                    c -> goals.contains(c) && liveHit(pos, 0.25) != null,
+                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                excludedBlocks.add(pos);
+                targetBlock = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        lookAt(hit.getLocation());
+        if (tick - breakStartedTick > CoreEngine.STUCK_TIMEOUT) {
+            stopBreaking();
+            excludedBlocks.add(pos);
+            targetBlock = null;
+            return StepTickResult.RUNNING;
+        }
+        if (!breaking) {
+            breaking = true;
+            baritone.getPlayerContext().playerController().clickBlock(pos, hit.getDirection());
+        } else {
+            baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos, hit.getDirection());
+        }
+        if (client.level.getBlockState(pos).isAir()) {
+            stopBreaking();
+            targetBlock = null;
+            dropWaitUntil = tick + 12;
+        }
+        return StepTickResult.RUNNING;
+    }
+
+    private StepTickResult tickHarvestBerryBush(BlockPos pos, long tick) {
+        stopBreaking();
+        if (nativeNav.isActive()) {
+            var res = nativeNav.tick(tick);
+            if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            if (res == NativeBaritoneNavigator.Result.FAILED) {
+                excludedBlocks.add(pos);
+                return StepTickResult.RUNNING;
+            }
+        }
+        BlockHitResult hit = liveHit(pos, 0.2);
+        if (hit == null) {
+            List<Point> goals = standableNeighborsAround(toPoint(pos), 2);
+            if (goals.isEmpty() || !nativeNav.startLeg("FOOD_APPROACH_BERRY", goals,
+                    c -> goals.contains(c) && liveHit(pos, 0.25) != null,
+                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                excludedBlocks.add(pos);
+            }
+            return StepTickResult.RUNNING;
+        }
+        lookAt(hit.getLocation());
+        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        dropWaitUntil = tick + 12;
+        return StepTickResult.RUNNING;
+    }
+
+    // ------------------------------------------------------------------ passive animal hunting
+
+    private LivingEntity findBestFoodMob() {
+        var area = client.player.getBoundingBox().inflate(SEARCH_RADIUS, 10, SEARCH_RADIUS);
+        boolean protect = configSupplier.get().protectStructures();
+        LivingEntity best = null;
+        double bestScore = 0.0;
+        for (Entity entity : client.level.getEntitiesOfClass(Entity.class, area,
+                e -> e instanceof LivingEntity && e.isAlive() && !excludedEntities.contains(e.getUUID()))) {
+            LivingEntity living = (LivingEntity) entity;
+            if (living.isBaby()) continue;
+            int nutrition = edibleMobCookedNutrition(living);
+            if (nutrition <= 0) continue;
+            if (protect && protection.inspectHarvestTarget(living.blockPosition(), true).protectedCell()) continue;
+            double sqDist = Math.max(1.0, living.distanceToSqr(client.player));
+            // AltoClef CollectFoodTask scoring formula: 100 * cookedNutrition / sqDistance.
+            double score = (100.0 * nutrition) / sqDist;
+            if (score > bestScore) {
+                bestScore = score;
+                best = living;
+            }
+        }
+        return best;
+    }
+
+    private static int edibleMobCookedNutrition(LivingEntity entity) {
+        if (entity instanceof Cow) return 8;
+        if (entity instanceof Pig) return 8;
+        if (entity instanceof Sheep) return 6;
+        if (entity instanceof Chicken) return 6;
+        if (entity instanceof Rabbit) return 5;
+        return 0;
+    }
+
+    private StepTickResult tickHuntMob(LivingEntity prey, long tick) {
+        stopBreaking();
+        if (!prey.getUUID().equals(targetEntityId)) {
+            if (nativeNav.isActive()) nativeNav.cancelHard("SWITCH_PREY");
+            targetEntityId = prey.getUUID();
+            targetEntityGoalPos = null;
+        }
+
+        Vec3 center = prey.getBoundingBox().getCenter();
+        double reachSq = ATTACK_RANGE * ATTACK_RANGE;
+        boolean inReach = client.player.getEyePosition().distanceToSqr(center) <= reachSq
+                && client.player.hasLineOfSight(prey);
+
+        if (inReach) {
+            if (nativeNav.isActive()) {
+                nativeNav.cancelHard("PREY_IN_ATTACK_RANGE");
+            }
+            lookAt(center);
+            if (client.player.getAttackStrengthScale(0.0f) >= 0.9f && tick - lastAttackTick >= 8) {
+                selectBestWeaponSlot();
+                client.gameMode.attack(client.player, prey);
+                lastAttackTick = tick;
+                dropWaitUntil = tick + 10;
+            }
+            return StepTickResult.RUNNING;
+        }
+
+        if (nativeNav.isActive()) {
+            boolean drifted = targetEntityGoalPos != null
+                    && prey.blockPosition().distSqr(targetEntityGoalPos) > 12
+                    && tick - targetEntityGoalTick >= 20;
+            if (!drifted) {
+                var res = nativeNav.tick(tick);
+                if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+                if (res == NativeBaritoneNavigator.Result.FAILED) {
+                    excludedEntities.add(prey.getUUID());
+                    targetEntityId = null;
+                    targetEntityGoalPos = null;
+                    return StepTickResult.RUNNING;
+                }
+                // Reached goal but prey stepped just out of range; fall through to re-check or replan.
+            } else {
+                nativeNav.cancelHard("PREY_MOVED");
+            }
+        }
+
+        BlockPos preyPos = prey.blockPosition();
+        Point playerCell = toPoint(client.player.blockPosition());
+        double closeRangeSq = (ATTACK_RANGE - 0.5) * (ATTACK_RANGE - 0.5);
+        List<Point> candidateGoals = new ArrayList<>();
+        for (Point candidate : standableNeighborsAround(toPoint(preyPos), 2)) {
+            if (!candidate.equals(playerCell) && eyeAt(candidate).distanceToSqr(center) <= closeRangeSq) {
+                candidateGoals.add(candidate);
+            }
+        }
+        if (candidateGoals.isEmpty()) {
+            Point exactPreyCell = toPoint(preyPos);
+            if (!exactPreyCell.equals(playerCell) && standable(exactPreyCell)) {
+                candidateGoals.add(exactPreyCell);
+            } else {
+                for (Point candidate : standableNeighborsAround(exactPreyCell, 2)) {
+                    if (!candidate.equals(playerCell)) candidateGoals.add(candidate);
+                }
+            }
+        }
+        final List<Point> navGoals = candidateGoals;
+        if (navGoals.isEmpty() || !nativeNav.startLeg("FOOD_HUNT_MOB", navGoals,
+                c -> navGoals.contains(c) || (client.player.getEyePosition().distanceToSqr(prey.getBoundingBox().getCenter()) <= reachSq && client.player.hasLineOfSight(prey)),
+                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+            excludedEntities.add(prey.getUUID());
+            targetEntityId = null;
+            targetEntityGoalPos = null;
+        } else {
+            targetEntityGoalPos = preyPos.immutable();
+            targetEntityGoalTick = tick;
+        }
+        return StepTickResult.RUNNING;
+    }
+
+    private void selectBestWeaponSlot() {
+        var inv = client.player.getInventory();
+        int swordSlot = -1;
+        int axeSlot = -1;
+        for (int s = 0; s < 9; s++) {
+            ItemStack stack = inv.getItem(s);
+            if (stack.is(ItemTags.SWORDS) && swordSlot < 0) swordSlot = s;
+            else if (stack.is(ItemTags.AXES) && axeSlot < 0) axeSlot = s;
+        }
+        if (swordSlot >= 0) inv.setSelectedSlot(swordSlot);
+        else if (axeSlot >= 0) inv.setSelectedSlot(axeSlot);
+    }
+
+    // ------------------------------------------------------------------ chunk exploration
+
+    private StepTickResult exploreForFood(long tick) {
+        stopBreaking();
+        if (explorationAttempts++ >= MAX_EXPLORE_LEGS) {
+            return StepTickResult.failed("NO_REACHABLE_FOOD");
+        }
+        BlockPos player = client.player.blockPosition();
+        BlockPos anchor = world.recordedHome() != null ? world.recordedHome() : startAnchor;
+        ChunkPos current = new ChunkPos(
+                SectionPos.blockToSectionCoord(player.getX()),
+                SectionPos.blockToSectionCoord(player.getZ()));
+        exploredChunks.add(current);
+
+        List<ChunkPos> chunks = new ArrayList<>();
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                ChunkPos chunk = new ChunkPos(current.x() + dx, current.z() + dz);
+                if (!exploredChunks.contains(chunk)
+                        && client.level.getChunkSource().hasChunk(chunk.x(), chunk.z())) {
+                    chunks.add(chunk);
+                }
+            }
+        }
+        chunks.sort(Comparator.comparingDouble(c -> c.getMiddleBlockPosition(player.getY()).distSqr(player)));
+        for (ChunkPos chunk : chunks) {
+            BlockPos center = chunk.getMiddleBlockPosition(player.getY());
+            if (anchor != null && horizontalDistanceSq(anchor, center) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE) {
+                exploredChunks.add(chunk);
+                continue;
+            }
+            List<Point> goals = new ArrayList<>();
+            for (int dx = -4; dx <= 4; dx += 4) {
+                for (int dz = -4; dz <= 4; dz += 4) {
+                    BlockPos col = center.offset(dx, 0, dz);
+                    int surface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                            col.getX(), col.getZ());
+                    if (Math.abs(surface - player.getY()) <= 18) {
+                        Point p = toPoint(col.atY(surface));
+                        if (standable(p) && !goals.contains(p)) goals.add(p);
+                    }
+                }
+            }
+            exploredChunks.add(chunk);
+            if (!goals.isEmpty() && nativeNav.startLeg("FOOD_EXPLORE", goals, goals::contains,
+                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                explorationLegActive = true;
+                return StepTickResult.RUNNING;
+            }
+        }
+        return StepTickResult.failed("NO_REACHABLE_FOOD_FRONTIER");
+    }
+
+    // ------------------------------------------------------------------ world & geometry helpers
+
+    private BlockPos findNearbyWorkstation(Block block) {
+        BlockPos origin = client.player.blockPosition();
+        String dim = client.level.dimension().identifier().toString();
+        if (knowledge != null && block == Blocks.CRAFTING_TABLE) {
+            BlockPos known = knowledge.findNearestValidCraftingTable(dim, origin, STATION_SCAN_RADIUS,
+                    this::isLoaded, pos -> client.level.getBlockState(pos).is(Blocks.CRAFTING_TABLE));
+            if (known != null && !unreachableStations.contains(known)) return known;
+        }
+        BlockPos best = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (int dx = -STATION_SCAN_RADIUS; dx <= STATION_SCAN_RADIUS; dx++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -STATION_SCAN_RADIUS; dz <= STATION_SCAN_RADIUS; dz++) {
+                    BlockPos p = origin.offset(dx, dy, dz);
+                    if (!isLoaded(p) || unreachableStations.contains(p)) continue;
+                    if (client.level.getBlockState(p).is(block)) {
+                        double d = p.distSqr(origin);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = p.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean isWorkstation(BlockPos pos, Block block) {
+        return pos != null && block != null && isLoaded(pos) && client.level.getBlockState(pos).is(block);
+    }
+
+    private BlockPos findSafePlacementCell() {
+        BlockPos origin = client.player.blockPosition();
+        boolean protect = configSupplier.get().protectStructures();
+        for (int r = 1; r <= 3; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    for (int dy = 0; dy >= -1; dy--) {
+                        BlockPos cell = origin.offset(dx, dy, dz);
+                        if (excludedBlocks.contains(cell) || !isLoaded(cell) || !isLoaded(cell.below())) continue;
+                        if (!client.level.getBlockState(cell).canBeReplaced()) continue;
+                        BlockState floor = client.level.getBlockState(cell.below());
+                        if (!floor.isFaceSturdy(client.level, cell.below(), Direction.UP)) continue;
+                        if (floor.hasBlockEntity() || floor.is(Blocks.CRAFTING_TABLE)
+                                || floor.getMenuProvider(client.level, cell.below()) != null) continue;
+                        if (protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
+                        if (client.player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(cell))) continue;
+                        if (placementHit(cell) == null) continue;
+                        return cell.immutable();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private BlockHitResult placementHit(BlockPos cell) {
+        BlockPos floor = cell.below();
+        Vec3 eye = client.player.getEyePosition();
+        Vec3 top = Vec3.atBottomCenterOf(cell).add(0, -0.01, 0);
+        double reach = client.player.blockInteractionRange() - 0.25;
+        if (eye.distanceToSqr(top) > reach * reach) return null;
+        var hit = client.level.clip(new ClipContext(eye, top, ClipContext.Block.OUTLINE,
+                ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(floor)
+                && hit.getDirection() == Direction.UP ? hit : null;
+    }
+
+    private List<Point> approachCellsFor(BlockPos target) {
+        List<Point> cells = new ArrayList<>();
+        Point origin = toPoint(client.player.blockPosition());
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    Point cell = new Point(target.getX() + dx, target.getY() + dy, target.getZ() + dz);
+                    if (!standable(cell)) continue;
+                    if (raycastBlock(target, eyeAt(cell), 0.25) != null) {
+                        cells.add(cell);
+                    }
+                }
+            }
+        }
+        cells.sort(Comparator.comparingDouble(c -> blockPos(c).distSqr(blockPos(origin))));
+        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
+    }
+
+    private List<Point> standableNeighborsAround(Point center, int radius) {
+        List<Point> cells = new ArrayList<>();
+        Point origin = toPoint(client.player.blockPosition());
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    Point c = new Point(center.x() + dx, center.y() + dy, center.z() + dz);
+                    if (standable(c)) cells.add(c);
+                }
+            }
+        }
+        cells.sort(Comparator.comparingDouble(c -> blockPos(c).distSqr(blockPos(origin))));
+        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
+    }
+
+    private BlockHitResult raycastBlock(BlockPos pos, Vec3 eye, double reachMargin) {
+        if (!isLoaded(pos)) return null;
+        Vec3 center = Vec3.atCenterOf(pos);
+        double reach = Math.max(0.5, client.player.blockInteractionRange() - reachMargin);
+        if (eye.distanceToSqr(center) > reach * reach) return null;
+        var hit = client.level.clip(new ClipContext(eye, center, ClipContext.Block.OUTLINE,
+                ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos) ? hit : null;
+    }
+
+    private BlockHitResult liveHit(BlockPos pos, double margin) {
+        return raycastBlock(pos, client.player.getEyePosition(), margin);
+    }
+
+    private void lookAt(Vec3 target) {
+        if (client.player == null || target == null) return;
+        Vec3 eye = client.player.getEyePosition();
+        double dx = target.x - eye.x;
+        double dy = target.y - eye.y;
+        double dz = target.z - eye.z;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        client.player.setYRot(yaw);
+        client.player.setXRot(Math.clamp(pitch, -90.0f, 90.0f));
+    }
+
+    private Vec3 eyeAt(Point feet) {
+        return new Vec3(feet.x() + 0.5, feet.y() + client.player.getEyeHeight(), feet.z() + 0.5);
+    }
+
+    private void stopBreaking() {
+        if (!breaking) return;
+        breaking = false;
+        if (client.gameMode != null) {
+            baritone.getPlayerContext().playerController().resetBlockRemoving();
+        }
+    }
+
+    private boolean isLoaded(BlockPos pos) {
+        return client.level != null && client.level.getChunkSource().hasChunk(
+                SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
+    }
+
+    private boolean clear(Point p) {
+        BlockPos bp = blockPos(p);
+        if (!isLoaded(bp)) return false;
+        BlockState state = client.level.getBlockState(bp);
+        return state.getFluidState().isEmpty() && state.getCollisionShape(client.level, bp).isEmpty()
+                && !state.is(Blocks.FIRE) && !state.is(Blocks.SOUL_FIRE) && !state.is(Blocks.POWDER_SNOW)
+                && !state.is(Blocks.SWEET_BERRY_BUSH) && !state.is(Blocks.WITHER_ROSE);
+    }
+
+    private boolean standable(Point p) {
+        if (!clear(p) || !clear(p.offset(0, 1, 0))) return false;
+        BlockPos floor = new BlockPos(p.x(), p.y() - 1, p.z());
+        BlockState state = client.level.getBlockState(floor);
+        return state.isFaceSturdy(client.level, floor, Direction.UP)
+                && state.getFluidState().isEmpty() && !state.is(Blocks.MAGMA_BLOCK);
+    }
+
+    private static long horizontalDistanceSq(BlockPos first, BlockPos second) {
+        long dx = (long) first.getX() - second.getX();
+        long dz = (long) first.getZ() - second.getZ();
+        return dx * dx + dz * dz;
+    }
+
+    private static Point toPoint(BlockPos p) {
+        return new Point(p.getX(), p.getY(), p.getZ());
+    }
+
+    private static BlockPos blockPos(Point p) {
+        return new BlockPos(p.x(), p.y(), p.z());
+    }
+
+    private final class FoodNavWorldAccess implements NativeBaritoneNavigator.WorldAccess {
+        @Override
+        public NativeBaritoneNavigator.PlayerState player() {
+            if (client.player == null) return null;
+            var p = client.player;
+            var v = p.getDeltaMovement();
+            return new NativeBaritoneNavigator.PlayerState(toPoint(p.blockPosition()),
+                    p.getX(), p.getY(), p.getZ(), v.x, v.y, v.z, p.onGround());
+        }
+
+        @Override public boolean isChunkLoaded(BlockPos pos) { return isLoaded(pos); }
+        @Override public boolean isStandable(Point pos) { return standable(pos); }
+
+        @Override
+        public boolean isWithinTravelBounds(BlockPos pos) {
+            BlockPos anchor = world.recordedHome() != null ? world.recordedHome() : startAnchor;
+            if (anchor == null) return true;
+            return horizontalDistanceSq(pos, anchor) <= MAX_HOME_DISTANCE * MAX_HOME_DISTANCE;
+        }
+
+        @Override
+        public boolean isProtected(BlockPos pos) {
+            return protection.isProtectedForTravel(pos);
+        }
+
+        @Override public boolean requiresReversibleTravel() { return false; }
+    }
+}
