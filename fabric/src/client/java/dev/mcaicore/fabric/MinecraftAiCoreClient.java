@@ -429,7 +429,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         () -> dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)),
                 world::isManualInputDown));
         navigation.onPrototypeCancel(c4Game::stop);
-        navigation.onPrototypeCancel(universalGoalExec::stop);
+        navigation.onPrototypeCancel(universalGoalExec::pause);
         navigation.onPrototypeCancel(foodSurvivalExec::stop);
         c4OwnedBreak = () -> {
             var snap = engine.statusSnapshot();

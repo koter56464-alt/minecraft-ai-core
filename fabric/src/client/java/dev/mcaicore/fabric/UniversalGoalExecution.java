@@ -85,6 +85,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos dropOrigin;
     private String gatherItem;
     private ItemRecipe.GatherSource gatherSource;
+    private CoreEngine.Token gatherOwner;
     private record GatherPickup(BlockPos origin, int amount) { }
     private final Map<BlockPos, Long> recentGatherBreaks = new HashMap<>();
     private final Map<UUID, BlockPos> observedGatherDrops = new HashMap<>();
@@ -113,6 +114,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private int lastBreakStage = -1;
     private long pickupWaitUntil;
     private int pickupRouteAttempts;
+    private int pickupExcavationAttempts;
     private boolean craftBegun;
     private int placeAttempts;
     private final Set<ChunkPos> exploredChunks = new HashSet<>();
@@ -440,6 +442,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.targetBlock = null;
         this.pendingPlacement = null;
         this.gatherSource = step.gatherSource();
+        this.gatherOwner = token;
         this.gatherItem = gatherSource == null ? null : step.outputItem();
         this.pickedUp = 0;
         this.oreFilter = null;
@@ -509,6 +512,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             craftBegun = false;
             pickupWaitUntil = 0;
             pickupRouteAttempts = 0;
+            pickupExcavationAttempts = 0;
             excavationLanding = null;
             excavationDeparture = null;
             excavationBlock = null;
@@ -527,6 +531,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     // ------------------------------------------------------------------ gather
 
     private StepTickResult tickGather(PlanStep step, long tick) {
+        var token = tokenSupplier.get();
+        if (!Objects.equals(gatherOwner, token)) {
+            gatherOwner = token;
+            recentGatherBreaks.clear();
+            observedGatherDrops.clear();
+            pendingGatherPickups.clear();
+            dropOrigin = null;
+            if (pickupExcavationAttempts > 0 && excavationLanding != null) finishExcavationLeg(step.gatherSource());
+            lastBreakProgressTick = excavationBreakStarted = tick;
+            lastBreakStage = -1;
+        }
         confirmGatherPickups(tick);
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
         if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
@@ -538,30 +553,42 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // 1. If a matching drop is nearby and we aren't actively breaking, collect it first.
         if (!breaking && dropOrigin != null) {
             ItemEntity drop = findNearestMatchingDrop(step.outputItem());
+            if (nativeNav.isActive()) {
+                if (drop == null || tick >= pickupWaitUntil) {
+                    nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
+                } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
+                    return StepTickResult.RUNNING;
+                }
+            }
             if (drop != null && pickupRouteAttempts < 2 && tick < pickupWaitUntil) {
-                if (nativeNav.isActive()) {
-                    var res = nativeNav.tick(tick);
-                    if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
-                } else {
-                    Point dropCell = toPoint(drop.blockPosition());
-                    if (client.player.position().distanceToSqr(drop.position()) > 1.44) {
-                        List<Point> goals = standable(dropCell) && pickupRouteAttempts == 0
-                                ? List.of(dropCell)
-                                : standableNeighborsAround(dropCell, 2);
-                        if (!goals.isEmpty()) {
-                            Point playerCell = toPoint(client.player.blockPosition());
-                            boolean alreadyAtGoal = goals.contains(playerCell);
-                            if (!alreadyAtGoal) {
-                                pickupRouteAttempts++;
-                                nativeNav.startLeg("GOAL_PICKUP", goals,
-                                        p -> goals.contains(p), tick, 40);
-                                return StepTickResult.RUNNING;
-                            }
+                Point dropCell = toPoint(drop.blockPosition());
+                Point playerCell = toPoint(client.player.blockPosition());
+                if (!dropCell.equals(playerCell)) {
+                    List<Point> goals = standable(dropCell) && pickupRouteAttempts == 0
+                            ? List.of(dropCell)
+                            : standableNeighborsAround(dropCell, 2).stream()
+                                    .filter(cell -> !cell.equals(playerCell))
+                                    .filter(cell -> Vec3.atBottomCenterOf(blockPos(cell)).distanceToSqr(drop.position())
+                                            < client.player.position().distanceToSqr(drop.position()))
+                                    .toList();
+                    if (!goals.isEmpty()) {
+                        pickupRouteAttempts++;
+                        if (nativeNav.startLeg("GOAL_PICKUP", goals, goals::contains, tick, 40)) {
+                            pickupWaitUntil = tick + 40;
+                            return StepTickResult.RUNNING;
                         }
                     }
                 }
             }
             if (tick < pickupWaitUntil) return StepTickResult.RUNNING;
+            if (drop != null && isOre(step.gatherSource()) && pickupExcavationAttempts < 2
+                    && drop.distanceToSqr(client.player) <= 16
+                    && startExcavation(step.gatherSource(), tick, drop.blockPosition())) {
+                pickupExcavationAttempts++;
+                pickupRouteAttempts = 0;
+                pickupWaitUntil = tick + 20;
+                return StepTickResult.RUNNING;
+            }
             dropOrigin = null;
         }
 
@@ -584,15 +611,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         && approachSettleRetries++ < 2) {
                     // Replan once the player has settled at their actual position.
                     oreCandidates.addAll(oreApproaches);
-                } else if (!singleTargetRoutes && oreApproaches.size() > 1
-                        && ("PATH_OUTSIDE_TRAVEL_BOUNDS".equals(nativeNav.lastFailure())
-                            || "PATH_CHUNK_UNLOADED".equals(nativeNav.lastFailure())
-                            || "PATH_IN_PROTECTED_AREA".equals(nativeNav.lastFailure()))) {
-                    // This route was vetoed. Other targets in its composite may have legal paths.
+                } else if (oreApproaches.size() > 1) {
+                    // A composite failure doesn't identify which resource is unreachable.
                     singleTargetRoutes = true;
                     oreCandidates.addAll(oreApproaches);
+                } else {
+                    excludedBlocks.add(oreApproaches.getFirst());
+                    failedOreApproaches++;
                 }
-                if (result == NativeBaritoneNavigator.Result.FAILED) failedOreApproaches++;
                 oreApproaches = List.of();
                 return StepTickResult.RUNNING;
             }
@@ -604,6 +630,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         failedGatherApproaches++;
                         targetBlock = null;
                     }
+                    lastBreakProgressTick = tick;
+                    lastBreakStage = -1;
                     yield StepTickResult.RUNNING;
                 }
                 case FAILED -> {
@@ -636,6 +664,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             targetBlock = null;
             pickupWaitUntil = tick + PICKUP_WAIT_TICKS;
             pickupRouteAttempts = 0;
+            pickupExcavationAttempts = 0;
             return StepTickResult.RUNNING;
         }
         if (targetBlock == null) {
@@ -647,7 +676,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (targetBlock == null) return StepTickResult.RUNNING;
                 } else {
                     if (!client.player.onGround() && !client.player.isInWater()) return StepTickResult.RUNNING;
-                    if (ore && startExcavation(step.gatherSource(), tick)) return StepTickResult.RUNNING;
+                    if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                     return exploreGatherFrontier(tick);
                 }
             } else {
@@ -664,6 +693,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // 4. Verify line-of-sight reach; if out of reach, delegate approach leg to Baritone.
         BlockHitResult hit = liveHit(targetBlock, 0);
         if (hit == null) {
+            if (breaking) {
+                stopBreaking();
+                dropOrigin = null;
+            }
             List<Point> goals = approachCellsFor(targetBlock);
             if (goals.isEmpty()) {
                 excludedBlocks.add(targetBlock);
@@ -671,8 +704,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 targetBlock = null;
                 return StepTickResult.RUNNING;
             }
+            BlockPos approachTarget = targetBlock;
             boolean started = nativeNav.startLeg("GOAL_APPROACH", goals,
-                    cell -> goals.contains(cell) && liveHit(targetBlock, 0.25) != null,
+                    cell -> goals.contains(cell) && matchesGatherBlock(approachTarget, step.gatherSource())
+                            && liveHit(approachTarget, 0.25) != null,
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT);
             if (!started) {
                 excludedBlocks.add(targetBlock);
@@ -716,21 +751,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
      * exposes one supported step, then hands movement back to native Baritone.
      * Terrain breaks never enter the resource pickup ledger.
      */
-    private boolean startExcavation(ItemRecipe.GatherSource source, long tick) {
+    private boolean startExcavation(ItemRecipe.GatherSource source, long tick, BlockPos pickupTarget) {
         if (excavationLegs >= MAX_EXCAVATION_LEGS || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
         veinHints.removeIf(pos -> !isLoaded(pos) || !matchesGatherBlock(pos, source)
                 || (home != null && horizontalDistanceSq(pos, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE));
-        if (veinHints.isEmpty()) {
+        if (veinHints.isEmpty() && pickupTarget == null) {
             log.info("MCAICORE autonomy_excavation_no_loaded_vein resource={} player={}",
                     source.itemId(), player.toShortString());
             return false;
         }
         if (!client.player.onGround() || client.player.isInWater() || !standable(toPoint(player))) {
-            return approachDryExcavationStart(player, tick);
+            return pickupTarget == null && approachDryExcavationStart(player, tick);
         }
-        var hints = veinHints.stream().sorted(Comparator.comparingDouble(player::distSqr)).limit(12).toList();
+        var hints = pickupTarget != null ? List.of(pickupTarget)
+                : veinHints.stream().sorted(Comparator.comparingDouble(player::distSqr)).limit(12).toList();
         BlockPos candidate = null;
         List<BlockPos> clearance = List.of();
         double best = Double.POSITIVE_INFINITY;
@@ -738,6 +774,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (int dy : new int[]{-1, 0, 1}) {
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
                 if (excavationVisited.contains(landing) || !withinHorizontalRadius(landing, searchRadius + 8)
+                        || (pickupTarget != null && digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
                         || (home != null && horizontalDistanceSq(landing, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE)
                         || (isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
                         || world.validateHomeGround(landing, true) != null) continue;
@@ -757,6 +794,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         if (candidate == null) {
+            if (pickupTarget != null) return false;
             // Revisit a confirmed earlier landing before abandoning the cave.
             // Previously attempted cells remain excluded so the next branch differs.
             for (int attempts = 0; attempts < 3 && !excavationTrail.isEmpty(); attempts++) {
@@ -1152,16 +1190,28 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return true;
             }
             List<Point> approaches = approachCellsFor(pos);
-            if (approaches.isEmpty()) continue;
+            if (approaches.isEmpty()) {
+                excludedBlocks.add(pos);
+                continue;
+            }
             goals.addAll(approaches);
             ores.add(pos);
         }
-        if (!goals.isEmpty() && nativeNav.startLeg("GOAL_ORE_APPROACH", List.copyOf(goals),
-                cell -> goals.contains(cell) && ores.stream().anyMatch(pos -> matchesGatherBlock(pos, source)
-                        && liveHit(pos, 0.25) != null),
-                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
-            oreApproaches = List.copyOf(ores);
-            return true;
+        if (!goals.isEmpty()) {
+            if (nativeNav.startLeg("GOAL_ORE_APPROACH", List.copyOf(goals),
+                    cell -> goals.contains(cell) && ores.stream().anyMatch(pos -> isLoaded(pos)
+                            && matchesGatherBlock(pos, source) && liveHit(pos, 0.25) != null),
+                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                oreApproaches = List.copyOf(ores);
+                return true;
+            }
+            if (ores.size() > 1) {
+                singleTargetRoutes = true;
+                oreCandidates.addAll(ores);
+            } else {
+                excludedBlocks.add(ores.getFirst());
+                failedOreApproaches++;
+            }
         }
         return !oreCandidates.isEmpty();
     }
@@ -1207,10 +1257,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     double d = p.distSqr(origin);
                     if (d >= bestDist) continue;
                     if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
-                        excludedBlocks.add(p.immutable());
-                        continue;
-                    }
-                    if (liveHit(p, 0) == null && approachCellsFor(p).isEmpty()) {
                         excludedBlocks.add(p.immutable());
                         continue;
                     }
@@ -1290,22 +1336,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private List<Point> approachCellsFor(BlockPos target) {
-        List<Point> cells = new ArrayList<>();
         Point origin = toPoint(client.player.blockPosition());
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dz = -3; dz <= 3; dz++) {
-                    Point cell = new Point(target.getX() + dx, target.getY() + dy, target.getZ() + dz);
-                    if (!standable(cell)) continue;
-                    if ((cell.equals(origin) ? liveHit(target, 0.25) : raycastBlock(target, eyeAt(cell), 0.25)) != null) {
-                        cells.add(cell);
-                    }
-                }
-            }
-        }
-        cells.sort(Comparator.comparingDouble(c -> new BlockPos(c.x(), c.y(), c.z()).distSqr(
-                new BlockPos(origin.x(), origin.y(), origin.z()))));
-        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
+        return nativeNav.interactionGoals(toPoint(target),
+                cell -> (cell.equals(origin) ? liveHit(target, 0.25) : raycastBlock(target, eyeAt(cell), 0.25)) != null);
     }
 
     private List<Point> standableNeighborsAround(Point center, int radius) {

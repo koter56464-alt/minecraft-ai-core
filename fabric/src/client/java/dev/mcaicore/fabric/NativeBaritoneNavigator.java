@@ -134,6 +134,27 @@ final class NativeBaritoneNavigator {
         }
     }
 
+    /** Supplies a bounded set of interaction endpoints for Baritone to route to. */
+    List<Point> interactionGoals(Point target, Predicate<Point> canInteract) {
+        requireClientThread();
+        PlayerState player = world.player();
+        if (player == null) return List.of();
+        BlockPos origin = toBlockPos(player.blockPos());
+        List<Point> cells = new ArrayList<>();
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    Point cell = target.offset(dx, dy, dz);
+                    BlockPos pos = toBlockPos(cell);
+                    if (world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos) && !world.isProtected(pos)
+                            && world.isStandable(cell) && canInteract.test(cell)) cells.add(cell);
+                }
+            }
+        }
+        cells.sort(java.util.Comparator.comparingDouble(cell -> origin.distSqr(toBlockPos(cell))));
+        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
+    }
+
     /**
      * Begins a complete native Baritone navigation leg to one or more candidate goal cells.
      * Pre-validates thread, token, travel bounds, protected cells, and loaded chunks before
@@ -337,13 +358,14 @@ final class NativeBaritoneNavigator {
         checkedNext = next;
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
-        boolean predicateSatisfied = world.isStandable(player.blockPos()) && activeTarget.test(player.blockPos());
+        boolean targetSatisfied = (continuousFollow || world.isStandable(player.blockPos()))
+                && activeTarget.test(player.blockPos());
         if (continuousFollow) {
-            if (activeTarget.test(player.blockPos())) {
+            if (targetSatisfied) {
                 lastProgressTick = tick;
                 planningStartTick = tick;
             }
-        } else if (predicateSatisfied && (settling || player.onGround())) {
+        } else if (targetSatisfied && (settling || player.onGround())) {
             if (!settling) {
                 settling = true;
                 settleStartTick = tick;
@@ -391,9 +413,9 @@ final class NativeBaritoneNavigator {
         }
         if (!pathing && !calculating && !goalActive) {
             if (continuousFollow) {
-                if (activeTarget.test(player.blockPos())) {
-                    return Result.MOVING;
-                }
+                if (targetSatisfied) return Result.MOVING;
+                if (tick - lastProgressTick >= planningLimit) return failSafe("FOLLOW_TARGET_UNREACHABLE");
+                if (tick - planningStartTick < 5) return Result.MOVING;
                 planningStartTick = tick;
                 advisoryCalcFailed = false;
                 advisoryCanceled = false;
@@ -402,7 +424,7 @@ final class NativeBaritoneNavigator {
             }
             // A native descent can finish in midair over its endpoint. Wait for the
             // landing and let Baritone correct a one-cell overshoot once.
-            if (!landingCorrectionUsed && (landingWaitStart >= 0 || (predicateSatisfied && !player.onGround()))) {
+            if (!landingCorrectionUsed && (landingWaitStart >= 0 || (targetSatisfied && !player.onGround()))) {
                 if (landingWaitStart < 0) landingWaitStart = tick;
                 if (tick - landingWaitStart < SETTLE_TIMEOUT_TICKS) {
                     if (!player.onGround()) return Result.MOVING;

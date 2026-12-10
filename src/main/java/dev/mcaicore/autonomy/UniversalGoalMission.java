@@ -77,6 +77,7 @@ public final class UniversalGoalMission {
     private final Consumer<String> feedback;
 
     private Phase phase = Phase.IDLE;
+    private Phase suspendedPhase;
     private String session;
     private String taskId;
     private long epoch;
@@ -229,6 +230,7 @@ public final class UniversalGoalMission {
         safetyClearSince = -1;
         suspendedAt = engine.statusSnapshot().activeWorldTick();
         reason = why;
+        suspendedPhase = phase;
         phase = Phase.SUSPENDED;
     }
 
@@ -264,19 +266,14 @@ public final class UniversalGoalMission {
             cancel("RECOVERY_LEASE_REJECTED");
             return;
         }
-        if (!steps.isEmpty() && stepIndex < steps.size()) {
-            phase = Phase.EXECUTING;
-        } else {
-            phase = Phase.PLANNING;
-            planningAfterExploration = false;
-        }
+        phase = suspendedPhase;
         reason = "SAFETY_RESTORED";
     }
 
     public void cancel(String why) {
         if (!active()) return;
         try {
-            if (!suspended()) actuator.stop();
+            actuator.stop();
         } finally {
             phase = Phase.CANCELLED;
             reason = why;

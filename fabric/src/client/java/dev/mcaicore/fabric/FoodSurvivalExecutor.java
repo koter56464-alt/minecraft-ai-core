@@ -130,10 +130,9 @@ final class FoodSurvivalExecutor {
     private Block stationApproachKind;
 
     private UUID targetDropId;
+    private long dropPickupDeadline;
     private BlockPos targetBlock;
     private UUID targetEntityId;
-    private BlockPos targetEntityGoalPos;
-    private long targetEntityGoalTick;
     private long lastAttackTick = -100;
     private boolean breaking;
     private long breakStartedTick;
@@ -250,7 +249,6 @@ final class FoodSurvivalExecutor {
             targetDropId = null;
             targetBlock = null;
             targetEntityId = null;
-            targetEntityGoalPos = null;
             explorationLegActive = false;
             dropWaitUntil = 0;
         }
@@ -335,6 +333,32 @@ final class FoodSurvivalExecutor {
             }
         }
 
+        // Keep the current acquisition action until it succeeds or its target becomes invalid.
+        if (targetDropId != null) {
+            ItemEntity drop = findBestFoodDrop();
+            if (drop != null && targetDropId.equals(drop.getUUID())) return collectDrop(drop, tick);
+            if (nativeNav.isActive()) nativeNav.cancelSafe("FOOD_DROP_GONE");
+            targetDropId = null;
+        }
+        if (targetBlock != null) {
+            BlockPos pos = targetBlock;
+            if (validFoodBlock(pos)) {
+                if (isHarvestableBerryBush(pos)) return forage(pos, tick);
+                return harvest(pos, tick);
+            }
+            stopBreaking();
+            if (nativeNav.isActive()) nativeNav.cancelSafe("FOOD_BLOCK_INVALID");
+            if (isLoaded(pos) && client.level.getBlockState(pos).isAir()) dropWaitUntil = tick + 12;
+            targetBlock = null;
+        }
+        if (targetEntityId != null) {
+            LivingEntity prey = currentPrey();
+            if (prey != null) return hunt(prey, tick);
+            if (nativeNav.isActive()) nativeNav.cancelSafe("FOOD_PREY_GONE");
+            targetEntityId = null;
+            dropWaitUntil = tick + 15;
+        }
+
         // 3. AltoClef CollectFoodTask Step A: convert existing raw supplies (hay -> wheat -> bread, or cook meat).
         Map<String, Integer> inv = world.inventorySnapshot();
         int potential = FoodPolicy.calculateFoodPotential(candidates, inv);
@@ -346,11 +370,7 @@ final class FoodSurvivalExecutor {
 
         // 4. AltoClef CollectFoodTask Step B1: pick up dropped food items on the ground.
         ItemEntity drop = findBestFoodDrop();
-        if (drop != null) {
-            hudActivity = "Pickup";
-            hudTarget = ClientCraftingExecutor.itemIdOf(drop.getItem()).replace("minecraft:", "");
-            return tickPickupDrop(drop, tick);
-        }
+        if (drop != null) return collectDrop(drop, tick);
         if (tick < dropWaitUntil) {
             hudActivity = "Looting";
             hudTarget = "drops";
@@ -359,35 +379,19 @@ final class FoodSurvivalExecutor {
 
         // 5. Step B2: harvest unprotected hay_block.
         BlockPos hay = findNearestTargetBlock(pos -> client.level.getBlockState(pos).is(Blocks.HAY_BLOCK));
-        if (hay != null) {
-            hudActivity = "Harvesting";
-            hudTarget = "hay_block";
-            return tickBreakFoodBlock(hay, tick);
-        }
+        if (hay != null) return harvest(hay, tick);
 
         // 6. Step B3: harvest unprotected mature crops (wheat, carrots, potatoes, beetroots).
         BlockPos crop = findNearestTargetBlock(this::isMatureCrop);
-        if (crop != null) {
-            hudActivity = "Harvesting";
-            hudTarget = BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(crop).getBlock()).getPath();
-            return tickBreakFoodBlock(crop, tick);
-        }
+        if (crop != null) return harvest(crop, tick);
 
         // 7. Step B4: hunt edible passive mobs (Cow, Pig, Sheep, Chicken, Rabbit).
         LivingEntity prey = findBestFoodMob();
-        if (prey != null) {
-            hudActivity = "Hunting";
-            hudTarget = BuiltInRegistries.ENTITY_TYPE.getKey(prey.getType()).getPath();
-            return tickHuntMob(prey, tick);
-        }
+        if (prey != null) return hunt(prey, tick);
 
         // 8. Step B5: harvest bearing sweet_berry_bush (AGE >= 2).
         BlockPos berry = findNearestTargetBlock(this::isHarvestableBerryBush);
-        if (berry != null) {
-            hudActivity = "Foraging";
-            hudTarget = "sweet_berries";
-            return tickHarvestBerryBush(berry, tick);
-        }
+        if (berry != null) return forage(berry, tick);
 
         // 9. Step B6: explore nearby loaded chunks for food sources.
         hudActivity = "Exploring";
@@ -571,20 +575,21 @@ final class FoodSurvivalExecutor {
                     return FOOD_DROP_ITEMS.contains(id);
                 })
                 .stream()
-                .min(Comparator.comparingDouble(e -> e.distanceToSqr(client.player)))
+                .min(Comparator.<ItemEntity>comparingInt(e -> e.getUUID().equals(targetDropId) ? 0 : 1)
+                        .thenComparingDouble(e -> e.distanceToSqr(client.player)))
                 .orElse(null);
     }
 
-    private StepTickResult tickPickupDrop(ItemEntity drop, long tick) {
-        stopBreaking();
-        if (!drop.getUUID().equals(targetDropId)) {
-            if (nativeNav.isActive()) nativeNav.cancelHard("SWITCH_DROP");
-            targetDropId = drop.getUUID();
-        }
+    private StepTickResult collectDrop(ItemEntity drop, long tick) {
+        hudActivity = "Pickup";
+        hudTarget = ClientCraftingExecutor.itemIdOf(drop.getItem()).replace("minecraft:", "");
+        if (!drop.getUUID().equals(targetDropId)) dropPickupDeadline = 0;
+        targetDropId = drop.getUUID();
         if (nativeNav.isActive()) {
             var res = nativeNav.tick(tick);
             if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
-            if (res == NativeBaritoneNavigator.Result.FAILED) {
+            if (res == NativeBaritoneNavigator.Result.FAILED
+                    || client.player.position().distanceToSqr(drop.position()) > 0.9) {
                 int fails = dropPathFailures.merge(drop.getUUID(), 1, Integer::sum);
                 if (fails >= 2) excludedDrops.add(drop.getUUID());
                 targetDropId = null;
@@ -592,8 +597,14 @@ final class FoodSurvivalExecutor {
             return StepTickResult.RUNNING;
         }
         if (client.player.position().distanceToSqr(drop.position()) <= 0.9) {
+            if (dropPickupDeadline == 0) dropPickupDeadline = tick + 20;
+            if (tick >= dropPickupDeadline) {
+                excludedDrops.add(targetDropId);
+                targetDropId = null;
+            }
             return StepTickResult.RUNNING;
         }
+        dropPickupDeadline = 0;
         Point dropCell = toPoint(drop.blockPosition());
         List<Point> goals = new ArrayList<>();
         if (standable(dropCell)) {
@@ -624,6 +635,13 @@ final class FoodSurvivalExecutor {
                 && state.getValue(SweetBerryBushBlock.AGE) >= 2;
     }
 
+    private boolean validFoodBlock(BlockPos pos) {
+        return isLoaded(pos) && !excludedBlocks.contains(pos)
+                && (client.level.getBlockState(pos).is(Blocks.HAY_BLOCK)
+                    || isMatureCrop(pos) || isHarvestableBerryBush(pos))
+                && !protection.inspectHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
+    }
+
     private BlockPos findNearestTargetBlock(java.util.function.Predicate<BlockPos> matcher) {
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
@@ -650,13 +668,10 @@ final class FoodSurvivalExecutor {
         return best;
     }
 
-    private StepTickResult tickBreakFoodBlock(BlockPos pos, long tick) {
-        if (!pos.equals(targetBlock)) {
-            stopBreaking();
-            if (nativeNav.isActive()) nativeNav.cancelHard("SWITCH_FOOD_BLOCK");
-            targetBlock = pos;
-            breakStartedTick = tick;
-        }
+    private StepTickResult harvest(BlockPos pos, long tick) {
+        hudActivity = "Harvesting";
+        hudTarget = BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(pos).getBlock()).getPath();
+        targetBlock = pos;
         if (nativeNav.isActive()) {
             var res = nativeNav.tick(tick);
             if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
@@ -668,6 +683,7 @@ final class FoodSurvivalExecutor {
         }
         BlockHitResult hit = liveHit(pos, 0.15);
         if (hit == null) {
+            stopBreaking();
             List<Point> goals = approachCellsFor(pos);
             if (goals.isEmpty() || !nativeNav.startLeg("FOOD_APPROACH_BLOCK", goals,
                     c -> goals.contains(c) && liveHit(pos, 0.25) != null,
@@ -678,13 +694,14 @@ final class FoodSurvivalExecutor {
             return StepTickResult.RUNNING;
         }
         lookAt(hit.getLocation());
-        if (tick - breakStartedTick > CoreEngine.STUCK_TIMEOUT) {
+        if (breaking && tick - breakStartedTick > CoreEngine.STUCK_TIMEOUT) {
             stopBreaking();
             excludedBlocks.add(pos);
             targetBlock = null;
             return StepTickResult.RUNNING;
         }
         if (!breaking) {
+            breakStartedTick = tick;
             breaking = true;
             baritone.getPlayerContext().playerController().clickBlock(pos, hit.getDirection());
         } else {
@@ -698,77 +715,68 @@ final class FoodSurvivalExecutor {
         return StepTickResult.RUNNING;
     }
 
-    private StepTickResult tickHarvestBerryBush(BlockPos pos, long tick) {
+    private StepTickResult forage(BlockPos pos, long tick) {
+        hudActivity = "Foraging";
+        hudTarget = "sweet_berries";
+        targetBlock = pos;
         stopBreaking();
         if (nativeNav.isActive()) {
             var res = nativeNav.tick(tick);
             if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             if (res == NativeBaritoneNavigator.Result.FAILED) {
                 excludedBlocks.add(pos);
+                targetBlock = null;
                 return StepTickResult.RUNNING;
             }
         }
         BlockHitResult hit = liveHit(pos, 0.2);
         if (hit == null) {
-            List<Point> goals = standableNeighborsAround(toPoint(pos), 2);
+            List<Point> goals = approachCellsFor(pos);
             if (goals.isEmpty() || !nativeNav.startLeg("FOOD_APPROACH_BERRY", goals,
                     c -> goals.contains(c) && liveHit(pos, 0.25) != null,
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
                 excludedBlocks.add(pos);
+                targetBlock = null;
             }
             return StepTickResult.RUNNING;
         }
         lookAt(hit.getLocation());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        targetBlock = null;
         dropWaitUntil = tick + 12;
         return StepTickResult.RUNNING;
     }
 
     // ------------------------------------------------------------------ passive animal hunting
 
+    private LivingEntity currentPrey() {
+        boolean protect = configSupplier.get().protectStructures();
+        return client.level.getEntitiesOfClass(LivingEntity.class,
+                        client.player.getBoundingBox().inflate(SEARCH_RADIUS + 8, 12, SEARCH_RADIUS + 8),
+                        prey -> prey.getUUID().equals(targetEntityId) && isValidPrey(prey, protect))
+                .stream().findFirst().orElse(null);
+    }
+
+    private boolean isValidPrey(LivingEntity prey, boolean protect) {
+        return prey.isAlive() && !prey.isBaby() && !excludedEntities.contains(prey.getUUID())
+                && isLoaded(prey.blockPosition()) && edibleMobCookedNutrition(prey) > 0
+                && !protection.inspectHarvestTarget(prey.blockPosition(), protect).protectedCell();
+    }
+
     private LivingEntity findBestFoodMob() {
         var area = client.player.getBoundingBox().inflate(SEARCH_RADIUS, 10, SEARCH_RADIUS);
         boolean protect = configSupplier.get().protectStructures();
-        LivingEntity current = null;
-        double currentDistSq = Double.POSITIVE_INFINITY;
-        if (targetEntityId != null && !excludedEntities.contains(targetEntityId)) {
-            for (Entity entity : client.level.getEntitiesOfClass(Entity.class,
-                    client.player.getBoundingBox().inflate(SEARCH_RADIUS + 8, 12, SEARCH_RADIUS + 8),
-                    e -> e instanceof LivingEntity && e.getUUID().equals(targetEntityId) && e.isAlive())) {
-                LivingEntity living = (LivingEntity) entity;
-                if (!living.isBaby() && edibleMobCookedNutrition(living) > 0
-                        && (!protect || !protection.inspectHarvestTarget(living.blockPosition(), true).protectedCell())) {
-                    current = living;
-                    currentDistSq = living.distanceToSqr(client.player);
-                }
-                break;
-            }
-        }
         LivingEntity best = null;
         double bestScore = 0.0;
-        double bestDistSq = Double.POSITIVE_INFINITY;
-        for (Entity entity : client.level.getEntitiesOfClass(Entity.class, area,
-                e -> e instanceof LivingEntity && e.isAlive() && !excludedEntities.contains(e.getUUID()))) {
-            LivingEntity living = (LivingEntity) entity;
-            if (living.isBaby()) continue;
-            int nutrition = edibleMobCookedNutrition(living);
-            if (nutrition <= 0) continue;
-            if (protect && protection.inspectHarvestTarget(living.blockPosition(), true).protectedCell()) continue;
-            double sqDist = Math.max(1.0, living.distanceToSqr(client.player));
+        for (LivingEntity prey : client.level.getEntitiesOfClass(LivingEntity.class, area,
+                entity -> isValidPrey(entity, protect))) {
+            double sqDist = Math.max(1.0, prey.distanceToSqr(client.player));
             // AltoClef CollectFoodTask scoring formula: 100 * cookedNutrition / sqDistance.
-            double score = (100.0 * nutrition) / sqDist;
+            double score = (100.0 * edibleMobCookedNutrition(prey)) / sqDist;
             if (score > bestScore) {
                 bestScore = score;
-                best = living;
-                bestDistSq = sqDist;
+                best = prey;
             }
-        }
-        if (current != null) {
-            if (best != null && !best.getUUID().equals(current.getUUID())
-                    && currentDistSq > 16.0 && bestDistSq < currentDistSq / 4.0) {
-                return best;
-            }
-            return current;
         }
         return best;
     }
@@ -782,12 +790,14 @@ final class FoodSurvivalExecutor {
         return 0;
     }
 
-    private StepTickResult tickHuntMob(LivingEntity prey, long tick) {
-        stopBreaking();
-        if (!prey.getUUID().equals(targetEntityId)) {
-            if (nativeNav.isActive()) nativeNav.cancelSafe("SWITCH_PREY");
-            targetEntityId = prey.getUUID();
-            targetEntityGoalPos = null;
+    private StepTickResult hunt(LivingEntity prey, long tick) {
+        hudActivity = "Hunting";
+        hudTarget = BuiltInRegistries.ENTITY_TYPE.getKey(prey.getType()).getPath();
+        targetEntityId = prey.getUUID();
+        if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED) {
+            excludedEntities.add(targetEntityId);
+            targetEntityId = null;
+            return StepTickResult.RUNNING;
         }
 
         double reach = Math.max(ATTACK_RANGE, client.player.entityInteractionRange());
@@ -803,39 +813,27 @@ final class FoodSurvivalExecutor {
                 selectBestWeaponSlot();
                 client.gameMode.attack(client.player, prey);
                 lastAttackTick = tick;
-                dropWaitUntil = tick + 15;
                 if (!prey.isAlive() || prey.isDeadOrDying()) {
                     if (nativeNav.isActive()) nativeNav.cancelSafe("PREY_KILLED");
                     targetEntityId = null;
-                    return StepTickResult.RUNNING;
+                    dropWaitUntil = tick + 15;
                 }
-            }
-        }
-
-        // AltoClef GetToEntityTask + GoalFollowEntity: keep Baritone following continuously
-        // instead of cancelling on every strike and recalculating static block legs.
-        if (nativeNav.isActive()) {
-            var res = nativeNav.tick(tick);
-            if (res == NativeBaritoneNavigator.Result.FAILED) {
-                excludedEntities.add(prey.getUUID());
-                targetEntityId = null;
-                targetEntityGoalPos = null;
             }
             return StepTickResult.RUNNING;
         }
 
+        // AltoClef GetToEntityTask + GoalFollowEntity: keep Baritone following continuously
+        // instead of cancelling on every strike and recalculating static block legs.
+        if (nativeNav.isActive()) return StepTickResult.RUNNING;
+
         double followDist = Math.max(1.0, reach - 1.25);
         Goal followGoal = new GoalFollowEntity(prey, followDist);
         if (!nativeNav.startFollowLeg("FOOD_HUNT_MOB", followGoal,
-                cell -> prey.isAlive() && prey.getBoundingBox().distanceToSqr(eyeAt(cell)) <= reachSq
+                cell -> prey.isAlive() && prey.getBoundingBox().distanceToSqr(client.player.getEyePosition()) <= reachSq
                         && client.player.hasLineOfSight(prey),
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
             excludedEntities.add(prey.getUUID());
             targetEntityId = null;
-            targetEntityGoalPos = null;
-        } else {
-            targetEntityGoalPos = prey.blockPosition().immutable();
-            targetEntityGoalTick = tick;
         }
         return StepTickResult.RUNNING;
     }
@@ -1006,21 +1004,7 @@ final class FoodSurvivalExecutor {
     }
 
     private List<Point> approachCellsFor(BlockPos target) {
-        List<Point> cells = new ArrayList<>();
-        Point origin = toPoint(client.player.blockPosition());
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dz = -3; dz <= 3; dz++) {
-                    Point cell = new Point(target.getX() + dx, target.getY() + dy, target.getZ() + dz);
-                    if (!standable(cell)) continue;
-                    if (raycastBlock(target, eyeAt(cell), 0.25) != null) {
-                        cells.add(cell);
-                    }
-                }
-            }
-        }
-        cells.sort(Comparator.comparingDouble(c -> blockPos(c).distSqr(blockPos(origin))));
-        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
+        return nativeNav.interactionGoals(toPoint(target), cell -> raycastBlock(target, eyeAt(cell), 0.25) != null);
     }
 
     private List<Point> standableNeighborsAround(Point center, int radius) {

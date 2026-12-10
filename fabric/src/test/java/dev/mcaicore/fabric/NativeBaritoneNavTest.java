@@ -792,6 +792,46 @@ final class NativeBaritoneNavTest {
     }
 
     @Test
+    void idleFollowRetriesAreSpacedAndStopWithoutVerifiedProgress() {
+        var env = new FakeBaritoneEnv();
+        var settings = new FakeSettings();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(settings), () -> true);
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, new FakeWorldAccess(), () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+        var target = new baritone.api.pathing.goals.GoalBlock(new BlockPos(2, 64, 0));
+        assertTrue(nav.startFollowLeg("FOLLOW", target, cell -> false, 1, 10));
+
+        env.pathing = env.customGoalActive = false;
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+        assertFalse(env.customGoalActive);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(6));
+        assertTrue(env.customGoalActive);
+        assertSame(target, env.goal);
+
+        env.pathing = env.customGoalActive = false;
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(11));
+        assertEquals("FOLLOW_TARGET_UNREACHABLE", nav.lastFailure());
+        assertFalse(nav.isActive());
+        assertTrue(settings.allowBreak);
+    }
+
+    @Test
+    void interactionGoalsExcludeUnsafeCellsBeforeLimitingCandidates() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var nav = new NativeBaritoneNavigator(port, world, () -> null, () -> { }, NOPLogger.NOP_LOGGER);
+        Point target = new Point(2, 64, 0);
+        Point reachable = new Point(4, 64, 0);
+        world.protectedBlocks.add(new BlockPos(0, 64, 0));
+        world.unloadedBlocks.add(new BlockPos(1, 64, 0));
+        world.nonStandable.add(target);
+        world.travelRadius = 4;
+        assertEquals(List.of(reachable), nav.interactionGoals(target, cell -> cell.y() == 64 && cell.z() == 0
+                && cell.x() >= 0 && cell.x() != 3));
+    }
+
+    @Test
     void arrivalDoesNotCompleteWhenStandingOnGoalCellWithoutLiveLineOfSight() {
         var settings = new FakeSettings();
         var scope = new BaritoneSettingsScope(settings);
