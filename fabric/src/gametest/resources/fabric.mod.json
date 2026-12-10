@@ -8,6 +8,8 @@
     "fabric-client-gametest": [
       "dev.mcaicore.fabric.AutonomyCapabilitiesGameTest",
       "dev.mcaicore.fabric.NaturalDiamondPickaxeGameTest",
+      "dev.mcaicore.fabric.UniversalGoalRecoveryGameTest",
+      "dev.mcaicore.fabric.BuriedResourceReturnGameTest",
       "dev.mcaicore.fabric.DiamondPickaxeFurnaceGameTest",
       "dev.mcaicore.fabric.AiCoreGuiGameTest",
       "dev.mcaicore.fabric.HumanControlGameTest",

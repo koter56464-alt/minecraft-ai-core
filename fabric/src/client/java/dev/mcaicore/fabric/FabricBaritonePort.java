@@ -99,6 +99,11 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         }
     }
 
+    boolean acquireHostileRetreatSettings() {
+        if (!isClientThread()) throw new IllegalStateException("Hostile retreat must run on the client thread");
+        return scope().acquireForHostileRetreat();
+    }
+
     void applyUserSprintSettings(BaritoneSettingsScope.SprintSettings sprintSettings) {
         if (!isClientThread()) {
             throw new IllegalStateException("Baritone sprint settings mutation must run on the client thread");
@@ -117,10 +122,14 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     @Override public boolean isClientThread() { return clientThreadCheck.getAsBoolean(); }
 
     @Override public boolean acquireNativeSettings() {
+        return acquireNativeSettings(false);
+    }
+
+    @Override public boolean acquireNativeSettings(boolean reversible) {
         if (!isClientThread()) {
             throw new IllegalStateException("Baritone settings mutation must run on the client thread");
         }
-        return scope().acquireForC4Native();
+        return scope().acquireForC4Native(reversible);
     }
 
     @Override public void restoreNativeSettings() {

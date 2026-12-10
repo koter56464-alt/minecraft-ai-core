@@ -1,6 +1,7 @@
 package dev.mcaicore.autonomy;
 
 import dev.mcaicore.C4OakMission;
+import dev.mcaicore.ControlManager.HumanHold;
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.StatusSnapshot;
@@ -19,15 +20,16 @@ import java.util.function.Predicate;
  * {@link CoreEngine} external task lease and {@link dev.mcaicore.ControlManager} lock.
  *
  * <p>Supports recursive dependency planning, step-level progress tracking, bounded replanning
- * when world state changes, and strict fail-closed cancellation on human override, F8, Guard
- * preemption, or lease loss. Pure Java 21 domain logic.
+ * when world state changes, and cancellation on human override, emergency stop or lease loss.
  */
 public final class UniversalGoalMission {
     public static final int MAX_REPLANS = 3;
     public static final int DEFAULT_SEARCH_RADIUS = 24;
     public static final int MAX_SEARCH_RADIUS = 48;
+    private static final int GUARD_CLEAR_TICKS = 20;
+    private static final int MAX_SUSPENDED_TICKS = 2400;
 
-    public enum Phase { IDLE, PLANNING, EXECUTING, SUCCEEDED, FAILED, CANCELLED }
+    public enum Phase { IDLE, PLANNING, EXECUTING, RETURNING_HOME, SUSPENDED, SUCCEEDED, FAILED, CANCELLED }
 
     public enum StepOutcome { RUNNING, STEP_COMPLETED, REPLAN_NEEDED, FAILED }
 
@@ -53,8 +55,15 @@ public final class UniversalGoalMission {
     /** Client-side step actuator implemented by the Fabric adapter. */
     public interface Actuator {
         Map<String, Integer> inventorySnapshot();
+        default Map<String, Integer> planningInventorySnapshot() { return inventorySnapshot(); }
+        default void beginMission() { }
         boolean hasNearbyCraftingTable();
         default Predicate<ItemRecipe.GatherSource> availableSources(int radius) { return source -> true; }
+        default StepTickResult initializeHome(long tick) { return StepTickResult.COMPLETED; }
+        default StepTickResult exploreForSources(int radius, long tick) {
+            return StepTickResult.failed("NO_OBSERVED_SOURCE");
+        }
+        default StepTickResult returnHome(long tick) { return StepTickResult.COMPLETED; }
         void beginStep(PlanStep step, int searchRadius, long tick);
         StepTickResult tickStep(PlanStep step, long tick);
         void pause();
@@ -79,6 +88,11 @@ public final class UniversalGoalMission {
     private int replans;
     private String reason;
     private boolean stepStarted;
+    private boolean homeInitialized;
+    private boolean targetAcquisitionConfirmed;
+    private boolean planningAfterExploration;
+    private long safetyClearSince;
+    private long suspendedAt;
 
     public UniversalGoalMission(CoreEngine engine, Actuator actuator, Consumer<String> feedback) {
         this(engine, actuator, new ResourceDependencyPlanner(), feedback);
@@ -93,8 +107,11 @@ public final class UniversalGoalMission {
     }
 
     public boolean active() {
-        return phase == Phase.PLANNING || phase == Phase.EXECUTING;
+        return phase == Phase.PLANNING || phase == Phase.EXECUTING || phase == Phase.RETURNING_HOME
+                || phase == Phase.SUSPENDED;
     }
+
+    public boolean suspended() { return phase == Phase.SUSPENDED; }
 
     public boolean owns(StatusSnapshot snapshot) {
         return active() && taskId != null && snapshot != null
@@ -136,12 +153,12 @@ public final class UniversalGoalMission {
         if (!Objects.equals(requestedSession, snapshot.sessionId())) { feedback.accept("SESSION_MISMATCH"); return false; }
 
         PlanResult plan = planner.plan(normalized, desiredTotalCount,
-                actuator.inventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(clampedRadius));
-        if (!plan.ok()) {
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(clampedRadius));
+        if (!plan.ok() && !missingObservedSource(plan)) {
             feedback.accept(plan.failureReason());
             return false;
         }
-        if (plan.steps().isEmpty()) {
+        if (plan.ok() && plan.steps().isEmpty()) {
             targetItem = plan.targetItem();
             targetCount = plan.targetCount();
             steps = List.of();
@@ -151,34 +168,92 @@ public final class UniversalGoalMission {
             return true;
         }
 
-        String nextTask = "goal-" + UUID.randomUUID();
-        var result = engine.startPrototypeOakTask(requestedSession, requestedEpoch, nextTask,
-                Math.clamp(desiredTotalCount, 1, 64), clampedRadius);
-        if (!result.accepted()) {
-            feedback.accept("ENGINE_" + result.rejection());
-            return false;
-        }
-
         session = requestedSession;
-        taskId = nextTask;
-        epoch = engine.statusSnapshot().controlEpoch();
-        renewAt = snapshot.activeWorldTick() + C4OakMission.RENEW_INTERVAL;
         targetItem = plan.targetItem();
         targetCount = plan.targetCount();
         searchRadius = clampedRadius;
+        if (!acquireLease(snapshot)) return false;
+        actuator.beginMission();
         steps = plan.steps();
         stepIndex = 0;
         replans = 0;
         stepStarted = false;
         reason = null;
-        phase = Phase.EXECUTING;
+        homeInitialized = false;
+        targetAcquisitionConfirmed = false;
+        planningAfterExploration = false;
+        phase = plan.ok() ? Phase.EXECUTING : Phase.PLANNING;
         return true;
+    }
+
+    private boolean acquireLease(StatusSnapshot snapshot) {
+        String nextTask = "goal-" + UUID.randomUUID();
+        var result = engine.startPrototypeOakTask(session, snapshot.controlEpoch(), nextTask,
+                Math.clamp(targetCount, 1, 64), searchRadius);
+        if (!result.accepted()) {
+            feedback.accept("ENGINE_" + result.rejection());
+            return false;
+        }
+        taskId = nextTask;
+        epoch = engine.statusSnapshot().controlEpoch();
+        renewAt = snapshot.activeWorldTick() + C4OakMission.RENEW_INTERVAL;
+        return true;
+    }
+
+    private boolean missingObservedSource(PlanResult plan) {
+        return !plan.ok() && planner.plan(plan.targetItem(), plan.targetCount(),
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), source -> true).ok();
+    }
+
+    /** A Guard transition has already revoked the lease and synchronously stopped its actuators. */
+    public void suspendForGuard(String revokedTask, String why) {
+        if (!active() || suspended() || taskId == null || !taskId.equals(revokedTask)) return;
+        taskId = null;
+        steps = List.of();
+        stepIndex = 0;
+        stepStarted = false;
+        safetyClearSince = -1;
+        suspendedAt = engine.statusSnapshot().activeWorldTick();
+        reason = why;
+        phase = Phase.SUSPENDED;
+    }
+
+    private void recover(StatusSnapshot snapshot) {
+        if (!Objects.equals(session, snapshot.sessionId()) || !snapshot.inWorld()
+                || snapshot.hold() != HumanHold.NONE
+                || snapshot.manualMovementActive()) {
+            cancel("CONTROL_REVOKED_WHILE_SUSPENDED");
+            return;
+        }
+        if (snapshot.owner() == ControlOwner.AGENT || snapshot.activeTaskId() != null) {
+            cancel("REPLACED_WHILE_SUSPENDED");
+            return;
+        }
+        if (snapshot.activeWorldTick() - suspendedAt > MAX_SUSPENDED_TICKS) {
+            cancel("ENVIRONMENTAL_RECOVERY_TIMEOUT");
+            return;
+        }
+        if (snapshot.owner() != ControlOwner.NONE || snapshot.paused() || !snapshot.inputReady()
+                || snapshot.threatPresent()) {
+            safetyClearSince = -1;
+            return;
+        }
+        long now = snapshot.activeWorldTick();
+        if (safetyClearSince < 0) safetyClearSince = now;
+        if (now - safetyClearSince < GUARD_CLEAR_TICKS) return;
+        if (!acquireLease(snapshot)) {
+            cancel("RECOVERY_LEASE_REJECTED");
+            return;
+        }
+        phase = Phase.PLANNING;
+        planningAfterExploration = false;
+        reason = "SAFETY_RESTORED";
     }
 
     public void cancel(String why) {
         if (!active()) return;
         try {
-            actuator.stop();
+            if (!suspended()) actuator.stop();
         } finally {
             phase = Phase.CANCELLED;
             reason = why;
@@ -189,6 +264,10 @@ public final class UniversalGoalMission {
     public void tick() {
         if (!active()) return;
         var snapshot = engine.statusSnapshot();
+        if (suspended()) {
+            recover(snapshot);
+            return;
+        }
         if (!owns(snapshot) || snapshot.owner() != ControlOwner.AGENT) {
             cancel("CONTROL_REVOKED");
             return;
@@ -219,9 +298,58 @@ public final class UniversalGoalMission {
             renewAt = now + C4OakMission.RENEW_INTERVAL;
         }
 
+        if (!homeInitialized) {
+            StepTickResult home = actuator.initializeHome(now);
+            if (home.outcome() == StepOutcome.STEP_COMPLETED) homeInitialized = true;
+            else if (home.outcome() != StepOutcome.RUNNING) {
+                finish(Phase.FAILED, home.detail(), TaskOutcome.PATH_FAILED);
+            }
+            if (!homeInitialized) return;
+        }
+
+        if (phase == Phase.RETURNING_HOME) {
+            StepTickResult arrival = actuator.returnHome(now);
+            if (arrival.outcome() == StepOutcome.STEP_COMPLETED) {
+                if (!targetAcquisitionConfirmed) {
+                    finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
+                } else if (actuator.inventorySnapshot().getOrDefault(targetItem, 0) >= targetCount) {
+                    finish(Phase.SUCCEEDED, "GOAL_REACHED_AT_HOME", TaskOutcome.COMPLETED_CONFIRMED);
+                } else {
+                    finish(Phase.FAILED, "GOAL_ITEM_LOST_BEFORE_HOME", TaskOutcome.PATH_FAILED);
+                }
+            } else if (arrival.outcome() != StepOutcome.RUNNING) {
+                finish(Phase.FAILED, arrival.detail(), TaskOutcome.PATH_FAILED);
+            }
+            return;
+        }
+
+        if (phase == Phase.PLANNING) {
+            if (!planningAfterExploration) {
+                PlanResult plan = planner.plan(targetItem, targetCount, actuator.planningInventorySnapshot(),
+                        actuator.hasNearbyCraftingTable(), actuator.availableSources(searchRadius));
+                if (plan.ok()) {
+                    actuator.stop();
+                    steps = plan.steps();
+                    phase = steps.isEmpty() ? Phase.RETURNING_HOME : Phase.EXECUTING;
+                    return;
+                }
+                if (!missingObservedSource(plan)) {
+                    finish(Phase.FAILED, plan.failureReason(), TaskOutcome.PATH_FAILED);
+                    return;
+                }
+                planningAfterExploration = true;
+            }
+            StepTickResult exploration = actuator.exploreForSources(searchRadius, now);
+            if (exploration.outcome() == StepOutcome.STEP_COMPLETED) planningAfterExploration = false;
+            else if (exploration.outcome() != StepOutcome.RUNNING) {
+                finish(Phase.FAILED, exploration.detail(), TaskOutcome.PATH_FAILED);
+            }
+            return;
+        }
+
         if (stepIndex >= steps.size()) {
             // Re-evaluate remaining deficit cleanly once all steps completed.
-            if (!replan("POST_PLAN_DEFICIT", now)) {
+            if (!replan("POST_PLAN_DEFICIT")) {
                 finish(Phase.FAILED, "GOAL_INCOMPLETE_AFTER_PLAN", TaskOutcome.PATH_FAILED);
             }
             return;
@@ -242,12 +370,14 @@ public final class UniversalGoalMission {
                 stepStarted = false;
                 int afterHave = actuator.inventorySnapshot().getOrDefault(targetItem, 0);
                 if (targetItem.equals(current.outputItem()) && afterHave >= targetCount) {
-                    finish(Phase.SUCCEEDED, "GOAL_REACHED", TaskOutcome.COMPLETED_CONFIRMED);
+                    targetAcquisitionConfirmed = true;
+                    phase = Phase.RETURNING_HOME;
+                    reason = "GOAL_ACQUIRED_RETURNING_HOME";
                 }
             }
             case REPLAN_NEEDED -> {
                 actuator.stop();
-                if (!replan(res.detail() != null ? res.detail() : "STEP_REPLAN", now)) {
+                if (!replan(res.detail() != null ? res.detail() : "STEP_REPLAN")) {
                     finish(Phase.FAILED, res.detail() != null ? res.detail() : "REPLAN_EXHAUSTED",
                             TaskOutcome.PATH_FAILED);
                 }
@@ -257,11 +387,11 @@ public final class UniversalGoalMission {
         }
     }
 
-    private boolean replan(String why, long now) {
+    private boolean replan(String why) {
         if (replans >= MAX_REPLANS) return false;
         replans++;
         PlanResult next = planner.plan(targetItem, targetCount,
-                actuator.inventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(searchRadius));
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(searchRadius));
         if (!next.ok()) {
             reason = next.failureReason();
             return false;
@@ -269,6 +399,7 @@ public final class UniversalGoalMission {
         steps = next.steps();
         stepIndex = 0;
         stepStarted = false;
+        if (steps.isEmpty()) phase = Phase.RETURNING_HOME;
         reason = "REPLAN:" + why;
         return true;
     }

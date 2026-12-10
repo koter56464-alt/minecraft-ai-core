@@ -49,12 +49,14 @@ final class NativeBaritoneNavigator {
         boolean isStandable(Point pos);
         boolean isWithinTravelBounds(BlockPos pos);
         boolean isProtected(BlockPos pos);
+        default boolean requiresReversibleTravel() { return false; }
     }
 
     /** Minimal Baritone leg operations backed by {@link FabricBaritonePort}. */
     interface Port {
         boolean isClientThread();
         boolean acquireNativeSettings();
+        default boolean acquireNativeSettings(boolean reversible) { return acquireNativeSettings(); }
         void restoreNativeSettings();
         void startNativeGoal(Goal goal);
         void cancelNativeGoal(boolean hard, String reason);
@@ -199,7 +201,7 @@ final class NativeBaritoneNavigator {
 
         // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
         beforeBaritoneEntry.run();
-        if (!port.acquireNativeSettings()) {
+        if (!port.acquireNativeSettings(world.requiresReversibleTravel())) {
             lastFailure = "SETTINGS_OWNED_BY_GUARD";
             return false;
         }

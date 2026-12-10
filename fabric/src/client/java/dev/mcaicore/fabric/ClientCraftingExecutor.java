@@ -3,6 +3,7 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.autonomy.ItemRecipe;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
 import java.util.Objects;
+import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
@@ -339,23 +340,29 @@ final class ClientCraftingExecutor {
      * Returns selected hotbar slot (0..8) or -1 if absent.
      */
     int selectOrSwapToHotbar(String itemId, int preferredHotbarSlot) {
+        return selectOrSwapToHotbar(stack -> !stack.isEmpty() && itemId.equals(itemIdOf(stack)), preferredHotbarSlot);
+    }
+
+    int selectOrSwapToHotbar(Predicate<ItemStack> matches, int preferredHotbarSlot) {
         if (client.player == null || client.gameMode == null) return -1;
         var inv = client.player.getInventory();
         for (int s = 0; s < 9; s++) {
-            if (itemId.equals(itemIdOf(inv.getItem(s)))) {
+            if (matches.test(inv.getItem(s))) {
                 inv.setSelectedSlot(s);
                 return s;
             }
         }
-        int invMenuSlot = findItemSlot(client.player.inventoryMenu,
-                InventoryMenu.INV_SLOT_START, InventoryMenu.INV_SLOT_END, itemId);
-        if (invMenuSlot < 0) return -1;
-        int targetHotbar = chooseNonEssentialHotbarSlot(preferredHotbarSlot);
-        client.gameMode.handleContainerInput(
-                client.player.inventoryMenu.containerId, invMenuSlot, targetHotbar,
-                ContainerInput.SWAP, client.player);
-        inv.setSelectedSlot(targetHotbar);
-        return targetHotbar;
+        if (client.player.containerMenu != client.player.inventoryMenu) return -1;
+        for (int slot = InventoryMenu.INV_SLOT_START; slot < InventoryMenu.INV_SLOT_END; slot++) {
+            if (!matches.test(client.player.inventoryMenu.getSlot(slot).getItem())) continue;
+            int targetHotbar = chooseNonEssentialHotbarSlot(preferredHotbarSlot);
+            client.gameMode.handleContainerInput(
+                    client.player.inventoryMenu.containerId, slot, targetHotbar,
+                    ContainerInput.SWAP, client.player);
+            inv.setSelectedSlot(targetHotbar);
+            return targetHotbar;
+        }
+        return -1;
     }
 
     void placeWorkstation(Block block, BlockHitResult hit) {

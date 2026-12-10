@@ -331,7 +331,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         if (gameplay && world.matchesManualBinding(mapping -> mapping.matches(key))) {
             manualPress = true;
-            logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
+            handleHumanMovement();
         }
         return false;
     }
@@ -395,6 +395,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             universalGoalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             navigation.preemptNativeForGuard();
         }, navigation::releaseGuardSettingsOwnership);
+        world.onHostileRetreatScope(navigation::acquireHostileRetreatSettings);
         oakMission = new dev.mcaicore.C4OakMission(engine, c4Game, rejection -> {
             c4Commands.noteStartRejection(rejection);
             LOG.warn("MCAICORE C4 start_admission result=REJECTED clientTick={} {}", clientTicks, rejection);
@@ -561,7 +562,20 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         } catch (RuntimeException ex) {
             prefix = "#";
         }
-        logTransition(cm.onHumanBaritoneCommand(message, prefix));
+        if (universalGoal != null && universalGoal.suspended()
+                && ControlManager.baritoneCancelVerb(message, prefix) != null) {
+            logTransition(cm.humanCancel("HUMAN_BARITONE_CANCEL"));
+            universalGoal.cancel("HUMAN_BARITONE_CANCEL");
+        } else {
+            logTransition(cm.onHumanBaritoneCommand(message, prefix));
+        }
+    }
+
+    private void handleHumanMovement() {
+        if (universalGoal != null && universalGoal.suspended()) {
+            universalGoal.cancel("HUMAN_MANUAL_INPUT");
+        }
+        logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
     }
 
     private void logTransition(ControlManager.Transition t) {
@@ -570,7 +584,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             case HUMAN_OVERRIDE, HUMAN_CANCEL, HUMAN_STOP, GUARD_REVOKE, GUARD_ACQUIRE -> {
                 commands.invalidatePending(t.epochAfter(), t.kind().name());
                 c4Commands.invalidate(oakMission, t.kind().name());
-                if (universalGoal != null) universalGoal.cancel(t.kind().name());
+                if (universalGoal != null) {
+                    if (t.kind() == ControlManager.TransitionKind.GUARD_REVOKE) {
+                        var snap = engine.statusSnapshot();
+                        universalGoal.suspendForGuard(snap.lastTaskId(), t.reason());
+                    } else if (t.kind() != ControlManager.TransitionKind.GUARD_ACQUIRE) {
+                        universalGoal.cancel(t.kind().name());
+                    }
+                }
                 pendingGoal = null;
                 if (devNavHarness != null) devNavHarness.onControlRevoked(t.kind().name());
                 c4Commands.observeSequence();
@@ -583,6 +604,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
 
     private void stopFromClient(String reason) {
         control.runLocked(() -> {
+            if (universalGoal != null && universalGoal.suspended()) universalGoal.cancel(reason);
             var transition = control.humanStop(reason);
             // An independent Baritone route may have started after the latch.
             if (transition.kind() == ControlManager.TransitionKind.NOOP && world.isBaritoneDriving()) {
@@ -671,8 +693,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (stopPressed) stopFromClient("LOCAL_F8");
         else if (C4Commands.shouldReleaseLocalF9(stopPressed, bridgeStopApplied, clearPressed)) logTransition(control.humanRelease("LOCAL_F9"));
         else if (!bridgeStopApplied) {
-            if (manualMovementDown && control.owner() == ControlManager.Authority.AGENT) {
-                logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
+            if (manualMovementDown && (control.owner() == ControlManager.Authority.AGENT
+                    || (universalGoal != null && universalGoal.suspended()))) {
+                handleHumanMovement();
             }
             if (control.hold() != ControlManager.HumanHold.EMERGENCY_STOP) {
                 if (setHomePressed) {
@@ -685,7 +708,12 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         sendClientChat(client, "MCAICORE HOME rejected: " + reason);
                     }
                 }
-                if (returnPressed) world.requestLocalReturnHome();
+                if (returnPressed) {
+                    if (universalGoal != null && universalGoal.active()) {
+                        cancelActiveMissionLocked("LOCAL_RETURN_HOME");
+                    }
+                    world.requestLocalReturnHome();
+                }
             }
         }
         world.onConnectedTick();
@@ -1100,7 +1128,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         req.itemId(), req.count(), req.radius());
                 if (started) {
                     var st = universalGoal.state();
-                    if (st.phase() == UniversalGoalMission.Phase.EXECUTING) {
+                    if (universalGoal.active()) {
                         onTaskAccepted(client);
                         LOG.info("MCAICORE goal_started target={} count={} steps={} radius={}",
                                 st.targetItem(), st.targetCount(), st.totalSteps(), req.radius());
@@ -1115,7 +1143,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         boolean wasActive = universalGoal.active();
         if (wasActive) {
+            if (!config.autonomyEnabled()) {
+                cancelActiveMissionLocked("AUTONOMY_DISABLED");
+                return;
+            }
+            boolean wasSuspended = universalGoal.suspended();
             universalGoal.tick();
+            if (wasSuspended && universalGoal.owns(engine.statusSnapshot())) {
+                onTaskAccepted(client);
+                LOG.info("MCAICORE goal_resumed target={}", universalGoal.state().targetItem());
+            }
             if (!universalGoal.active()) {
                 var st = universalGoal.state();
                 LOG.info("MCAICORE goal_terminal phase={} target={} count={}/{} reason={}",
@@ -1216,6 +1253,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     UniversalGoalMission universalGoal() { return universalGoal; }
+    BlockPos recordedMissionHome() { return world == null ? null : world.recordedHome(); }
 
     ClientWorldProtection worldProtection() { return worldProtection; }
 

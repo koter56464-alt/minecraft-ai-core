@@ -44,9 +44,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -77,6 +79,7 @@ public final class FabricWorldPort implements GuardPort {
     private int lastFoodAtEatTimeout = -1;
     private boolean loggedNegativeAir;
     private boolean airSearchFailed;
+    private long nextHostileRetreatProbe;
     private final FabricAdapterPolicy.SeekAirEpisode seekAirEpisode =
             new FabricAdapterPolicy.SeekAirEpisode(MAX_SEEK_AIR_ATTEMPTS);
     private LocalPlayer lastSeenPlayer;
@@ -89,6 +92,7 @@ public final class FabricWorldPort implements GuardPort {
     private BlockPos safeAnchor;
     private Runnable onPreemptNativeNav = () -> { };
     private Runnable onGuardReleased = () -> { };
+    private BooleanSupplier acquireHostileRetreatScope = () -> false;
 
     public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
         this(client, baritone, pause, () -> AiCoreConfig.defaults().withBackgroundAutonomy(false).withOpenScreenAutonomy(false));
@@ -112,6 +116,10 @@ public final class FabricWorldPort implements GuardPort {
     void onNativeNavLifecycle(Runnable preemptNativeNav, Runnable guardReleased) {
         this.onPreemptNativeNav = preemptNativeNav != null ? preemptNativeNav : () -> { };
         this.onGuardReleased = guardReleased != null ? guardReleased : () -> { };
+    }
+
+    void onHostileRetreatScope(BooleanSupplier acquire) {
+        acquireHostileRetreatScope = acquire;
     }
 
     /** Called on disconnect and every level transition, even when reusing CoreEngine. */
@@ -143,6 +151,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private void clearLifeReferences() {
+        nextHostileRetreatProbe = 0;
         safetyRestored = false;
         lastSeenPlayer = null;
         eatTimedOut = false;
@@ -225,6 +234,18 @@ public final class FabricWorldPort implements GuardPort {
     public java.util.List<String> recentTrace(int maxCount) { return diagnosticTrace.recent(maxCount); }
     BlockPos recordedHome() { return home; }
     boolean hasVerifiedHome() { return home != null && isSafeAnchor(home, null); }
+    boolean isHomeCandidate(BlockPos pos) {
+        return validateHomeGround(pos, true) == null && isSafeAnchor(pos, null)
+                && !ClientWorldProtection.isPortalBlock(client.level.getBlockState(pos))
+                && !ClientWorldProtection.isPortalBlock(client.level.getBlockState(pos.above()));
+    }
+
+    boolean recordMissionHome(BlockPos pos) {
+        if (home != null || client.player == null || !client.player.onGround()
+                || !client.player.blockPosition().equals(pos) || !isHomeCandidate(pos)) return false;
+        home = pos.immutable();
+        return true;
+    }
     boolean isAtVerifiedHomeNow() { return isAtVerifiedHome(); }
     boolean isReturnHomeRequested() { return returnRequested; }
     GuardPlan currentGuardPlan() { return plan; }
@@ -429,6 +450,9 @@ public final class FabricWorldPort implements GuardPort {
             lastDistanceToTargetSqr = Double.MAX_VALUE;
             releaseFoodUseKey();
         }
+        if ("HOSTILE_THREAT".equals(plan.reason()) && !"HOSTILE_THREAT".equals(next.reason())) {
+            onGuardReleased.run();
+        }
         if (next.mode() == GuardMode.HARD_HANDOFF) {
             releaseFoodUseKey();
         }
@@ -550,6 +574,9 @@ public final class FabricWorldPort implements GuardPort {
             case NONE -> releaseFoodUseKey();
             case HALT_AND_ALERT -> {
                 releaseFoodUseKey();
+                if (plan.mode() == GuardMode.ACTIVE && "HOSTILE_THREAT".equals(plan.reason())) {
+                    respondToHostiles();
+                }
                 if (plan.mode() != GuardMode.ACTIVE) {
                     baritone.getInputOverrideHandler().clearAllKeys();
                 }
@@ -562,6 +589,10 @@ public final class FabricWorldPort implements GuardPort {
             case EAT_FOOD -> attemptEatFromHotbar();
             case RETREAT_TO_SAFE_ANCHOR, ESCAPE_LAVA, RETREAT -> {
                 boolean activeSurvivalGuard = plan.mode() == GuardMode.ACTIVE;
+                if (activeSurvivalGuard && "HOSTILE_THREAT".equals(plan.reason())) {
+                    respondToHostiles();
+                    break;
+                }
                 if (guardRouteIssued || (activeSurvivalGuard && airSearchFailed)) break;
                 BlockPos preferred = verifiedRetreatAnchor(activeSurvivalGuard);
                 if (preferred != null) requestGuardRoute(preferred);
@@ -644,6 +675,68 @@ public final class FabricWorldPort implements GuardPort {
     private BlockPos verifiedRetreatAnchor(boolean requireMovement) {
         return selectRetreatAnchor(client.player.blockPosition(), home, safeAnchor,
                 requireMovement, p -> isSafeAnchor(p, null));
+    }
+
+    private void respondToHostiles() {
+        var player = client.player;
+        if (guardRouteIssued) {
+            if (baritone.getCustomGoalProcess().isActive() || baritone.getPathingBehavior().isPathing()
+                    || client.level.getGameTime() < nextHostileRetreatProbe) return;
+            cancelBaritoneRouteImmediately("hostile_route_failed");
+            guardRouteIssued = retreatRouteActive = false;
+            guardRouteDestination = null;
+        }
+        var enemies = client.level.getEntitiesOfClass(Entity.class, player.getBoundingBox().inflate(9),
+                entity -> entity instanceof Enemy && entity.isAlive() && player.hasLineOfSight(entity));
+        if (enemies.isEmpty()) return;
+        long now = client.level.getGameTime();
+        if (now >= nextHostileRetreatProbe) {
+            nextHostileRetreatProbe = now + 20;
+            BlockPos escape = verifiedRetreatAnchor(true);
+            if (escape == null) escape = findHostileEscape(player.blockPosition(), enemies);
+            if (escape != null && acquireHostileRetreatScope.getAsBoolean()) {
+                requestGuardRoute(escape);
+                retreatRouteActive = true;
+                LOG.info("MCAICORE guard_hostile_retreat at={}", escape.toShortString());
+                return;
+            }
+        }
+        // Adapt AltoClef's flee/defend split. Keep blast threats out of melee and
+        // defend in place only against a lone reachable hostile when boxed in.
+        if (enemies.size() != 1 || !client.isWindowActive() || isGuiOpen()
+                || client.gameMode == null || player.getAttackStrengthScale(0) < 0.95f) return;
+        Entity target = enemies.getFirst();
+        if (target instanceof Creeper || player.distanceToSqr(target) > 2.8 * 2.8
+                || !player.hasLineOfSight(target)) return;
+        var inventory = player.getInventory();
+        for (int slot = 0; slot < 9; slot++) {
+            if (inventory.getItem(slot).is(ItemTags.SWORDS)) {
+                inventory.setSelectedSlot(slot);
+                break;
+            }
+        }
+        client.gameMode.attack(player, target);
+        LOG.info("MCAICORE guard_hostile_defence target={}", BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()));
+    }
+
+    private BlockPos findHostileEscape(BlockPos player, List<Entity> enemies) {
+        var candidates = new ArrayList<BlockPos>();
+        for (int dx = -12; dx <= 12; dx += 3) {
+            for (int dz = -12; dz <= 12; dz += 3) {
+                if (dx * dx + dz * dz < 36 || dx * dx + dz * dz > 144) continue;
+                for (int dy = -2; dy <= 2; dy++) {
+                    BlockPos cell = player.offset(dx, dy, dz);
+                    if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
+                            || !isClearAnchorSpace(cell.above())) continue;
+                    if (enemies.stream().allMatch(e -> e.distanceToSqr(
+                            cell.getX() + 0.5, cell.getY(), cell.getZ() + 0.5) > 9 * 9)) {
+                        candidates.add(cell);
+                    }
+                }
+            }
+        }
+        candidates.sort(Comparator.comparingDouble(player::distSqr));
+        return candidates.stream().limit(32).filter(this::isHomeCandidate).findFirst().orElse(null);
     }
 
     static BlockPos selectRetreatAnchor(BlockPos position, BlockPos home, BlockPos remembered,

@@ -33,7 +33,9 @@ Pure Java 21 domain package (zero Minecraft/Fabric imports, fully deterministic)
 2. **`ResourceDependencyPlanner`**: Inventory-aware recursive planner with surplus/leftover tracking (e.g., 1 log produces 4 planks reused across subsequent steps), cycle detection, bounded recursion depth, and fail-closed diagnostics. Produces an ordered `TaskPlan` of `PlanStep`s (`GATHER_BLOCK`, `CRAFT_2X2`, `ENSURE_CRAFTING_TABLE`, `CRAFT_3X3`).
 3. **`UniversalGoalMission`**: Bounded, event-driven goal state machine operating under the existing `CoreEngine` external task lease and `ControlManager` epoch lock:
    - Re-evaluates inventory between steps and supports bounded replanning if a target block or crafting table disappears or becomes protected.
-   - Yields immediately on `HUMAN` input, `F8`, `SurvivalGuard` preemption, `Cancel Task`, or `Autonomy OFF`, and never auto-resumes after human revocation.
+   - On SurvivalGuard preemption, retains the goal and gives up the lease. Once the Guard releases control and the client observes a safe interval, the mission acquires a fresh lease and replans from live inventory.
+   - Physical takeover, F8, Cancel Task, and Autonomy OFF discard the suspended goal. F9 only releases the human hold.
+   - Verifies or initializes HOME before the first acquisition action. After the target is confirmed, the player returns via Baritone and settles on the verified anchor before the mission succeeds.
 
 ### Pillar 2: Client-Side Village & Structure Protection (`ProtectionPolicy` + `ClientWorldProtection`)
 - **Pure client-side, Paper-compatible** — never calls `ServerWorld` or server structure registries.
@@ -49,11 +51,14 @@ Pure Java 21 domain package (zero Minecraft/Fabric imports, fully deterministic)
 - Paces clicks across ticks, verifies output via client-observed inventory count increase, and returns leftover grid items cleanly on finish/cancel/F8.
 - Places a crafting table on a verified safe, non-protected floor cell via `gameMode.useItemOn(...)` and verifies `Blocks.CRAFTING_TABLE` before opening it.
 - Reuses `NativeBaritoneNavigator` + `BaritoneSettingsScope` for all navigation legs and drop pickups, and `WorldKnowledgeStore` for remembering discovered crafting tables.
+- Adapts AltoClef's search and acquisition pattern. Scan client-loaded chunks, try safe cave approaches, and explore a bounded set of new chunks when local sources are exhausted. For buried ores, each excavation leg checks the footing, fluid, gravity blocks, and structure protections before clearing one step with vanilla mining. The movement leg uses Baritone with a one-block dry fall limit to support the return journey.
+- Confirms a gathered resource using the exact client-observed drop, the vanilla pickup packet for this player, removal of the targeted source block, and the inventory increase. The pickup and block update may arrive in either order.
 
 ### Pillar 4: Smart Food Selection, Hotbar Replenishment & Hostile Threat Assessment
 - **`FoodPolicy`** (pure Java 21 domain): Scores food candidates by safety (rejecting harmful-effect items like Rotten Flesh, Spider Eye, Pufferfish, Raw Chicken unless starving with no clean alternative), special-item conservation (preserving Golden Apples / Enchanted Golden Apples / Chorus Fruit), and hunger-deficit efficiency.
 - **`FabricWorldPort` integration**: Reads Minecraft 26.3 `FoodProperties` and `Consumable` effects; if no safe food is in hotbar `0..8`, safely swaps the best main-inventory (`9..35`) food into a free/non-essential hotbar slot via vanilla `ContainerInput.SWAP`.
 - **`HostileThreatPolicy` + `SurvivalGuard` integration**: Client-observable threat assessment (Creeper ignited/swelling or within danger range; close hostile mob crowding at reduced health) triggers `SurvivalGuard` defensive retreat (`HOSTILE_THREAT`), configurable via `survivalGuard.hostileThreatRetreat` (default `true`) while keeping all existing Stage C2 contracts 100% backward-compatible.
+- Hostile retreat prefers a verified anchor and probes nearby escape cells when the existing anchors are unsafe. It uses scoped Baritone settings. If no escape is available, the Guard can defend against a single nearby non-creeper hostile while the focused gameplay view is active.
 
 ### Pillar 5: Persistent World Knowledge Store & GUI/HUD/Command Integration
 - **`WorldKnowledgeStore`**: Per-world atomic persistence (`config/mcaicore-knowledge/<worldKey>.properties`) storing known Crafting Tables, Furnaces, Storage Containers, and Protected Anchors. Always revalidated against loaded chunks before use; stale entries are evicted automatically.

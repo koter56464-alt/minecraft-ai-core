@@ -1,7 +1,10 @@
 package dev.mcaicore.fabric;
 
 import baritone.api.Settings;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import net.minecraft.world.level.block.Block;
 
 /**
  * Client-thread-only scoped Baritone settings manager.
@@ -26,6 +29,8 @@ final class BaritoneSettingsScope {
     interface SettingsAccess {
         boolean allowBreak();
         void allowBreak(boolean v);
+        default List<Block> allowBreakAnyway() { return List.of(); }
+        default void allowBreakAnyway(List<Block> v) { }
         boolean allowPlace();
         void allowPlace(boolean v);
         boolean allowPlaceInFluidsSource();
@@ -102,6 +107,8 @@ final class BaritoneSettingsScope {
 
         @Override public boolean allowBreak() { return s.allowBreak.value; }
         @Override public void allowBreak(boolean v) { s.allowBreak.value = v; }
+        @Override public List<Block> allowBreakAnyway() { return s.allowBreakAnyway.value; }
+        @Override public void allowBreakAnyway(List<Block> v) { s.allowBreakAnyway.value = new ArrayList<>(v); }
         @Override public boolean allowPlace() { return s.allowPlace.value; }
         @Override public void allowPlace(boolean v) { s.allowPlace.value = v; }
         @Override public boolean allowPlaceInFluidsSource() { return s.allowPlaceInFluidsSource.value; }
@@ -169,7 +176,7 @@ final class BaritoneSettingsScope {
     }
 
     private record Snapshot(
-            boolean allowBreak, boolean allowPlace, boolean allowPlaceInFluidsSource,
+            boolean allowBreak, List<Block> allowBreakAnyway, boolean allowPlace, boolean allowPlaceInFluidsSource,
             boolean allowPlaceInFluidsFlow, boolean backfill, boolean autoTool,
             boolean allowInventory, boolean rightClickContainerOnArrival, boolean enterPortal,
             boolean disconnectOnArrival, boolean chatControl, boolean chatControlAnyway,
@@ -183,7 +190,7 @@ final class BaritoneSettingsScope {
 
         static Snapshot capture(SettingsAccess s) {
             return new Snapshot(
-                    s.allowBreak(), s.allowPlace(), s.allowPlaceInFluidsSource(),
+                    s.allowBreak(), List.copyOf(s.allowBreakAnyway()), s.allowPlace(), s.allowPlaceInFluidsSource(),
                     s.allowPlaceInFluidsFlow(), s.backfill(), s.autoTool(),
                     s.allowInventory(), s.rightClickContainerOnArrival(), s.enterPortal(),
                     s.disconnectOnArrival(), s.chatControl(), s.chatControlAnyway(),
@@ -198,6 +205,7 @@ final class BaritoneSettingsScope {
 
         void applyTo(SettingsAccess s) {
             s.allowBreak(allowBreak);
+            s.allowBreakAnyway(allowBreakAnyway);
             s.allowPlace(allowPlace);
             s.allowPlaceInFluidsSource(allowPlaceInFluidsSource);
             s.allowPlaceInFluidsFlow(allowPlaceInFluidsFlow);
@@ -237,6 +245,7 @@ final class BaritoneSettingsScope {
     private Snapshot snapshot;
     private Owner owner = Owner.NONE;
     private SprintSettings pendingGuardSprint;
+    private int fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
 
     BaritoneSettingsScope(SettingsAccess settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -264,7 +273,7 @@ final class BaritoneSettingsScope {
         }
         if (owner == Owner.C4_NATIVE && snapshot != null) {
             snapshot = new Snapshot(
-                    snapshot.allowBreak(), snapshot.allowPlace(), snapshot.allowPlaceInFluidsSource(),
+                    snapshot.allowBreak(), snapshot.allowBreakAnyway(), snapshot.allowPlace(), snapshot.allowPlaceInFluidsSource(),
                     snapshot.allowPlaceInFluidsFlow(), snapshot.backfill(), snapshot.autoTool(),
                     snapshot.allowInventory(), snapshot.rightClickContainerOnArrival(), snapshot.enterPortal(),
                     snapshot.disconnectOnArrival(), snapshot.chatControl(), snapshot.chatControlAnyway(),
@@ -293,11 +302,16 @@ final class BaritoneSettingsScope {
      * Fails closed if Guard currently owns the settings scope.
      */
     boolean acquireForC4Native() {
+        return acquireForC4Native(false);
+    }
+
+    boolean acquireForC4Native(boolean reversible) {
         if (owner == Owner.GUARD) return false;
         if (snapshot == null) {
             snapshot = Snapshot.capture(settings);
         }
         owner = Owner.C4_NATIVE;
+        fallLimit = reversible ? 1 : MAX_FALL_HEIGHT_NO_WATER_LIMIT;
         try {
             applySafeNavigationProfile(snapshot);
             if (!verifySafeNavigationProfile(snapshot)) {
@@ -329,12 +343,28 @@ final class BaritoneSettingsScope {
 
     void releaseGuard() {
         if (owner == Owner.GUARD) {
-            owner = Owner.NONE;
             SprintSettings deferred = pendingGuardSprint;
             pendingGuardSprint = null;
+            restoreAll();
             if (deferred != null) {
                 applySprintToSettings(deferred);
             }
+        }
+    }
+
+    boolean acquireForHostileRetreat() {
+        if (owner == Owner.C4_NATIVE) return false;
+        if (snapshot == null) snapshot = Snapshot.capture(settings);
+        owner = Owner.GUARD;
+        fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
+        try {
+            applySafeNavigationProfile(snapshot);
+            if (verifySafeNavigationProfile(snapshot)) return true;
+            releaseGuard();
+            return false;
+        } catch (RuntimeException ex) {
+            releaseGuard();
+            throw ex;
         }
     }
 
@@ -360,6 +390,7 @@ final class BaritoneSettingsScope {
         // container interaction, portal traversal, auto-disconnect, conflicting chat control,
         // and unapproved risky movements while preserving existing hazard limits.
         settings.allowBreak(false);
+        settings.allowBreakAnyway(List.of());
         settings.allowPlace(false);
         settings.allowPlaceInFluidsSource(false);
         settings.allowPlaceInFluidsFlow(false);
@@ -392,12 +423,12 @@ final class BaritoneSettingsScope {
         settings.replantCrops(false);
         settings.replantNetherWart(false);
         settings.mineScanDroppedItems(false);
-        settings.maxFallHeightNoWater(Math.min(base.maxFallHeightNoWater(), MAX_FALL_HEIGHT_NO_WATER_LIMIT));
+        settings.maxFallHeightNoWater(Math.min(base.maxFallHeightNoWater(), fallLimit));
         settings.maxFallHeightBucket(Math.min(base.maxFallHeightBucket(), MAX_FALL_HEIGHT_BUCKET_LIMIT));
     }
 
     private boolean verifySafeNavigationProfile(Snapshot base) {
-        return !settings.allowBreak()
+        return !settings.allowBreak() && settings.allowBreakAnyway().isEmpty()
                 && !settings.allowPlace()
                 && !settings.allowPlaceInFluidsSource()
                 && !settings.allowPlaceInFluidsFlow()
@@ -428,7 +459,7 @@ final class BaritoneSettingsScope {
                 && !settings.replantCrops()
                 && !settings.replantNetherWart()
                 && !settings.mineScanDroppedItems()
-                && settings.maxFallHeightNoWater() == Math.min(base.maxFallHeightNoWater(), MAX_FALL_HEIGHT_NO_WATER_LIMIT)
+                && settings.maxFallHeightNoWater() == Math.min(base.maxFallHeightNoWater(), fallLimit)
                 && settings.maxFallHeightBucket() == Math.min(base.maxFallHeightBucket(), MAX_FALL_HEIGHT_BUCKET_LIMIT);
     }
 }
