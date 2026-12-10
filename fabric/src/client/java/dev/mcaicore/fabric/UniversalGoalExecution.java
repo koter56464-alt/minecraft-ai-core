@@ -61,6 +61,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int MAX_HOME_DISTANCE = 96;
     private static final int MAX_EXCAVATION_LEGS = 120;
     private static final int MAX_FAILED_APPROACHES = 6;
+    private static final int MAX_FAILED_CAVE_APPROACHES = 2;
     private static final ItemRecipe.GatherSource EXCAVATION_TOOL = new ItemRecipe.GatherSource(
             "minecraft:cobblestone", List.of("minecraft:stone"), ItemRecipe.ToolTier.WOOD, "PICKAXE", false);
 
@@ -99,6 +100,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final Set<BlockPos> veinHints = new HashSet<>();
     private final Set<BlockPos> excavationVisited = new HashSet<>();
     private final ArrayDeque<BlockPos> excavationTrail = new ArrayDeque<>();
+    private final Set<BlockPos> triedExcavationStarts = new HashSet<>();
     private BlockOptionalMetaLookup oreFilter;
     private List<BlockPos> oreApproaches = List.of();
     private int approachSettleRetries;
@@ -446,6 +448,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.veinHints.clear();
         this.excavationVisited.clear();
         this.excavationTrail.clear();
+        this.triedExcavationStarts.clear();
         this.excavationLegs = 0;
         this.oreApproaches = List.of();
         this.exploredChunks.clear();
@@ -632,7 +635,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (step.gatherSource().isTreeLog() || isOre(step.gatherSource())) {
                 if (!scanOreChunks(step.gatherSource(), tick)) return StepTickResult.RUNNING;
                 boolean ore = isOre(step.gatherSource());
-                if ((!ore || failedOreApproaches < MAX_FAILED_APPROACHES)
+                if ((!ore || failedOreApproaches < MAX_FAILED_CAVE_APPROACHES)
                         && selectOrApproachOre(step.gatherSource(), tick)) {
                     if (targetBlock == null) return StepTickResult.RUNNING;
                 } else {
@@ -707,13 +710,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
      * Terrain breaks never enter the resource pickup ledger.
      */
     private boolean startExcavation(ItemRecipe.GatherSource source, long tick) {
-        if (excavationLegs >= MAX_EXCAVATION_LEGS || !client.player.onGround()
-                || client.player.isInWater() || tokenSupplier.get() == null) return false;
+        if (excavationLegs >= MAX_EXCAVATION_LEGS || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
         veinHints.removeIf(pos -> !isLoaded(pos) || !matchesGatherBlock(pos, source)
                 || (home != null && horizontalDistanceSq(pos, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE));
-        if (veinHints.isEmpty()) return false;
+        if (veinHints.isEmpty()) {
+            log.info("MCAICORE autonomy_excavation_no_loaded_vein resource={} player={}",
+                    source.itemId(), player.toShortString());
+            return false;
+        }
+        if (!client.player.onGround() || client.player.isInWater() || !standable(toPoint(player))) {
+            return approachDryExcavationStart(player, tick);
+        }
         var hints = veinHints.stream().sorted(Comparator.comparingDouble(player::distSqr)).limit(12).toList();
         BlockPos candidate = null;
         List<BlockPos> clearance = List.of();
@@ -766,6 +775,30 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     source.itemId(), excavationLegs, player.toShortString(), candidate.toShortString(),
                     hints.getFirst().toShortString());
         }
+        return true;
+    }
+
+    private boolean approachDryExcavationStart(BlockPos player, long tick) {
+        var goals = new ArrayList<Point>();
+        for (int dy = -3; dy <= 4; dy++) {
+            for (int dx = -5; dx <= 5; dx++) {
+                for (int dz = -5; dz <= 5; dz++) {
+                    if (dx * dx + dz * dz > 25) continue;
+                    BlockPos cell = player.offset(dx, dy, dz);
+                    if (cell.equals(player) || triedExcavationStarts.contains(cell)
+                            || !standable(toPoint(cell)) || world.validateHomeGround(cell, true) != null) continue;
+                    goals.add(toPoint(cell));
+                }
+            }
+        }
+        var nearest = goals.stream().sorted(Comparator.comparingDouble(p -> blockPos(p).distSqr(player)))
+                .limit(6).toList();
+        if (nearest.isEmpty() || triedExcavationStarts.size() >= 18) return false;
+        nearest.forEach(point -> triedExcavationStarts.add(blockPos(point)));
+        if (!nativeNav.startLeg("GOAL_FIND_DRY_EXCAVATION_SITE", nearest, nearest::contains,
+                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) return false;
+        excavationLanding = blockPos(nearest.getFirst());
+        excavationDeparture = null;
         return true;
     }
 
