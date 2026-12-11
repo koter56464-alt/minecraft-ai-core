@@ -15,6 +15,12 @@ import dev.mcaicore.SafetyReading;
 import dev.mcaicore.SurvivalGuard;
 import dev.mcaicore.autonomy.FoodPolicy;
 import dev.mcaicore.autonomy.HostileThreatPolicy;
+import dev.mcaicore.autonomy.HostileThreatPolicy.HostileObservation;
+import dev.mcaicore.autonomy.HostileThreatPolicy.Snapshot;
+import dev.mcaicore.autonomy.LocalEscape;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -81,6 +87,12 @@ public final class FabricWorldPort implements GuardPort {
     private boolean loggedNegativeAir;
     private boolean airSearchFailed;
     private long nextHostileRetreatProbe;
+    private Snapshot threats = new Snapshot(Long.MIN_VALUE, List.of());
+    private LocalEscape.Lane emergencyLane;
+    private long nextLaneProbe;
+    private long routeStarted;
+    private boolean emergencyForward;
+    private boolean blastRoute;
     private final FabricAdapterPolicy.SeekAirEpisode seekAirEpisode =
             new FabricAdapterPolicy.SeekAirEpisode(MAX_SEEK_AIR_ATTEMPTS);
     private LocalPlayer lastSeenPlayer;
@@ -153,6 +165,7 @@ public final class FabricWorldPort implements GuardPort {
 
     private void clearLifeReferences() {
         nextHostileRetreatProbe = 0;
+        threats = new Snapshot(Long.MIN_VALUE, List.of());
         safetyRestored = false;
         lastSeenPlayer = null;
         eatTimedOut = false;
@@ -371,26 +384,35 @@ public final class FabricWorldPort implements GuardPort {
                 || (client.gameMode != null && client.gameMode.isDestroying());
         boolean criticalTool = mining && tool.isDamageableItem()
                 && tool.getMaxDamage() - tool.getDamageValue() <= 2;
-        boolean imminentHostile = assessHostileThreats(player).imminentThreat();
+        threats = observeHostiles(player);
+        var verdict = threats.assess(player.getHealth());
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
-                player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool, imminentHostile);
+                player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
+                verdict.imminentThreat(), threats.escapeBudget() != Integer.MAX_VALUE);
     }
 
-    HostileThreatPolicy.ThreatVerdict assessHostileThreats(LocalPlayer player) {
-        if (client.level == null || player == null) return HostileThreatPolicy.ThreatVerdict.SAFE;
-        AABB area = player.getBoundingBox().inflate(7.0, 4.0, 7.0);
-        List<HostileThreatPolicy.HostileObservation> observations = new ArrayList<>();
-        for (Entity entity : client.level.getEntitiesOfClass(Entity.class, area,
-                e -> e instanceof Enemy && e.isAlive() && e != player)) {
-            double distSq = entity.distanceToSqr(player);
-            boolean isCreeper = entity instanceof Creeper;
-            boolean ignited = isCreeper && (((Creeper) entity).isIgnited() || ((Creeper) entity).getSwellDir() > 0);
-            boolean los = player.hasLineOfSight(entity);
-            observations.add(new HostileThreatPolicy.HostileObservation(
-                    BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(),
-                    distSq, isCreeper, ignited, los));
+    private Snapshot observeHostiles(LocalPlayer player) {
+        long now = client.level.getGameTime();
+        Map<Integer, HostileObservation> previous = new HashMap<>();
+        if (threats.tick() == now - 1) {
+            for (var mob : threats.observations()) if (mob.creeper()) previous.put(mob.entityId(), mob);
         }
-        return HostileThreatPolicy.evaluate(player.getHealth(), observations);
+        List<HostileObservation> observed = new ArrayList<>();
+        List<Entity> entities = new ArrayList<>();
+        client.level.getEntities(net.minecraft.world.level.entity.EntityTypeTest.forClass(Entity.class),
+                player.getBoundingBox().inflate(14), e -> e instanceof Enemy && e.isAlive(),
+                entities, Snapshot.CAPACITY + 1);
+        for (Entity entity : entities) {
+            Creeper creeper = entity instanceof Creeper c ? c : null;
+            boolean lit = creeper != null && (creeper.isIgnited() || creeper.getSwellDir() > 0);
+            int budget = lit ? HostileThreatPolicy.fuseBudget(previous.get(entity.getId()), creeper.getSwelling(1)) : 0;
+            double distance = entity.distanceToSqr(player);
+            observed.add(new HostileObservation(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(),
+                    distance, creeper != null, lit, distance <= 81 && player.hasLineOfSight(entity),
+                    entity.getId(), entity.getX(), entity.getY(), entity.getZ(),
+                    creeper != null && creeper.isPowered(), budget));
+        }
+        return new Snapshot(now, observed);
     }
 
     @Override public void setSafetyRestored(boolean restored) { safetyRestored = restored; }
@@ -452,6 +474,7 @@ public final class FabricWorldPort implements GuardPort {
             releaseFoodUseKey();
         }
         if ("HOSTILE_THREAT".equals(plan.reason()) && !"HOSTILE_THREAT".equals(next.reason())) {
+            endHostileResponse("plan_changed:" + next.reason());
             onGuardReleased.run();
         }
         if (next.mode() == GuardMode.HARD_HANDOFF) {
@@ -533,6 +556,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private void resetStoppedMovement() {
+        endHostileResponse("control_released");
         guardRouteIssued = false;
         retreatRouteActive = false;
         rescueRouteActive = false;
@@ -550,8 +574,10 @@ public final class FabricWorldPort implements GuardPort {
         if (client.player == null || client.level == null) return;
         if (retreatRouteActive && guardRouteIssued) {
             if (guardRouteDestination == null || !isSafeAnchor(guardRouteDestination, null)) {
+                if ("HOSTILE_THREAT".equals(plan.reason())) traceThreat("route", "destination_invalidated");
                 alertNoSafeRoute("retreat destination no longer safe");
             } else if (reachedGuardRouteDestination()) {
+                if ("HOSTILE_THREAT".equals(plan.reason())) traceThreat("route", "arrived");
                 // Reaching a verified anchor, not an intermediate SAFE sensor,
                 // finishes retreat. This also covers IDLE Guard rescues.
                 cancelBaritoneRoute("retreat_destination_reached");
@@ -675,40 +701,86 @@ public final class FabricWorldPort implements GuardPort {
 
     private BlockPos verifiedRetreatAnchor(boolean requireMovement) {
         return selectRetreatAnchor(client.player.blockPosition(), home, safeAnchor,
-                requireMovement, p -> isSafeAnchor(p, null));
+                requireMovement, p -> isSafeAnchor(p, null)
+                        && (threats.tick() != client.level.getGameTime() || safeFromThreats(p)));
+    }
+
+    void traceThreat(String event, String detail) {
+        diagnosticTrace.guardEvent(threats.tick(), event, detail);
+        LOG.info("MCAICORE guard_{} tick={} {}", event, threats.tick(), detail);
+    }
+
+    private void releaseEmergencyStep() {
+        if (emergencyForward) {
+            var forward = client.options.keyUp;
+            forward.setDown(isWindowActive() && !isGuiOpen() && isGameplayKeyDown(forward));
+            emergencyForward = false;
+        }
+    }
+
+    private void endHostileResponse(String reason) {
+        if ("HOSTILE_THREAT".equals(plan.reason()) || emergencyForward || blastRoute) {
+            traceThreat("recovery", reason + " route=" + guardRouteIssued);
+        }
+        releaseEmergencyStep();
+        emergencyLane = null;
+        nextLaneProbe = nextHostileRetreatProbe = 0;
+        blastRoute = false;
     }
 
     private void respondToHostiles() {
         var player = client.player;
+        long now = client.level.getGameTime();
+        if (threats.tick() != now || threats.observations().isEmpty()) {
+            releaseEmergencyStep();
+            return;
+        }
+        int budget = threats.escapeBudget();
+        boolean urgent = budget != Integer.MAX_VALUE;
         if (guardRouteIssued) {
-            if (baritone.getCustomGoalProcess().isActive() || baritone.getPathingBehavior().isPathing()
-                    || client.level.getGameTime() < nextHostileRetreatProbe) return;
+            boolean busy = baritone.getCustomGoalProcess().isActive() || baritone.getPathingBehavior().isPathing();
+            boolean unsafe = !safeFromThreats(guardRouteDestination);
+            boolean late = urgent && (!blastRoute || budget == 0
+                    || (!baritone.getPathingBehavior().isPathing() && now - routeStarted >= 3));
+            if (!unsafe && !late && (busy || now - routeStarted < 4)) return;
+            traceThreat("route", unsafe ? "threat_changed" : late ? "deadline" : "failed");
             cancelBaritoneRouteImmediately("hostile_route_failed");
-            guardRouteIssued = retreatRouteActive = false;
+            guardRouteIssued = retreatRouteActive = blastRoute = false;
             guardRouteDestination = null;
         }
-        var enemies = client.level.getEntitiesOfClass(Entity.class, player.getBoundingBox().inflate(9),
-                entity -> entity instanceof Enemy && entity.isAlive() && player.hasLineOfSight(entity));
-        if (enemies.isEmpty()) return;
-        long now = client.level.getGameTime();
+        if (threats.crowded()) {
+            releaseEmergencyStep();
+            emergencyLane = null;
+            nextLaneProbe = 0;
+            if (now >= nextHostileRetreatProbe) {
+                nextHostileRetreatProbe = now + 20;
+                traceThreat("reject", "hostile_scan_limit");
+            }
+            return;
+        }
+        if (urgent) {
+            escapeBlast(now, budget);
+            return;
+        }
+        releaseEmergencyStep();
+        emergencyLane = null;
         if (now >= nextHostileRetreatProbe) {
             nextHostileRetreatProbe = now + 20;
-            BlockPos escape = verifiedRetreatAnchor(true);
-            if (escape == null) escape = findHostileEscape(player.blockPosition(), enemies);
-            if (escape != null && acquireHostileRetreatScope.getAsBoolean()) {
-                requestGuardRoute(escape);
-                retreatRouteActive = true;
-                LOG.info("MCAICORE guard_hostile_retreat at={}", escape.toShortString());
-                return;
-            }
+            logObservations();
+            BlockPos escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
+                    p -> acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
+            if (escape == null) escape = findHostileEscape(player.blockPosition());
+            if (escape != null && startHostileRoute(escape, false)) return;
+            traceThreat("reject", "no_verified_route");
         }
-        // Adapt AltoClef's flee/defend split. Keep blast threats out of melee and
-        // defend in place only against a lone reachable hostile when boxed in.
-        if (enemies.size() != 1 || !client.isWindowActive() || isGuiOpen()
+        // Only the original single, visible, non-creeper defence is permitted.
+        if (threats.observations().size() != 1 || !client.isWindowActive() || isGuiOpen()
                 || client.gameMode == null || player.getAttackStrengthScale(0) < 0.95f) return;
-        Entity target = enemies.getFirst();
-        if (target instanceof Creeper || player.distanceToSqr(target) > 2.8 * 2.8
-                || !player.hasLineOfSight(target)) return;
+        var observation = threats.observations().getFirst();
+        if (observation.creeper() || !observation.hasLineOfSight()) return;
+        Entity target = client.level.getEntity(observation.entityId());
+        if (!(target instanceof Enemy) || !target.isAlive() || target instanceof Creeper
+                || player.distanceToSqr(target) > 2.8 * 2.8 || !player.hasLineOfSight(target)) return;
         var inventory = player.getInventory();
         for (int slot = 0; slot < 9; slot++) {
             if (inventory.getItem(slot).is(ItemTags.SWORDS)) {
@@ -720,7 +792,115 @@ public final class FabricWorldPort implements GuardPort {
         LOG.info("MCAICORE guard_hostile_defence target={}", BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()));
     }
 
-    private BlockPos findHostileEscape(BlockPos player, List<Entity> enemies) {
+    private void logObservations() {
+        traceThreat("observed", "count=" + threats.observations().size() + " "
+                + threats.observations().stream().sorted(Comparator.comparing(HostileObservation::urgent).reversed())
+                .limit(4).toList());
+    }
+
+    private boolean safeFromThreats(BlockPos pos) {
+        return pos != null && threats.safeDestination(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+    }
+
+    private boolean acceptableRetreat(BlockPos pos, String source) {
+        if (!safeFromThreats(pos)) {
+            traceThreat("reject", source + " exposed " + pos.toShortString());
+            return false;
+        }
+        return isSafeAnchor(pos, reason -> traceThreat("reject", source + " " + reason));
+    }
+
+    private boolean startHostileRoute(BlockPos destination, boolean blast) {
+        if (!acquireHostileRetreatScope.getAsBoolean()) {
+            traceThreat("reject", "settings_scope");
+            return false;
+        }
+        requestGuardRoute(destination);
+        retreatRouteActive = true;
+        blastRoute = blast;
+        routeStarted = threats.tick();
+        traceThreat("route", "issued " + destination.toShortString());
+        return true;
+    }
+
+    private final LocalEscape.Terrain localTerrain = new LocalEscape.Terrain() {
+        @Override public boolean canWalk(double x, double y, double z) {
+            for (int sx : new int[]{-1, 1}) {
+                for (int sz : new int[]{-1, 1}) {
+                    BlockPos cell = BlockPos.containing(x + sx * 0.31, y, z + sz * 0.31);
+                    if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
+                            || !isClearAnchorSpace(cell.above())
+                            || ClientWorldProtection.isPortalBlock(client.level.getBlockState(cell))
+                            || ClientWorldProtection.isPortalBlock(client.level.getBlockState(cell.above()))) return false;
+                }
+            }
+            return true;
+        }
+
+        @Override public boolean screened(HostileObservation mob, double x, double y, double z) {
+            Vec3 from = new Vec3(mob.x(), mob.y() + 0.5, mob.z());
+            Vec3 to = new Vec3(x, y + 1, z);
+            var bounds = new AABB(from, to);
+            return client.level.hasChunksAt(BlockPos.containing(bounds.minX, bounds.minY, bounds.minZ),
+                    BlockPos.containing(bounds.maxX, bounds.maxY, bounds.maxZ))
+                    && client.level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER,
+                    ClipContext.Fluid.NONE, client.player)).getType() == HitResult.Type.BLOCK;
+        }
+    };
+
+    private void escapeBlast(long now, int budget) {
+        var p = client.player;
+        if (now >= nextLaneProbe) {
+            nextLaneProbe = now + 4;
+            logObservations();
+            BlockPos preferred = selectRetreatAnchor(p.blockPosition(), home, safeAnchor, true,
+                    pos -> acceptableRetreat(pos, pos.equals(home) ? "home" : "remembered"));
+            // An anchor underfoot also belongs in the rejection trace.
+            if (home != null && withinGuardArrivalRadius(p.blockPosition(), home) && !safeFromThreats(home)) {
+                traceThreat("reject", "home exposed " + home.toShortString());
+            }
+            emergencyLane = p.onGround() ? LocalEscape.choose(threats, localTerrain, p.getX(), p.getY(), p.getZ()) : null;
+            if (emergencyLane == null) {
+                traceThreat("reject", "no_loaded_walkable_lane");
+            } else {
+                var lane = emergencyLane;
+                BlockPos end = BlockPos.containing(p.getX() + lane.dx() * lane.steps() / 2,
+                        p.getY(), p.getZ() + lane.dz() * lane.steps() / 2);
+                if (preferred != null && preferred.getY() == end.getY()) {
+                    // Only use a preferred anchor on the verified corridor and beyond blast clearance.
+                    double dx = preferred.getX() + .5 - p.getX(), dz = preferred.getZ() + .5 - p.getZ();
+                    double along = dx * lane.dx() + dz * lane.dz();
+                    if (along > 0 && along <= lane.steps() / 2.0
+                            && Math.abs(dx * lane.dz() - dz * lane.dx()) < .25) end = preferred;
+                }
+                if (lane.timeForPath(budget) && now >= nextHostileRetreatProbe
+                        && acceptableRetreat(end, "lane")) {
+                    nextHostileRetreatProbe = now + 20;
+                    releaseEmergencyStep();
+                    if (startHostileRoute(end, true)) return;
+                }
+                traceThreat("decision", "emergency budget=" + budget + " travel=" + lane.travelTicks()
+                        + " dx=" + lane.dx() + " dz=" + lane.dz() + " toward=" + end.toShortString());
+            }
+        }
+        var lane = emergencyLane;
+        boolean moreExposed = lane != null && threats.observations().stream().anyMatch(mob ->
+                mob.distanceTo(p.getX() + lane.dx(), p.getY(), p.getZ() + lane.dz())
+                        < Math.min(Math.sqrt(mob.distanceSq()), mob.creeper() ? mob.blastRadius() : 3.5) - 0.05);
+        if (moreExposed) nextLaneProbe = now + 1;
+        if (lane == null || moreExposed || !isWindowActive() || isGuiOpen() || !p.onGround() || p.isPassenger()
+                || !localTerrain.canWalk(p.getX() + lane.dx() * 0.5, p.getY(), p.getZ() + lane.dz() * 0.5)
+                || !localTerrain.canWalk(p.getX() + lane.dx(), p.getY(), p.getZ() + lane.dz())) {
+            releaseEmergencyStep();
+            return;
+        }
+        // Guard owns this binding for one tick. Revalidate before renewing, never touch Use.
+        p.setYRot((float) Math.toDegrees(Math.atan2(-lane.dx(), lane.dz())));
+        client.options.keyUp.setDown(true);
+        emergencyForward = true;
+    }
+
+    private BlockPos findHostileEscape(BlockPos player) {
         var candidates = new ArrayList<BlockPos>();
         for (int dx = -12; dx <= 12; dx += 3) {
             for (int dz = -12; dz <= 12; dz += 3) {
@@ -729,10 +909,7 @@ public final class FabricWorldPort implements GuardPort {
                     BlockPos cell = player.offset(dx, dy, dz);
                     if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
                             || !isClearAnchorSpace(cell.above())) continue;
-                    if (enemies.stream().allMatch(e -> e.distanceToSqr(
-                            cell.getX() + 0.5, cell.getY(), cell.getZ() + 0.5) > 9 * 9)) {
-                        candidates.add(cell);
-                    }
+                    if (safeFromThreats(cell)) candidates.add(cell);
                 }
             }
         }

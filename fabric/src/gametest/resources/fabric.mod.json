@@ -9,6 +9,7 @@
       "dev.mcaicore.fabric.AutonomyCapabilitiesGameTest",
       "dev.mcaicore.fabric.NaturalDiamondPickaxeGameTest",
       "dev.mcaicore.fabric.UniversalGoalRecoveryGameTest",
+      "dev.mcaicore.fabric.CreeperEscapeGameTest",
       "dev.mcaicore.fabric.BuriedResourceReturnGameTest",
       "dev.mcaicore.fabric.DiamondPickaxeFurnaceGameTest",
       "dev.mcaicore.fabric.CraftingWorkstationGameTest",

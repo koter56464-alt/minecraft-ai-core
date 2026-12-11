@@ -28,7 +28,13 @@ public final class SurvivalGuard {
     }
 
     public record Reading(SafetyReading safety, boolean burning, boolean submerged,
-                          float health, boolean criticalMiningTool, boolean imminentHostileThreat) {
+                          float health, boolean criticalMiningTool, boolean imminentHostileThreat,
+                          boolean imminentBlast) {
+        public Reading(SafetyReading safety, boolean burning, boolean submerged, float health,
+                       boolean criticalMiningTool, boolean imminentHostileThreat) {
+            this(safety, burning, submerged, health, criticalMiningTool, imminentHostileThreat, false);
+        }
+
         public Reading(SafetyReading safety, boolean burning, boolean submerged,
                        float health, boolean criticalMiningTool) {
             this(safety, burning, submerged, health, criticalMiningTool, false);
@@ -165,6 +171,9 @@ public final class SurvivalGuard {
         }
         if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
         if (policy.enabled()) {
+            if (policy.hostileThreatRetreat() && reading.imminentBlast()) {
+                return active(GuardPlan.Action.RETREAT, "HOSTILE_THREAT");
+            }
             if (reading.health() <= policy.lowHealthRetreatThreshold()
                     || (!policy.allowProactiveFoodAcquisition() && safety.food() <= 6 && !safety.hasFood())) {
                 return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT

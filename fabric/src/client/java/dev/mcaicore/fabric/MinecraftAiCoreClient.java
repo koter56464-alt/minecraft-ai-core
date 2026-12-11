@@ -1214,7 +1214,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             universalGoal.tick();
             if (wasSuspended && universalGoal.owns(engine.statusSnapshot())) {
                 onTaskAccepted(client);
-                LOG.info("MCAICORE goal_resumed target={}", universalGoal.state().targetItem());
+                world.traceThreat("recovery", "mission_resumed target=" + universalGoal.state().targetItem()
+                        + " epoch=" + engine.statusSnapshot().controlEpoch());
             }
             if (!universalGoal.active()) {
                 var st = universalGoal.state();
