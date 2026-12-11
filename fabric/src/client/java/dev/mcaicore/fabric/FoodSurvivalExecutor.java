@@ -6,6 +6,7 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import dev.mcaicore.C4SegmentedRoute;
 import dev.mcaicore.C4SegmentedRoute.Point;
+import dev.mcaicore.ControlManager.Authority;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.autonomy.FoodPolicy;
 import dev.mcaicore.autonomy.ItemRecipe;
@@ -27,7 +28,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -62,7 +62,6 @@ final class FoodSurvivalExecutor {
     private static final int STATION_SCAN_RADIUS = 16;
     private static final int MAX_EXPLORE_LEGS = 16;
     private static final int MAX_HOME_DISTANCE = 96;
-    private static final double ATTACK_RANGE = 2.9;
 
     private static final Set<String> FOOD_DROP_ITEMS = Set.of(
             "minecraft:enchanted_golden_apple",
@@ -132,8 +131,8 @@ final class FoodSurvivalExecutor {
     private UUID targetDropId;
     private long dropPickupDeadline;
     private BlockPos targetBlock;
-    private UUID targetEntityId;
-    private long lastAttackTick = -100;
+    private record Prey(LivingEntity entity, UUID uuid) {}
+    private Prey targetPrey;
     private boolean breaking;
     private long breakStartedTick;
     private long dropWaitUntil;
@@ -248,7 +247,7 @@ final class FoodSurvivalExecutor {
             stationApproachKind = null;
             targetDropId = null;
             targetBlock = null;
-            targetEntityId = null;
+            targetPrey = null;
             explorationLegActive = false;
             dropWaitUntil = 0;
         }
@@ -351,11 +350,11 @@ final class FoodSurvivalExecutor {
             if (isLoaded(pos) && client.level.getBlockState(pos).isAir()) dropWaitUntil = tick + 12;
             targetBlock = null;
         }
-        if (targetEntityId != null) {
+        if (targetPrey != null) {
             LivingEntity prey = currentPrey();
             if (prey != null) return hunt(prey, tick);
             if (nativeNav.isActive()) nativeNav.cancelSafe("FOOD_PREY_GONE");
-            targetEntityId = null;
+            targetPrey = null;
             dropWaitUntil = tick + 15;
         }
 
@@ -750,11 +749,11 @@ final class FoodSurvivalExecutor {
     // ------------------------------------------------------------------ passive animal hunting
 
     private LivingEntity currentPrey() {
-        boolean protect = configSupplier.get().protectStructures();
-        return client.level.getEntitiesOfClass(LivingEntity.class,
-                        client.player.getBoundingBox().inflate(SEARCH_RADIUS + 8, 12, SEARCH_RADIUS + 8),
-                        prey -> prey.getUUID().equals(targetEntityId) && isValidPrey(prey, protect))
-                .stream().findFirst().orElse(null);
+        var prey = targetPrey.entity();
+        return client.level.getEntity(prey.getId()) == prey && prey.getUUID().equals(targetPrey.uuid())
+                && client.player.getBoundingBox().inflate(SEARCH_RADIUS + 8, 12, SEARCH_RADIUS + 8)
+                        .intersects(prey.getBoundingBox())
+                && isValidPrey(prey, configSupplier.get().protectStructures()) ? prey : null;
     }
 
     private boolean isValidPrey(LivingEntity prey, boolean protect) {
@@ -793,47 +792,32 @@ final class FoodSurvivalExecutor {
     private StepTickResult hunt(LivingEntity prey, long tick) {
         hudActivity = "Hunting";
         hudTarget = BuiltInRegistries.ENTITY_TYPE.getKey(prey.getType()).getPath();
-        targetEntityId = prey.getUUID();
+        if (targetPrey == null) targetPrey = new Prey(prey, prey.getUUID());
         if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED) {
-            excludedEntities.add(targetEntityId);
-            targetEntityId = null;
+            excludedEntities.add(prey.getUUID());
+            targetPrey = null;
             return StepTickResult.RUNNING;
         }
 
-        double reach = Math.max(ATTACK_RANGE, client.player.entityInteractionRange());
-        double reachSq = reach * reach;
-        Vec3 eye = client.player.getEyePosition();
-        Vec3 center = prey.getBoundingBox().getCenter();
-        boolean inReach = prey.getBoundingBox().distanceToSqr(eye) <= reachSq
-                && client.player.hasLineOfSight(prey);
-
-        if (inReach) {
-            lookAt(center);
-            if (client.player.getAttackStrengthScale(0.5f) >= 0.95f && tick - lastAttackTick >= 8) {
-                selectBestWeaponSlot();
-                client.gameMode.attack(client.player, prey);
-                lastAttackTick = tick;
-                if (!prey.isAlive() || prey.isDeadOrDying()) {
-                    if (nativeNav.isActive()) nativeNav.cancelSafe("PREY_KILLED");
-                    targetEntityId = null;
-                    dropWaitUntil = tick + 15;
-                }
+        if (world.melee.reachable(prey)) {
+            if (nativeNav.isActive()) {
+                nativeNav.cancelSafe("FOOD_MELEE_HANDOFF");
+                return StepTickResult.RUNNING;
+            }
+            var token = tokenSupplier.get();
+            if (token != null && isValidPrey(prey, configSupplier.get().protectStructures())) {
+                world.melee.tryAttack(prey, targetPrey.uuid(), Authority.AGENT,
+                        token.controlEpoch());
             }
             return StepTickResult.RUNNING;
         }
-
-        // AltoClef GetToEntityTask + GoalFollowEntity: keep Baritone following continuously
-        // instead of cancelling on every strike and recalculating static block legs.
         if (nativeNav.isActive()) return StepTickResult.RUNNING;
-
-        double followDist = Math.max(1.0, reach - 1.25);
-        Goal followGoal = new GoalFollowEntity(prey, followDist);
+        Goal followGoal = new GoalFollowEntity(prey, world.melee.followDistance());
         if (!nativeNav.startFollowLeg("FOOD_HUNT_MOB", followGoal,
-                cell -> prey.isAlive() && prey.getBoundingBox().distanceToSqr(client.player.getEyePosition()) <= reachSq
-                        && client.player.hasLineOfSight(prey),
+                cell -> prey.isAlive() && world.melee.reachable(prey),
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
             excludedEntities.add(prey.getUUID());
-            targetEntityId = null;
+            targetPrey = null;
         }
         return StepTickResult.RUNNING;
     }
@@ -863,19 +847,6 @@ final class FoodSurvivalExecutor {
             double zDiff = z - entity.getZ();
             return GoalBlock.calculate(xDiff, yDiff, zDiff);
         }
-    }
-
-    private void selectBestWeaponSlot() {
-        var inv = client.player.getInventory();
-        int swordSlot = -1;
-        int axeSlot = -1;
-        for (int s = 0; s < 9; s++) {
-            ItemStack stack = inv.getItem(s);
-            if (stack.is(ItemTags.SWORDS) && swordSlot < 0) swordSlot = s;
-            else if (stack.is(ItemTags.AXES) && axeSlot < 0) axeSlot = s;
-        }
-        if (swordSlot >= 0) inv.setSelectedSlot(swordSlot);
-        else if (axeSlot >= 0) inv.setSelectedSlot(axeSlot);
     }
 
     // ------------------------------------------------------------------ chunk exploration

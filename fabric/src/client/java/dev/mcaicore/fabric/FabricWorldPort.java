@@ -36,6 +36,7 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.inventory.ContainerInput;
@@ -87,6 +88,7 @@ public final class FabricWorldPort implements GuardPort {
     private boolean loggedNegativeAir;
     private boolean airSearchFailed;
     private long nextHostileRetreatProbe;
+    MeleeExecutor melee;
     private Snapshot threats = new Snapshot(Long.MIN_VALUE, List.of());
     private LocalEscape.Lane emergencyLane;
     private long nextLaneProbe;
@@ -166,6 +168,7 @@ public final class FabricWorldPort implements GuardPort {
     private void clearLifeReferences() {
         nextHostileRetreatProbe = 0;
         threats = new Snapshot(Long.MIN_VALUE, List.of());
+        if (melee != null) melee.reset();
         safetyRestored = false;
         lastSeenPlayer = null;
         eatTimedOut = false;
@@ -774,22 +777,12 @@ public final class FabricWorldPort implements GuardPort {
             traceThreat("reject", "no_verified_route");
         }
         // Only the original single, visible, non-creeper defence is permitted.
-        if (threats.observations().size() != 1 || !client.isWindowActive() || isGuiOpen()
-                || client.gameMode == null || player.getAttackStrengthScale(0) < 0.95f) return;
+        if (threats.observations().size() != 1 || melee == null) return;
         var observation = threats.observations().getFirst();
         if (observation.creeper() || !observation.hasLineOfSight()) return;
-        Entity target = client.level.getEntity(observation.entityId());
-        if (!(target instanceof Enemy) || !target.isAlive() || target instanceof Creeper
-                || player.distanceToSqr(target) > 2.8 * 2.8 || !player.hasLineOfSight(target)) return;
-        var inventory = player.getInventory();
-        for (int slot = 0; slot < 9; slot++) {
-            if (inventory.getItem(slot).is(ItemTags.SWORDS)) {
-                inventory.setSelectedSlot(slot);
-                break;
-            }
+        if (client.level.getEntity(observation.entityId()) instanceof LivingEntity target) {
+            melee.defend(target);
         }
-        client.gameMode.attack(player, target);
-        LOG.info("MCAICORE guard_hostile_defence target={}", BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()));
     }
 
     private void logObservations() {

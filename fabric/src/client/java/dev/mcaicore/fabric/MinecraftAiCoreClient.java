@@ -384,6 +384,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client),
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
         control = new ControlManager(engine, world);
+        world.melee = new MeleeExecutor(client, world, control,
+                owner -> lastInputReadiness != null && lastInputReadiness.autonomousReady()
+                        && (owner == ControlManager.Authority.GUARD
+                        || foodSurvival != null && foodSurvival.owns(engine.statusSnapshot())));
         guard = new SurvivalGuard(control, world, world::readSurvival,
                 () -> config.survivalPolicy(foodSurvival != null && foodSurvival.canAcquireFood(clientTicks)));
         var c4Game = new C4FabricExecution(client, baritone, navigation, world, () -> onTaskAccepted(client),
@@ -765,6 +769,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         try {
             if (alive && !lifeChanged) {
                 guardTicks++;
+                world.melee.observe();
                 guardResult = guard.tick(engine::tick, manualMovementDown);
             } else {
                 guardResult = new SurvivalGuard.TickResult(GuardPlan.SAFE, false, null);
